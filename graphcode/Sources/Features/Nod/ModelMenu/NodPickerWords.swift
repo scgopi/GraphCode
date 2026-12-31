@@ -80,6 +80,14 @@ enum NodPickerWords {
     }
   }
 
+  /// Under the cost line, when the list alone would mislead.
+  static func note(_ tab: NodModelPicker.Tab, in picker: NodModelPicker) -> String? {
+    guard case .provider(let engine) = tab, picker.isAllowed(engine), picker.isReady(engine) else {
+      return nil
+    }
+    return picker.offer(of: engine)?.note
+  }
+
   static func state(of offer: NodEngineOffer, in picker: NodModelPicker) -> String {
     if !picker.isAllowed(offer.engine) { return notHere(offer.engine, picker.facts.loopType) }
     if let until = picker.facts.usedUp[offer.engine] {

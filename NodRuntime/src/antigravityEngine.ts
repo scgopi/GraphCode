@@ -56,6 +56,7 @@ interface Running {
 
 export class AntigravityEngine extends AcpEngine {
   readonly kind = "antigravity";
+  readonly picksModel = true;
   readonly canFork = true;
   readonly waitsForPerson = true;
   readonly keepsMail = true;
@@ -519,6 +520,7 @@ export class AntigravityEngine extends AcpEngine {
     }
     if ((isWords || kind === "tool_call") && this.announced !== turn) return this.distrust(UNCHECKED);
     if (id !== undefined) this.heard.add(id);
+    if (isWords || kind === "tool_call") turn.callbacks.answeredBy?.(this.choice("model")?.currentValue ?? this.model);
     if (kind === "agent_message_chunk") this.lastSaid = update.messageId;
     if (kind === "tool_call") {
       this.lastSaid = undefined;

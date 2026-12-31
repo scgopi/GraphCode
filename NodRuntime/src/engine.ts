@@ -125,6 +125,8 @@ export interface TurnCallbacks {
   /** Waits for the person. Undefined when nobody will choose, so the agent should. */
   askQuestions(questions: NodQuestion[]): Promise<QuestionReply>;
   usage(report: UsageReport): void;
+  /** The model whose words or steps these are, as the provider names it. Never a helper's. */
+  answeredBy?(model: string): void;
   /** What keeps a turn waiting when no tool does. */
   activity?(line: string): void;
   /** With `isTurnKept` the older turns were shortened and this one goes on, so it stays in view. */
@@ -207,6 +209,8 @@ export interface Engine {
   readonly asksWhenAlone?: boolean;
   /** Cannot judge a goal: a goal loop on it ends by `graphcode node done` or its check command. */
   readonly judgesNoGoals?: boolean;
+  /** Given no model, its provider picks one. */
+  readonly picksModel?: boolean;
   /** Mail is set aside, and goes along with the next turn. */
   readonly keepsMail?: boolean;
   /** Mail set aside starts a turn of its own while nothing runs, unless `MailStarts` holds it. */

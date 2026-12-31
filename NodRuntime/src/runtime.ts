@@ -140,6 +140,9 @@ interface Kept {
   model?: string;
   /** What the chat ran on without anyone choosing it there. */
   startedOn?: string;
+  /** What it ran on last, picked or not. */
+  lastModel?: string;
+  answeringModel?: string;
   /** What somebody picked for this chat. */
   pickedLevel?: NodEffort;
   /** What the engine was last told, which it can be started with again. */
@@ -310,6 +313,8 @@ export class NodRuntime {
   private isSameRun = false;
   private readonly closing = Promise.withResolvers<void>();
   private chosenModel?: string;
+  private answeringModel?: string;
+  private picks = 0;
   private readonly putAwayServers = new Set<string>();
   private plans = 0;
   private openPlan?: Plan;
@@ -433,6 +438,7 @@ export class NodRuntime {
     this.note = said ? `[graphcode] ${isGone ? "The conversation of this chat was lost" : "This chat was had with another model provider until now"}. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
     for (const id of kept.putAwayServers ?? []) this.putAwayServers.add(id);
     this.chosenModel = kept.model;
+    this.answeringModel = kept.answeringModel;
     this.pickedLevel = kept.pickedLevel ?? inherit?.fork?.effort ?? (resume ? undefined : this.options.level);
     this.level = resume ? kept.level : inherit?.fork?.effort;
     const from = this.options.resume ? undefined : (inherit ?? sideChat)?.context;
@@ -491,10 +497,12 @@ export class NodRuntime {
     this.model = session.model;
     if (modelBefore && startsOn) {
       this.model = startsOn;
-      this.isModelOpen = false;
+      this.isModelOpen = startsOn === "default";
     }
     // Only now is it known what the provider's own choice is.
     this.pick(resume || longCostsMore(startsOn) ? this.pickedContext : comesAlong(this.pickedContext, this.model));
+    // The model that answered may be gone, and another took its place.
+    if (!modelBefore && kept.lastModel && !["default", "auto"].includes(kept.lastModel) && kept.lastModel !== session.model) this.answeringModel = undefined;
     if (!this.options.resume) this.tellSideChat();
     this.takeUpCutTurn(past, resume !== undefined);
     this.openPlan = past.openPlan;
@@ -1580,6 +1588,7 @@ export class NodRuntime {
       helper: nothing,
       helperText: nothing,
       activity: nothing,
+      answeredBy: nothing,
       takeSteer: () => undefined,
       notTaken: nothing,
       compacted: () => (compacted = true),
@@ -1604,6 +1613,7 @@ export class NodRuntime {
 
   private callbacks(turn: number): TurnCallbacks {
     const { log, presence } = this.options;
+    const pick = this.picks;
     return {
       text: (messageID, delta, final) => {
         this.answerCame("text");
@@ -1670,6 +1680,7 @@ export class NodRuntime {
       helperText: (helperID, text) => log.append({ type: "helperText", helperID, text: truncate(text)! }),
       askQuestions: (questions) => this.askQuestions(questions, turn),
       usage: (report) => this.recordUsage(report),
+      answeredBy: (model) => this.heardFrom(model, pick),
       activity: (line) => log.append({ type: "activity", line: `${line} · turn ${turn}` }),
       compacted: (isTurnKept) => {
         this.marks.clear();
@@ -2036,7 +2047,9 @@ export class NodRuntime {
     this.modelBefore = fits ? undefined : before;
     this.model = model;
     this.chosenModel = model;
-    this.isModelOpen = false;
+    this.isModelOpen = model === "default";
+    this.answeringModel = undefined;
+    this.picks += 1;
     this.pickedContext = picked;
     if (!fits) this.levels = this.contextSizes = undefined;
     this.writeConversation();
@@ -2107,7 +2120,7 @@ export class NodRuntime {
     if (isOutdated()) return false;
     if (this.modelBefore) {
       await this.options.engine.setModel(model);
-      this.modelBefore = this.model === model ? undefined : this.modelBefore && { model, chosen: model, isOpen: false };
+      this.modelBefore = this.model === model ? undefined : this.modelBefore && { model, chosen: model, isOpen: model === "default" };
     }
     if (isOutdated()) return false;
     await this.giveContext(context);
@@ -2190,10 +2203,20 @@ export class NodRuntime {
     if (!this.closed && (isNews || isChange)) this.sayOptions();
   }
 
+  private heardFrom(model: string, pick: number): void {
+    // A turn that began on the model before says nothing of the new pick.
+    if (this.closed || pick !== this.picks || model === this.answeringModel) return;
+    this.answeringModel = model;
+    this.writeConversation();
+    this.sayOptions();
+  }
+
   private sayOptions(): void {
     this.options.log.append({
       type: "options",
       model: this.model,
+      pickedModel: this.isModelOpen && this.options.engine.picksModel ? "default" : this.model,
+      ...(this.answeringModel ? { answeringModel: this.answeringModel } : {}),
       mode: this.mode,
       ...(this.level ? { effort: olderLevel(this.level), level: this.level } : {}),
       efforts: olderLevels(this.levels ?? []),
@@ -2422,7 +2445,8 @@ export class NodRuntime {
       const isOpen = saved.isModelOpen ?? saved.engine === "copilot";
       return {
         ...(typeof saved.chosenModel === "string" ? { model: saved.chosenModel } : {}),
-        ...(typeof saved.model === "string" ? { startedOn: isOpen ? "default" : saved.model } : {}),
+        ...(typeof saved.answeringModel === "string" ? { answeringModel: saved.answeringModel } : {}),
+        ...(typeof saved.model === "string" ? { startedOn: isOpen ? "default" : saved.model, lastModel: saved.model } : {}),
         ...keptLevels(saved),
         pickedContext: contextNamed(saved.pickedContext),
         context: contextNamed(saved.context),
@@ -2471,6 +2495,7 @@ export class NodRuntime {
       isModelOpen: this.isModelOpen,
       conversationID: this.conversationID,
       ...(this.chosenModel ? { chosenModel: this.chosenModel } : {}),
+      ...(this.answeringModel ? { answeringModel: this.answeringModel } : {}),
       ...(this.pickedLevel ? { effort: olderLevel(this.pickedLevel), pickedLevel: this.pickedLevel } : {}),
       // Told apart from a file that never had one: this model does not take the picked level.
       ...(this.level || this.pickedLevel ? { level: this.level ?? null } : {}),

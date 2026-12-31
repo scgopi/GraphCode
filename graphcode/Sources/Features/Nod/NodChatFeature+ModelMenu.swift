@@ -112,6 +112,10 @@ extension NodChatFeature.State {
 
   /// What the running chat uses, under the catalogue's name for it.
   var ownChoice: NodModelChoice {
+    // Copilot has a name of its own for its pick.
+    if engine == .copilotSDK, transcript.options?.pickedModel != nil, model == "default" {
+      return NodModelChoice(engine: engine, model: "auto")
+    }
     let shown = NodChatPresentation.modelLabel(model, engine: engine)
     let model =
       NodModelCatalog.models(for: engine).first { $0.id == self.model }
@@ -124,6 +128,21 @@ extension NodChatFeature.State {
     pendingPick.map { NodModelChoice(engine: $0.engine, model: $0.model ?? "") } ?? ownChoice
   }
 
+  /// The button's name: what really answers, where Nod says so.
+  var shownModel: NodChatPresentation.Model {
+    if let pendingPick {
+      return pendingPick.model == "default"
+        ? .init(name: "Auto") : .init(name: shownModelName)
+    }
+    guard let options = transcript.options, let picked = options.pickedModel else {
+      return .init(name: shownModelName)
+    }
+    let isAnswered = chosenModel == nil || chosenModel == picked
+    return NodChatPresentation.model(
+      picked: model, answering: isAnswered ? options.answeringModel : nil, engine: engine)
+  }
+
+  /// The pick's name, as the menu has it.
   var shownModelName: String {
     pendingModel?.displayName
       ?? NodChatPresentation.modelLabel(pendingPick?.model ?? model, engine: shownChoice.engine)
@@ -215,6 +234,7 @@ extension NodChatFeature.State {
         $0.hasSuffix("premium") ? "\($0) requests" : $0
       }
     }
+    facts.shownName = shownModel.name
     facts.favorites = favorites
     facts.defaults = defaults ?? NodSettings()
     facts.loopType = loopType

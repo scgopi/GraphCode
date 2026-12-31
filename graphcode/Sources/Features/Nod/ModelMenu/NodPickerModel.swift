@@ -63,7 +63,17 @@ final class NodPickerModel {
     sayTab()
   }
 
-  private func sayTab() { actions.say(NodPickerWords.tab(picker.tab, in: picker)) }
+  private func sayTab() {
+    let words = [
+      NodPickerWords.tab(picker.tab, in: picker), NodPickerWords.note(picker.tab, in: picker),
+    ]
+    actions.say(words.compactMap(\.self).joined(separator: ". "))
+  }
+
+  /// The tab the menu opens on is told by the window, all but this.
+  func sayNote() {
+    if let note = NodPickerWords.note(picker.tab, in: picker) { actions.say(note) }
+  }
 
   func search(_ words: String) {
     guard words != picker.query else { return }

@@ -193,6 +193,10 @@ export type NodEvent =
   | {
       type: "options";
       model?: string;
+      /** What somebody picked, or "default" while the provider picks. */
+      pickedModel?: string;
+      /** What answered last, as the provider names it. Missing from a pick until its first answer. */
+      answeringModel?: string;
       mode: NodMode;
       /** For apps up to 0.1.94-beta4, which know three levels: see `olderLevel`. */
       effort?: NodEffort;

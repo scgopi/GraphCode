@@ -15,9 +15,10 @@ struct NodChoices: View {
 
   var body: some View {
     let state = store.state
+    let shown = state.shownModel
     HStack(spacing: 2) {
       NodModelButton(
-        choice: state.shownChoice, name: state.shownModelName, level: state.shownLevel,
+        choice: state.shownChoice, name: shown.name, picked: shown.picked, level: state.shownLevel,
         context: state.shownContext,
         problem: state.usedUp()[state.shownChoice.engine].map { NodPickerWords.usedUp(until: $0) },
         isCompact: paneWidth < NodTokens.Width.compactPaneBelow, isOpen: panel.isOpen,

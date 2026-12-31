@@ -5,6 +5,8 @@ import SwiftUI
 struct NodModelButton: View {
   let choice: NodModelChoice
   let name: String
+  /// The pick, when `name` is another model.
+  var picked: String?
   let level: NodEffort?
   /// Only when it is not the provider's usual size.
   var context: NodContext?
@@ -20,13 +22,14 @@ struct NodModelButton: View {
   var body: some View {
     Button(action: action) {
       HStack(spacing: 7) {
-        HStack(spacing: 0) {
-          Text("\(choice.engine.tabName) · ").foregroundStyle(NodStyle.secondary).fixedSize()
-          Text(Self.shown(name, on: choice.engine, isCompact: isCompact)).truncationMode(.tail)
-          if problem == nil, let level { Text(", \(level.title)").fixedSize() }
-          if problem == nil, let context { Text(", \(context.title)").fixedSize() }
+        if isCompact {
+          ViewThatFits(in: .horizontal) {
+            title(withProvider: true)
+            title(withProvider: false)
+          }
+        } else {
+          title(withProvider: true)
         }
-        .lineLimit(1)
         if let problem {
           Circle().fill(NodStyle.attention).frame(width: 6, height: 6)
           Text(problem).foregroundStyle(NodStyle.attentionInk).lineLimit(1).layoutPriority(1)
@@ -50,8 +53,28 @@ struct NodModelButton: View {
     )
     .focused($isFocused)
     .focusEffectDisabled()
-    .help("\(words)\nFrom \(choice.engine.title), on \(bill)")
+    .help(help)
     .accessibilityLabel("Model: \(words), from \(choice.engine.title)")
+    .accessibilityHint(picked.map { "Picked: \($0)" } ?? "")
+  }
+
+  private func title(withProvider: Bool) -> some View {
+    HStack(spacing: 0) {
+      if withProvider {
+        Text("\(choice.engine.tabName) · ").foregroundStyle(NodStyle.secondary).fixedSize()
+      }
+      Text(Self.shown(name, on: choice.engine, isCompact: isCompact)).truncationMode(.tail)
+      if problem == nil, let level { Text(", \(level.title)").fixedSize() }
+      if problem == nil, let context { Text(", \(context.title)").fixedSize() }
+    }
+    .lineLimit(1)
+  }
+
+  var help: String {
+    let lines = [
+      words, "From \(choice.engine.title), on \(bill)", picked.map { "Picked: \($0)" },
+    ]
+    return lines.compactMap(\.self).joined(separator: "\n")
   }
 
   private var words: String {
@@ -60,9 +83,12 @@ struct NodModelButton: View {
 
   private var bill: String { NodPickerWords.inlineBilled(choice.engine) }
 
-  /// In a narrow pane the maker's name goes first; the provider stands before it.
+  /// In a narrow pane "Auto" goes first, then the maker's name. The provider before them goes when
+  /// the rest does not fit, and only then is the model's name cut.
   static func shown(_ name: String, on engine: NodEngine, isCompact: Bool) -> String {
-    guard isCompact, engine != .claudeAgentSDK, name.hasPrefix("Claude ") else { return name }
+    guard isCompact else { return name }
+    let name = name.wholeMatch(of: #/Auto \((.+)\)/#).map { String($0.output.1) } ?? name
+    guard engine != .claudeAgentSDK, name.hasPrefix("Claude ") else { return name }
     return String(name.dropFirst("Claude ".count))
   }
 }

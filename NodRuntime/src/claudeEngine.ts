@@ -659,7 +659,10 @@ export class ClaudeEngine implements Engine {
         if (!turn || message.parent_tool_use_id) return;
         if (turn.sent) turn.sent.isBegun = true;
         const event = message.event;
-        if (event.type === "message_start") this.streamMessageID = event.message.id;
+        if (event.type === "message_start") {
+          this.streamMessageID = event.message.id;
+          turn.callbacks.answeredBy?.(event.message.model);
+        }
         // A message begins with a count of one or so, and says how long it became when it is over.
         if (event.type === "message_delta") this.contextTokens = this.promptTokens + event.usage.output_tokens;
         if (event.type === "message_stop") void this.count();
@@ -698,6 +701,8 @@ export class ClaudeEngine implements Engine {
           return;
         }
         this.endMark = message.uuid;
+        // Claude Code also speaks for itself, for one after a command of its own.
+        if (message.message.model !== "<synthetic>") turn.callbacks.answeredBy?.(message.message.model);
         const id = message.message.id;
         for (const block of message.message.content) {
           if (block.type === "text") {
