@@ -73,6 +73,7 @@ export class CopilotEngine implements Engine {
   readonly kind = "copilot" as const;
   readonly canFork = true;
   readonly reportsHelpers = false;
+  readonly picksModel = true;
   private client?: CopilotClient;
   private session?: CopilotSession;
   private start_?: EngineStart;
@@ -529,6 +530,7 @@ export class CopilotEngine implements Engine {
         const content = String(data.content ?? "");
         if (!turn.streamed.has(id) && content) turn.callbacks.text(id, content, false);
         turn.callbacks.text(id, "", true);
+        if (typeof data.model === "string" && event.agentId === undefined) turn.callbacks.answeredBy?.(data.model);
         if (content.trim()) turn.lastMessage = content;
         return;
       }

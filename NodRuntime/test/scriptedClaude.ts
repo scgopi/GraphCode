@@ -1,5 +1,5 @@
 /** What a scripted model does next: talk, call tools by name, refuse, or break off in the middle. */
-export type Step = ({ say: string } | { call: [tool: string, input: object][] } | { fail: number; because?: string } | { cut: string }) & { tokens?: Partial<Tokens> };
+export type Step = ({ say: string } | { call: [tool: string, input: object][] } | { fail: number; because?: string } | { cut: string }) & { tokens?: Partial<Tokens>; /** The model that answers in place of the one asked for. */ as?: string };
 
 interface Tokens {
   input: number;
@@ -44,7 +44,7 @@ export function scriptedClaude(script: (request: any, index: number) => Step | P
           ? [[{ type: "text", text: "" }, (step.say.match(/.{1,12}/gs) ?? []).map((text) => ({ type: "text_delta", text }))]]
           : step.call.map(([name, input], i) => [{ type: "tool_use", id: `toolu_${index}_${i}`, name, input: {} }, [{ type: "input_json_delta", partial_json: JSON.stringify(input) }]]);
       const events: any[] = [
-        { type: "message_start", message: { id: `msg_${crypto.randomUUID()}`, type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, usage: { input_tokens: tokens.input, cache_read_input_tokens: tokens.cacheRead, cache_creation_input_tokens: tokens.cacheWrite, output_tokens: 1 } } },
+        { type: "message_start", message: { id: `msg_${crypto.randomUUID()}`, type: "message", role: "assistant", model: step.as ?? body.model, content: [], stop_reason: null, usage: { input_tokens: tokens.input, cache_read_input_tokens: tokens.cacheRead, cache_creation_input_tokens: tokens.cacheWrite, output_tokens: 1 } } },
         ...blocks.flatMap(([content_block, deltas], i) => [
           { type: "content_block_start", index: i, content_block },
           ...deltas.map((delta) => ({ type: "content_block_delta", index: i, delta })),

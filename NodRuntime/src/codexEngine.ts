@@ -22,6 +22,8 @@ type Params = Record<string, any>;
 
 interface Turn {
   callbacks: TurnCallbacks;
+  /** What runs it. */
+  model?: string;
   id?: string;
   lastMessage: string;
   isInterrupted: boolean;
@@ -71,6 +73,7 @@ const levelsOf = ({ supportedReasoningEfforts }: Params) => {
 
 export class CodexEngine extends InstalledEngine {
   readonly kind = "codex";
+  readonly picksModel = true;
   readonly canFork = true;
   readonly keepsInstructions = true;
   readonly decidesAlone = true;
@@ -97,6 +100,8 @@ export class CodexEngine extends InstalledEngine {
   private temporaryFolder?: string;
   /** The model the agent was last told it is. Missing after an opening or a compaction, which may have lost it. */
   private toldModel?: string;
+  /** What Codex last said the conversation runs on. */
+  private threadModel?: string;
   private approvals: Approvals = "ask";
   /** What the person was asked about and allowed, until the agent hears of it. */
   private answered: string[] = [];
@@ -252,6 +257,7 @@ export class CodexEngine extends InstalledEngine {
     this.checkHeld(reply);
     this.threadID = reply.thread.id;
     this.model = reply.model;
+    this.threadModel = reply.model;
     this.toldModel = undefined;
     this.start_.resume = this.threadID;
     return { conversationID: this.threadID, model: this.model };
@@ -346,6 +352,7 @@ export class CodexEngine extends InstalledEngine {
     const input = [...this.modelNote(), ...turnInput(text, attachments, this.start_.cwd)];
     const begin = async (approvals: Approvals) => {
       active.approvals = approvals;
+      active.model = this.model === "default" ? this.threadModel : this.model;
       const { turn } = await this.call("turn/start", {
         threadId: this.threadID,
         input,
@@ -512,10 +519,17 @@ export class CodexEngine extends InstalledEngine {
         callbacks?.toolResult(id, "ok", "");
         return;
       }
+      case "model/rerouted":
+        if (!turn || params.turnId !== turn.id) return;
+        turn.model = params.toModel;
+        callbacks?.answeredBy?.(params.toModel);
+        return;
       case "item/started":
+        this.sayModel(turn, params.item);
         this.stepBegan(params.item);
         return;
       case "item/completed":
+        this.sayModel(turn, params.item);
         this.ended(params.item);
         return;
       case "item/autoApprovalReview/completed":
@@ -523,10 +537,15 @@ export class CodexEngine extends InstalledEngine {
         return;
       case "thread/settings/updated": {
         const { sandboxPolicy: sandbox, ...settings } = params.threadSettings;
+        this.threadModel = settings.model ?? this.threadModel;
         if (turn?.approvals === "ask" && !isAsking({ ...settings, sandbox })) this.distrust("Codex did not go back to asking.");
         return;
       }
     }
+  }
+
+  private sayModel(turn: Turn | undefined, { type }: Params): void {
+    if (turn?.model && type !== "userMessage" && type !== "contextCompaction") turn.callbacks.answeredBy?.(turn.model);
   }
 
   private async reviewed(turn: Turn, params: Params): Promise<boolean> {
