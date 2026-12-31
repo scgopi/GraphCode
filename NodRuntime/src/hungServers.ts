@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 
 const MOST = 200;
 const DAY = 24 * 60 * 60 * 1000;
@@ -57,11 +57,18 @@ export class HungServers {
   }
 }
 
+/** The same `node tools/server.js` is another program in another project. */
+function isOfFolder(settings: unknown, cwd: string): boolean {
+  const { command, args, cwd: own } = (settings ?? {}) as { command?: unknown; args?: unknown; cwd?: unknown };
+  if (typeof own === "string") return !isAbsolute(own);
+  return [command, ...(Array.isArray(args) ? args : [])].some((word) => typeof word === "string" && word !== "" && !isAbsolute(word) && existsSync(join(cwd, word)));
+}
+
 /** Changes with the server's settings and with the variables they name, and tells none of them. */
-export function markOf(name: string, settings: unknown, env: Record<string, string | undefined>): string {
+export function markOf(name: string, settings: unknown, env: Record<string, string | undefined>, cwd?: string): string {
   const text = JSON.stringify([name, settings], (_, value) =>
     value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value,
   );
   const variables = [...text.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map(([, variable]) => [variable, env[variable!] ?? null]);
-  return createHash("sha256").update(JSON.stringify([text, variables])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([text, variables, cwd && isOfFolder(settings, cwd) ? cwd : null])).digest("hex");
 }

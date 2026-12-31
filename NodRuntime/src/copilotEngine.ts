@@ -162,7 +162,7 @@ export class CopilotEngine implements Engine {
     // Never the folder above: Copilot takes hooks from any file below, also from old chats and from plugins.
     const directories = [join(copilotHome(env), "hooks"), ...(await settingsHooks(client, this.options.settingsHooks))];
     this.personHooks = new PersonHooks(directories, start.cwd, env, () => this.session?.sessionId);
-    this.marks = new Map(Object.entries(startable).map(([name, settings]) => [name, markOf(name, settings, env)]));
+    this.marks = new Map(Object.entries(startable).map(([name, settings]) => [name, markOf(name, settings, env, start.cwd)]));
     const config: SessionOptionsBase = {
       model: start.model,
       workingDirectory: start.cwd,
