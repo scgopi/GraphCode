@@ -88,19 +88,54 @@ test("Stop calls off a message that waits for the shortening", async () => {
   expect(c.of("failure")).toEqual([]);
 });
 
-test("what came along with a message that is called off is not lost", async () => {
+test.each([false, true])("what came along with a message that is called off is not lost, kept as mail: %s", async (keepsMail) => {
   const c = await idleChat();
+  Object.assign(c.engine, { keepsMail });
   c.engine.interrupt = async () => c.shortenings[0]!.resolve({ lastMessage: "", interrupted: true });
+  (c.runtime as unknown as { addNote(note: string): void }).addNote("[graphcode] A NOTE");
   await c.ask({ type: "compact" }, 500);
+  const hello: NodCommand = { type: "send", text: "[graphcode] a loop says hello", delivery: "steer", attachments: [] };
+  if (keepsMail) await c.runtime.handle(hello);
   void c.runtime.handle({ type: "send", text: "two", delivery: "steer", attachments: [] });
-  void c.runtime.handle({ type: "send", text: "[graphcode] a loop says hello", delivery: "steer", attachments: [] });
+  if (!keepsMail) void c.runtime.handle(hello);
   await until(() => c.of("turnStarted").length === 2);
   await c.runtime.handle({ type: "stop" });
   await c.runtime.whenIdle();
   await c.say("three");
   const heard = c.engine.turns.slice(1).join("\n");
   expect(heard.match(/a loop says hello/g)).toHaveLength(1);
+  expect(heard.match(/A NOTE/g)).toHaveLength(1);
   expect(heard).toContain("three");
+});
+
+test("a fresh start waits for the shortening, and nothing is shortened while it writes its summary", async () => {
+  const c = await idleChat();
+  const summary = Promise.withResolvers<TurnResult>();
+  await c.ask({ type: "compact" }, 500);
+  let isAsked = false;
+  c.engine.runTurn = () => ((isAsked = true), summary.promise);
+  await c.ask({ type: "startFresh" }, 500);
+  await Bun.sleep(50);
+  expect(isAsked).toBe(false);
+  c.shortenings[0]!.resolve(done);
+  await until(() => isAsked);
+  await c.ask({ type: "compact" }, 500);
+  expect(c.shortenings).toHaveLength(1);
+  summary.resolve({ lastMessage: "What was said." });
+  await until(() => c.engine.restarts === 1);
+});
+
+test("the provider's program is not started again in the middle of a shortening", async () => {
+  const c = await idleChat();
+  let isRenewed = false;
+  Object.assign(c.engine, { renew: async () => void (isRenewed = true) });
+  await c.ask({ type: "compact" }, 500);
+  const renewing = c.runtime.renewEngine(() => ({ mcpServers: {} }));
+  await Bun.sleep(50);
+  expect(isRenewed).toBe(false);
+  c.shortenings[0]!.resolve(done);
+  await renewing;
+  expect(isRenewed).toBe(true);
 });
 
 test("a shortening that fails is told, each time", async () => {
