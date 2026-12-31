@@ -95,14 +95,16 @@ enum NodChatMode: String, CaseIterable, Identifiable {
   var id: String { rawValue }
 
   static let costOfClaudesChecks =
-    "Most checks are part of Claude's own requests. Any others cost a little extra on your key."
+    "Its checks usually cost nothing extra. Where Anthropic's server can't make them, Sonnet "
+    + "does, which costs a little extra on your key."
 
   func detail(
     on engine: NodEngine, copilotAsksNothing: Bool = false, holdsOwnFolder: Bool = false
   ) -> String {
     switch self {
     case .ask: return "Shows every edit and command first"
-    case .auto where [.copilotSDK, .codex, .antigravity, .claudeAgentSDK].contains(engine)
+    case .auto
+    where [.copilotSDK, .codex, .antigravity, .claudeAgentSDK].contains(engine)
       && holdsOwnFolder:
       return "Asks you in this folder, because GraphCode's own settings are in it"
     case .auto where engine == .copilotSDK && copilotAsksNothing:

@@ -195,10 +195,11 @@ struct NodSettingsPane: View {
       Text("Shell allowlist")
     } footer: {
       Text(
-        "With Claude on Ask, commands matching a pattern run without asking. In Auto, and with "
-          + "Copilot, Codex and Antigravity, this list does not count: there you allow a command "
-          + "when it asks, once or for that chat. A * never covers a private place, a file being "
-          + "written or a second command. Unattended types (Timed, and Composite children) can't stop to "
+        "This list counts only with Claude on Ask: commands matching a pattern run without "
+          + "asking. It does not count in Claude's Auto, nor with Copilot, Codex and Antigravity. "
+          + "There you allow a command when it asks, once or for that chat. A * never covers a "
+          + "private place, a file being written or a second command. Unattended types (Timed, and "
+          + "Composite children) can't stop to "
           + "ask. A command they'd have to ask about fails the run and shows up on the card. "
           + "It never waits silently."
       )
