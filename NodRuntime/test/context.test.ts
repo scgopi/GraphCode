@@ -98,6 +98,19 @@ describe("how full a Claude chat is", () => {
     expect(summaries()).toBe(1);
   });
 
+  test("stays at 200,000 tokens with Haiku within one long turn too", async () => {
+    let step = 0;
+    const { c, summaries } = await claude("haiku", () => {
+      step += 1;
+      if (step > 4) return { say: "done", tokens: { input: 100 } };
+      return { call: [["Bash", { command: `echo ${step}`, description: "x" }]], tokens: { input: summaries() ? 20_000 : 100_000 + 30_000 * step } };
+    });
+    await c.say("MAIN one");
+    expect(summaries()).toBe(1);
+    expect(c.of("turnEnded")).toHaveLength(1);
+    expect(c.of("failure")).toEqual([]);
+  });
+
   test("is right at once after it was shortened", async () => {
     const { c, summaries } = await claude(SMALL, () => ({ say: "ok", tokens: { input: 194_000 } }));
     await c.say("MAIN one");
