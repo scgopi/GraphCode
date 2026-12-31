@@ -382,6 +382,18 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
       await going;
     }, 60_000);
 
+    test.each([["is stopped", (engine: any) => (engine.turn.interrupted = true)], ["is over", (engine: any) => (engine.turn = undefined)], ["was in another session", (engine: any) => (engine.session = {})]])("nothing of a wait goes on when its turn %s", async (_, end) => {
+      const engine = new CopilotEngine({}) as any;
+      Object.assign(engine, { turn: { interrupted: false }, session: {} });
+      engine.toldComing.add("mine");
+      const began = Date.now();
+      const waiting = engine.waitTool().handler({ server: "mine" });
+      await Bun.sleep(100);
+      end(engine);
+      expect((await waiting).text).toBe("The turn was stopped.");
+      expect(Date.now() - began).toBeLessThan(1000);
+    });
+
     test("where no server can start there is no such tool", async () => {
       const s = setUp(["done"]);
       const c = s.begin();
