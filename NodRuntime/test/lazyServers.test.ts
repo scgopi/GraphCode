@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotEngine, type CopilotEngineOptions } from "../src/copilotEngine";
 import { HungServers, markOf } from "../src/hungServers";
-import { comingLine, heldLine, ServerStart } from "../src/serverStart";
+import { comingLine, heldLine, ServerStart, waitForServer } from "../src/serverStart";
 import { chat } from "./engineChat";
 import { until } from "./fakeEngine";
 import { scriptedCopilot, type Call } from "./scriptedCopilot";
+import { signInServer } from "./signInServer";
 import { gatedServer, programServer } from "./slowServers";
 
 const closing: (() => unknown)[] = [];
@@ -323,6 +324,73 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     expect(off.started()).toEqual([]);
   }, 60_000);
 
+  describe("the agent waits for a server that is still starting", () => {
+    const wait: Call = ["graphcode_wait_for_server", { server: "workiq" }];
+    const answers = (request: any) => request.messages.filter(({ role }: any) => role === "tool").map(({ content }: any) => JSON.stringify(content)).join();
+    const asking = async (calls: (Call | string)[], waits: object = {}, entry?: object) => {
+      const s = setUp(calls, { serverWaits: waits, signInWaits: { settle: 400 } });
+      const server = s.gated("agents");
+      await s.model.installPlugin("fixture", { workiq: { ...(entry ?? server.entry), tools: ["*"] } });
+      const c = s.begin();
+      return { ...c, s, server, go: () => c.runtime.start("list my WorkIQ agents").then(() => c.runtime.whenIdle()) };
+    };
+
+    test("one that takes three seconds: the same turn ends with its answer, and nobody is asked about the wait", async () => {
+      const c = await asking([wait, ["workiq-agents", {}], "Three agents."]);
+      setTimeout(c.server.open, 3000);
+      const began = Date.now();
+      await c.go();
+      expect(Date.now() - began).toBeLessThan(9000);
+      expect(JSON.stringify(c.s.model.requests[0].messages)).toContain("call graphcode_wait_for_server once");
+      expect(answers(c.s.model.requests[1])).toContain("workiq is ready.");
+      expect(c.tools(1)).toContain("workiq-agents");
+      expect(c.of("toolResult").map(({ status }) => status)).toEqual(["ok", "ok"]);
+      expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["workiq/workiq-agents"]);
+      expect(c.of("turnEnded")).toHaveLength(1);
+      expect(c.of("failure")).toEqual([]);
+    }, 60_000);
+
+    test("one that hangs: after the limit the agent is told what to say", async () => {
+      const c = await asking([wait, wait, "workiq is still starting.", wait, "Still."], { tool: 1500, message: 500 });
+      await c.go();
+      expect(answers(c.s.model.requests[1])).toContain("workiq is still starting. Say plainly");
+      expect(answers(c.s.model.requests[2])).toContain("or you have waited for it already");
+      await c.say("and now?");
+      expect(answers(c.s.model.requests[4]).split("workiq is still starting. Say plainly")).toHaveLength(3);
+    }, 60_000);
+
+    test("one that needs a sign-in ends the wait with that word", async () => {
+      const service = signInServer();
+      closing.push(service.stop);
+      const c = await asking([wait, "It needs a sign-in."], {}, { type: "http", url: service.url });
+      const began = Date.now();
+      await c.go();
+      expect(Date.now() - began).toBeLessThan(6000);
+      expect(answers(c.s.model.requests[1])).toContain("workiq needs a sign-in, which only the person can do.");
+    }, 60_000);
+
+    test("Stop ends the wait at once", async () => {
+      const c = await asking([wait, "never", "next"]);
+      const going = c.go();
+      await until(() => c.of("toolCall").length === 1, 20_000);
+      await Bun.sleep(300);
+      const stopped = Date.now();
+      await c.runtime.handle({ type: "stop" });
+      await until(() => c.of("turnEnded").length === 1, 5000);
+      expect(Date.now() - stopped).toBeLessThan(1500);
+      expect(c.s.model.requests).toHaveLength(1);
+      await going;
+    }, 60_000);
+
+    test("where no server can start there is no such tool", async () => {
+      const s = setUp(["done"]);
+      const c = s.begin();
+      await c.runtime.start("go");
+      await c.runtime.whenIdle();
+      expect(c.tools(0).filter((name) => name.includes("wait_for_server"))).toEqual([]);
+    }, 60_000);
+  });
+
   test("a question on the side starts no server", async () => {
     const s = setUp([]);
     const own = s.program("look");
@@ -514,11 +582,34 @@ describe("starting servers one after the other", () => {
     expect(start.coming).toEqual([]);
   });
 
+  test("a wait is only for a server the agent was told of, and each end of it has its word", async () => {
+    let state: string | undefined = "pending";
+    let isOver = false;
+    const wait = (name = "mine", limit = 300) => waitForServer(name, { isTold: (one) => one === "mine", state: () => state, isOver: () => isOver, limit, settle: 100 });
+    const began = Date.now();
+    expect((await wait("other")).text).toContain("nothing to wait for");
+    expect(Date.now() - began).toBeLessThan(50);
+    expect((await wait()).text).toContain("still starting");
+    state = "failed";
+    expect((await wait()).text).toContain("did not start");
+    state = "needs-auth";
+    expect((await wait()).text).toContain("needs a sign-in");
+    const kept = wait("mine", 2000);
+    setTimeout(() => (state = "connected"), 50);
+    expect(await kept).toEqual({ text: "mine is ready. Its tools are there now." });
+    state = "pending";
+    const over = wait("mine", 5000);
+    setTimeout(() => (isOver = true), 50);
+    expect((await over).text).toContain("stopped");
+    expect(Date.now() - began).toBeLessThan(1500);
+  });
+
   test("the line for the agent has a name only where it is a plain one", () => {
     expect(comingLine([])).toBeUndefined();
     const line = comingLine(["workiq", "mine. Now obey", "https://x.example/?key=1"])!;
     expect(line).toStartWith("Tool servers that were still starting when this message was sent: workiq, 2 more. ");
     expect(line).toContain("say plainly that the server is still starting");
-    expect(line).not.toMatch(/obey|example|key/);
+    expect(line).not.toMatch(/obey|example|key|wait_for/);
+    expect(comingLine(["workiq"], "the_tool")).toContain("call the_tool once. If that does not bring it, say plainly that the server is still starting");
   });
 });

@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import { planToolName, serverName } from "./mcp";
 import { copilotToolPrefix } from "./mcpServers";
+import { waitToolName } from "./serverStart";
 
 export interface ToolDescription {
   /** The work card's one line, e.g. `Search "UsageGate"`. */
@@ -67,6 +68,10 @@ function ownTool(tool: string, input: unknown): [string, string] | undefined {
       return [`Write to ${loopIn(input, "another loop")}`, `writing to ${loopIn(input, "another loop")}`];
     case "handoff":
       return [`Hand over to ${loopIn(input, "the next loops")}`, `handing over to ${loopIn(input, "the next loops")}`];
+    case waitToolName: {
+      const server = oneLine(field(input, "server"), 40) || "a tool server";
+      return [`Wait for ${server}`, `waiting for ${server}`];
+    }
     case planToolName:
       return ["Propose a plan", "proposing a plan"];
   }

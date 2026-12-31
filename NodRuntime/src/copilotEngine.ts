@@ -38,7 +38,8 @@ import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix, type McpMo
 import { efforts, wireDate, type NodAttachment, type NodContext, type NodEffort, type NodPlanLeft, type NodSignInStep, type NodToolServer } from "./protocol";
 import { sizeFor } from "./contextSize";
 import { HungServers, markOf } from "./hungServers";
-import { comingLine, heldLine, ServerStart } from "./serverStart";
+import type { GraphcodeTool } from "./mcp/tools";
+import { comingLine, heldLine, ServerStart, waitForServer, waitToolName } from "./serverStart";
 import { ToolServers, type ServerSource, type ToolServersOptions } from "./toolServers";
 import { summarizeResult } from "./tools";
 
@@ -92,7 +93,7 @@ export interface CopilotEngineOptions {
   env?: () => Record<string, string | undefined>;
   /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
   keepsSignIns?: boolean;
-  serverWaits?: { message?: number; start?: number; hung?: number };
+  serverWaits?: { message?: number; start?: number; hung?: number; tool?: number };
   /** Where it is kept which tool servers hung. Without it each one starts by itself. */
   hungServers?: string;
   /** A folder of Nod's own for the hooks in the person's Copilot settings. Without it only their hook files run. */
@@ -158,6 +159,9 @@ export class CopilotEngine implements Engine {
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
   /** Servers that were not started, until the agent has heard of it. */
   private untold: string[] = [];
+  /** Those the agent was told are still starting, and has not waited for since. */
+  private readonly toldComing = new Set<string>();
+  private readonly serverStates = new Map<string, string>();
   /** Which server a tool belongs to, by the name the model calls it. */
   private servers = new Map<string, string>();
   private toolServers?: ToolServers;
@@ -208,7 +212,7 @@ export class CopilotEngine implements Engine {
           return { answer, wasFreeform: !choices?.includes(answer) };
         },
       },
-      tools: { ...asBefore.tools, definitions: copilotGraphcodeTools(start.mcp?.graphcode ?? []) },
+      tools: { ...asBefore.tools, definitions: copilotGraphcodeTools([...(start.mcp?.graphcode ?? []), ...(Object.keys(startable).length > 0 ? [this.waitTool()] : [])]) },
       mcp: {
         servers: mcpServers,
         // Copilot holds a message until every server has answered, so they are switched on beside it.
@@ -218,7 +222,9 @@ export class CopilotEngine implements Engine {
       // The person's own hooks, which Copilot no longer looks for by itself; they can forbid a command.
       hooks: { ...asBefore.hooks, directories, handlers: {
         onUserPromptSubmitted: () => {
-          const additionalContext = [comingLine(this.serversComing), heldLine(this.untold.splice(0))].filter(Boolean).join("\n\n");
+          const { serversComing } = this;
+          for (const name of serversComing) this.toldComing.add(name);
+          const additionalContext = [comingLine(serversComing, copilotToolPrefix + waitToolName), heldLine(this.untold.splice(0))].filter(Boolean).join("\n\n");
           return additionalContext ? { additionalContext } : undefined;
         },
         onPreToolUse: ({ toolName }) => this.askAbout(toolName),
@@ -267,6 +273,8 @@ export class CopilotEngine implements Engine {
     this.starting?.close();
     this.starting = undefined;
     this.forgetRetries();
+    this.toldComing.clear();
+    this.serverStates.clear();
     const names = this.config.mcp?.disabledServers;
     if (!names?.length) return;
     const { mcp, tools } = session.rpc;
@@ -335,6 +343,26 @@ export class CopilotEngine implements Engine {
   /** Tool servers whose tools may still come by themselves. */
   get serversComing(): string[] {
     return this.starting?.coming ?? [];
+  }
+
+  private waitTool(): GraphcodeTool {
+    return {
+      name: waitToolName,
+      description: "Waits a moment, at most 10 seconds, for a tool server that Nod has said is still starting. Only when you need its tools for this message and they are not there yet.",
+      inputSchema: { type: "object", properties: { server: { type: "string", description: "Its name, as Nod said it" } }, required: ["server"] },
+      readOnly: true,
+      handler: async ({ server }) => {
+        const { turn, session } = this;
+        const isTold = this.toldComing.delete(String(server));
+        return waitForServer(String(server), {
+          isTold: () => isTold,
+          state: (name) => this.serverStates.get(name),
+          isOver: () => !turn || turn.interrupted || this.turn !== turn || this.session !== session,
+          limit: this.options.serverWaits?.tool,
+          settle: this.options.signInWaits?.settle,
+        });
+      },
+    };
   }
 
   get toolServersNow(): NodToolServer[] {
@@ -783,6 +811,7 @@ export class CopilotEngine implements Engine {
     switch (event.type) {
       case "session.mcp_server_status_changed": {
         const { serverName, status } = event.data;
+        this.serverStates.set(serverName, status);
         this.starting?.heard(serverName, status);
         this.toolServers?.heard(serverName, status);
         const mark = this.marks.get(serverName);

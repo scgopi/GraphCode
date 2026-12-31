@@ -165,4 +165,19 @@ describe("signing in to a tool server from the chat, with the real Copilot", () 
     expect(c.click("begin")).rejects.toThrow();
     expect(s.opened).toEqual([]);
   }, 60_000);
+
+  test("nor with a plugin's server, whatever is clicked", async () => {
+    const s = setUp(["hi"]);
+    await s.model.installPlugin("fixture", { workiq: { type: "http", url: s.server.url, tools: ["*"] } });
+    const c = s.begin({ unattended: true });
+    await c.go();
+    expect(await c.is("needsSignIn")).toMatchObject({ from: "plugin", isLineOnly: true });
+    const logins: string[] = [];
+    const { oauth } = (c.engine as any).session.rpc.mcp;
+    const { login } = oauth;
+    oauth.login = (request: any) => (logins.push(request.serverName), login(request));
+    for (const step of ["begin", "open"] as const) await expect(c.click(step)).rejects.toThrow("nobody can sign in to this server here");
+    await Bun.sleep(300);
+    expect([logins, s.opened]).toEqual([[], []]);
+  }, 60_000);
 });
