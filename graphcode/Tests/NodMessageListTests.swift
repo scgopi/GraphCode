@@ -133,12 +133,17 @@ struct NodMessageListTests {
     #expect(!seen.isEmpty)
     log.add("compacted", ["fromTurn": 1, "throughTurn": 299])
     controller.submit(input(log))
+    var moved: [String: CGFloat] = [:]
     for _ in 0..<50 {
       try await Task.sleep(for: .milliseconds(10))
       controller.table.layoutSubtreeIfNeeded()
       let now = onScreen
-      #expect(seen.allSatisfy { row in now[row.key].map { abs($0 - row.value) < 1 } ?? false })
+      for (row, top) in seen {
+        let distance = now[row].map { $0 - top } ?? .infinity
+        if abs(distance) >= 1 { moved[row] = distance }
+      }
     }
+    #expect(moved.isEmpty, "rows that moved on screen, and how far")
     #expect(controller.rows.map(\.id) == rows)
     #expect(model.isAtBottom == isAtEnd)
   }
