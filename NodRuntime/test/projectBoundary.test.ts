@@ -124,7 +124,7 @@ describe("Claude", () => {
     const { before, use, asked } = await claudeOptions();
     expect(await before("ReadMcpResourceTool")).toMatchObject({ permissionDecision: "ask" });
     await use("ReadMcpResourceTool", { server: "docs", uri: "x" });
-    expect(asked).toEqual([{ intent: { kind: "mcp", server: "docs", tool: "resources" }, provider: { mode: "ask" } }]);
+    expect(asked).toEqual([{ intent: { kind: "mcp", server: "docs", tool: "resources" }, provider: { mode: "ask", isNodsInAsk: true } }]);
   });
 
   test("a helper gets no rules of its own", async () => {

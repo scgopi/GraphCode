@@ -235,7 +235,7 @@ describe("Claude engine mounts", () => {
     const { asked, callbacks } = recordingCallbacks();
     void engine.runTurn("go", [], callbacks);
     await options().canUseTool!("mcp__github__create_issue", {}, { signal, decisionReason: "GraphCode Nod reviews this tool call" } as never);
-    expect(asked).toEqual([{ intent: { kind: "mcp", server: "github", tool: "create_issue" }, provider: { mode: "ask" } }]);
+    expect(asked).toEqual([{ intent: { kind: "mcp", server: "github", tool: "create_issue" }, provider: { mode: "ask", isNodsInAsk: true } }]);
     await engine.close();
   });
 });
