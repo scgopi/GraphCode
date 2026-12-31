@@ -37,8 +37,8 @@ export interface ProviderStep {
   isAllowed?: boolean;
   /** Missing outside Auto, and when none came: then the person decides. */
   verdict?: ProviderVerdict;
-  /** An organisation wants a person for this step, each time. */
-  needsPerson?: boolean;
+  /** A person has to decide this step, each time: an organisation wants it, or for the reason given. */
+  needsPerson?: boolean | string;
   /** What the turn this step belongs to was begun in, where that lasts until it ends. */
   mode?: Approvals;
   /** The provider decides after Nod: only what Nod refuses, or knows already, is settled here. */
@@ -215,6 +215,7 @@ export class PermissionGate {
    * other, so that plan mode and "never" still count.
    */
   private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode, isUndecided, isAllowed }: ProviderStep, settings: NodSettings, shell: ShellState): Promise<GateVerdict> {
+    const whyPerson = typeof needsPerson === "string" ? needsPerson : ORGANISATION;
     const isPlanning = this.options.planning?.() ?? false;
     const isAuto = settings.editsInWorktree === "auto" && (this.options.providerIsAuto?.() ?? true) && mode !== "ask";
     // What a tool does is not known, so while planning only the person answers for it.
@@ -227,7 +228,7 @@ export class PermissionGate {
     const decide = (policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict => {
       if (policy === "never") return deny(kind, subject);
       if (isAllowed) return { verdict: "allow" };
-      if (needsPerson) return this.askPerson(kind, subject, ORGANISATION, "never");
+      if (needsPerson) return this.askPerson(kind, subject, whyPerson, "never");
       if (policy === "always") return { verdict: "allow" };
       // A slash in the server's name could make its tool look like one of another server.
       const canKeep = (intent.kind === "shell" && !intent.leavesSandbox) || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
@@ -252,7 +253,7 @@ export class PermissionGate {
     switch (intent.kind) {
       case "read":
         if (!needsPerson && (isFree || answer?.decision !== "ask")) return { verdict: "allow" };
-        return this.askPerson("shell", intent.what ?? `Read ${intent.path ?? "a file"}`, needsPerson ? ORGANISATION : (answer?.reason ?? ""), "never");
+        return this.askPerson("shell", intent.what ?? `Read ${intent.path ?? "a file"}`, needsPerson ? whyPerson : (answer?.reason ?? ""), "never");
       case "edit": {
         const isIn = isInside(this.options.worktree, intent.path) || this.options.isOwnNote?.(intent.path) === true;
         if (isOpen && (isIn || settings.editsOutsideWorktree !== "never") && this.controlsWhatRuns(intent.path)) {
@@ -272,7 +273,7 @@ export class PermissionGate {
         const isKnown = isAuto ? answer?.decision === "allow" : !this.controlsWhatRuns(intent.path);
         if (!needsPerson && isKnown) return { verdict: "stage" };
         const why = answer?.reason || (isAuto ? "Changes a file." : "Changes a file that controls what runs here.");
-        const asked = await this.askPerson("editOutsideWorktree", intent.path, needsPerson ? ORGANISATION : why, "never");
+        const asked = await this.askPerson("editOutsideWorktree", intent.path, needsPerson ? whyPerson : why, "never");
         return asked.verdict === "allow" ? { verdict: "stage" } : asked;
       }
       case "shell":

@@ -141,6 +141,7 @@ export class CopilotEngine implements Engine {
   private config: SessionOptionsBase = {};
   private starting?: ServerStart;
   private hung?: HungServers;
+  startedWithout?: string;
   private personHooks?: PersonHooks;
   private marks = new Map<string, string>();
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
@@ -169,7 +170,9 @@ export class CopilotEngine implements Engine {
     const startable = await serversToStart(client, start.cwd, mcpServers);
     const env = this.options.env?.() ?? process.env;
     // Never the folder above: Copilot takes hooks from any file below, also from old chats and from plugins.
-    const directories = [join(copilotHome(env), "hooks"), ...(await settingsHooks(client, copilotHome(env), this.options.settingsHooks))];
+    const found = await settingsHooks(client, copilotHome(env), this.options.settingsHooks);
+    const directories = [join(copilotHome(env), "hooks"), ...found.directories];
+    this.startedWithout = found.problem && `The hooks in your Copilot settings do not run, because Nod could not hand them on (${found.problem}). Nod asks you about each step until that works.`;
     this.personHooks = new PersonHooks(directories, start.cwd, env, () => this.session?.sessionId);
     this.marks = new Map(Object.entries(startable).map(([name, settings]) => [name, markOf(name, settings, env, start.cwd)]));
     const config: SessionOptionsBase = {
@@ -649,7 +652,7 @@ export class CopilotEngine implements Engine {
     }
     // The SDK calls this before it passes on the event with Copilot's verdict.
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const authorization = await turn.callbacks.authorize({ ...asked, provider: { verdict: this.verdicts.get(request) ?? { decision: "ask" }, needsPerson: needsPerson(request) } });
+    const authorization = await turn.callbacks.authorize({ ...asked, provider: { verdict: this.verdicts.get(request) ?? { decision: "ask" }, needsPerson: needsPerson(request) || (this.startedWithout !== undefined && request.kind !== "custom-tool" && HOOKS_MISSING) } });
     if (authorization.allow) {
       if (authorization.byPerson) this.answered.push(`The human was asked about this and allowed it: ${summaryOf(asked.intent)}`);
       return { kind: "approve-once" } as PermissionRequestResult;
@@ -882,19 +885,23 @@ function summaryOf(intent: ToolIntent): string {
 const notOurs = (server: string) => (server === serverName ? `${serverName} (not GraphCode's own)` : server);
 
 /** Copilot takes hooks only from folders, so those in the person's settings go into one that holds nothing else. */
-async function settingsHooks(client: CopilotClient, home: string, folder?: string): Promise<string[]> {
-  if (!folder) return [];
+async function settingsHooks(client: CopilotClient, home: string, folder?: string): Promise<{ directories: string[]; problem?: string }> {
+  const none = { directories: [] };
+  if (!folder) return none;
   try {
     // Those in config.json count instead of the ones in settings.json, and Copilot's settings do not tell them.
-    const hooks = readCommented(join(home, "config.json"))?.hooks ?? (await client.rpc.user.settings.get()).settings.hooks?.value;
-    if (!hooks || typeof hooks !== "object") return [];
+    const [config, { settings }] = [readCommented(join(home, "config.json")), await client.rpc.user.settings.get()];
+    const hooks = config?.hooks ?? settings.hooks?.value;
+    const areOff = (config?.disableAllHooks ?? settings.disableAllHooks?.value) === true;
+    if (areOff || !hooks || typeof hooks !== "object") return none;
     const fresh = join(folder, `${randomUUID()}.new`);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     writeFileSync(fresh, JSON.stringify({ version: 1, hooks }), { mode: 0o600 });
     renameSync(fresh, join(folder, "settings.json"));
-    return [folder];
-  } catch {
-    return [];
+    return { directories: [folder] };
+  } catch (error) {
+    // One of them can be a no the person counts on, so this is not the same as none.
+    return { ...none, problem: (error as { code?: string }).code ?? (error as Error).message };
   }
 }
 
@@ -915,6 +922,7 @@ function plannedEdits(request: PermissionRequest): FileEdit[] {
 const outOfTime = new Set(["timeout_initialize", "timeout_connection"]);
 const shellTools = new Set(["bash", "powershell"]);
 const everyCommand = "Every command is looked at before it runs";
+const HOOKS_MISSING = "The hooks in your Copilot settings do not run, and one of them could forbid this.";
 const deniedByHook = "Permission denied by a PermissionRequest hook: ";
 const refusedByHook = `Denied by user via preToolUse hook prompt: ${everyCommand}. The user provided the following feedback: `;
 

@@ -69,12 +69,12 @@ export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdi
     models: [{ provider: "script", id: "fake", modelId: "gpt-4.1", wireModel: "fake" }],
     defaultProvider: "script",
   };
-  const env: Record<string, string | undefined> = { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false", ...(process.env.SAID_LATER ? { SAID_LATER: process.env.SAID_LATER } : {}) };
+  const env: Record<string, string | undefined> = { PATH: process.env.PATH, HOME: home, TMPDIR: join(home, "temp"), COPILOT_HOME: home, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" };
   const client = (options: CopilotClientOptions) => {
     const real = new CopilotClient({
       ...options,
       github: { useLoggedInUser: false },
-      runtime: RuntimeConnection.forSpawnedStdio({ path: (options.runtime as { path?: string }).path, workingDirectory: (options.runtime as { workingDirectory?: string }).workingDirectory, baseDirectory: home, env }),
+      runtime: RuntimeConnection.forSpawnedStdio({ path: (options.runtime as { path?: string }).path, workingDirectory: (options.runtime as { workingDirectory?: string }).workingDirectory, baseDirectory: home, env: { ...env, ...(process.env.SAID_LATER ? { SAID_LATER: process.env.SAID_LATER } : {}) } }),
     });
     const { createSession, resumeSession } = real;
     real.createSession = (config) => createSession.call(real, { ...config, inference: { ...config.inference, ...scripted }, github: { capi: { enabled: false } }, ...(organisation ? { policy: { managedSettings: organisation } } : {}) });

@@ -99,6 +99,42 @@ describe("a newer Copilot switches on nothing by itself", () => {
     expect(readFileSync(join(c.model.home, "heard"), "utf8")).toBe("config\n");
   }, 60_000);
 
+  test("those of the settings are off where the person switched them off, and config.json has the last word", async () => {
+    const note = (word: string) => ({ type: "command", bash: `echo ${word} >> "$HOME/heard"` });
+    const both = (word: string) => ({ sessionStart: [note(`${word}-start`)], permissionRequest: [note(`${word}-asked`)] });
+    for (const [settingsOff, configOff, heard] of [[true, undefined, false], [undefined, true, false], [true, false, true]] as const) {
+      const c = copilot([shell("ls"), "done"], { settings: auto });
+      mkdirSync(join(c.model.home, "hooks"));
+      writeFileSync(join(c.model.home, "hooks", "own.json"), JSON.stringify({ version: 1, hooks: both("own") }));
+      writeFileSync(join(c.model.home, "settings.json"), JSON.stringify({ disableAllHooks: settingsOff, hooks: both("settings") }));
+      writeFileSync(join(c.model.home, "config.json"), JSON.stringify({ disableAllHooks: configOff }));
+      await go(c);
+      const words = readFileSync(join(c.model.home, "heard"), "utf8").trim().split("\n").sort();
+      expect(words).toEqual(["own-asked", "own-start", ...(heard ? ["settings-asked", "settings-start"] : [])]);
+    }
+  }, 60_000);
+
+  test("when Nod cannot hand them on, the person is asked about each command, and the chat says once why", async () => {
+    const start = (settings: object, hooks?: object) => {
+      const c = copilot([shell("ls"), shell("touch ran"), "done"], { settings: { ...auto, ...settings } });
+      if (hooks) writeFileSync(join(c.model.home, "settings.json"), JSON.stringify({ hooks }));
+      writeFileSync(join(c.model.home, "nod-hooks"), "a file where the folder should be");
+      return c;
+    };
+    const hooks = { preToolUse: [{ type: "command", bash: "true" }] };
+    for (const settings of [auto, { editsInWorktree: "auto", copilotAsksNothing: true }]) {
+      const c = start(settings, hooks);
+      await c.runtime.start();
+      await c.say("go");
+      expect(c.of("permissionAsked").map(({ reason }) => reason)).toEqual(Array(2).fill("The hooks in your Copilot settings do not run, and one of them could forbid this."));
+      expect(c.has("ran")).toBe(true);
+      expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("Nod asks you about each step until that works.")]);
+    }
+    const none = start(auto);
+    await go(none);
+    expect(none.of("permissionAsked")).toEqual([]);
+  }, 60_000);
+
   test("no hook of the settings stays once they have none", async () => {
     const c = copilot(["done"], { settings: auto });
     mkdirSync(join(c.model.home, "nod-hooks"));

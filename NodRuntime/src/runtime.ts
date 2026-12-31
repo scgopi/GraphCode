@@ -1914,9 +1914,13 @@ export class NodRuntime {
     });
   }
 
+  private toldWithout?: string;
+
   private sayFirstToolServers(): void {
-    const servers = this.options.engine.toolServersNow;
+    const { toolServersNow: servers, startedWithout } = this.options.engine;
     if (servers?.length) this.sayToolServers(servers);
+    if (startedWithout && startedWithout !== this.toldWithout) this.options.log.append({ type: "failure", kind: "engineError", message: startedWithout });
+    this.toldWithout = startedWithout;
   }
 
   private sayToolServers(servers: NodToolServer[]): void {
