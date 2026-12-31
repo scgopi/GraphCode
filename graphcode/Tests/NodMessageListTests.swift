@@ -137,9 +137,10 @@ struct NodMessageListTests {
     for _ in 0..<50 {
       try await Task.sleep(for: .milliseconds(10))
       controller.table.layoutSubtreeIfNeeded()
-      let now = onScreen
       for (row, top) in seen {
-        let distance = now[row].map { $0 - top } ?? .infinity
+        let index = controller.rows.firstIndex { $0.id == row }
+        let now = index.map { controller.table.rect(ofRow: $0).minY - self.place }
+        let distance = now.map { $0 - top } ?? .infinity
         if abs(distance) >= 1 { moved[row] = distance }
       }
     }
