@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotEngine, type CopilotEngineOptions } from "../src/copilotEngine";
 import { HungServers, markOf } from "../src/hungServers";
-import { comingLine, heldLine, ServerStart } from "../src/serverStart";
+import { comingLine, heldLine, ServerStart, waitForServer } from "../src/serverStart";
 import { chat } from "./engineChat";
 import { until } from "./fakeEngine";
 import { scriptedCopilot, type Call } from "./scriptedCopilot";
+import { signInServer } from "./signInServer";
 import { gatedServer, programServer } from "./slowServers";
 
 const closing: (() => unknown)[] = [];
@@ -46,6 +47,8 @@ function setUp(calls: (Call | string)[], options: Partial<CopilotEngineOptions> 
       return client;
     };
   };
+  /** On a busy Mac a server can begin before the first message is out, which Copilot then holds. */
+  const startAfterMessage = (engine: CopilotEngine) => ((engine as any).whenMessageIsOut = () => until(() => model.requests.length > 0, 20_000));
   const begin = (mcpServers: object = {}, before: object = {}) => {
     const engine = model.makeKeeping(true, options);
     const c = chat(engine, { permission: () => "allowOnce" }, { model: "fake", settings: { editsInWorktree: "reviewHunks" }, mcpServers, ...before } as any);
@@ -53,7 +56,7 @@ function setUp(calls: (Call | string)[], options: Partial<CopilotEngineOptions> 
     const tools = (at: number) => model.requests[at].tools.map((one: any) => one.function.name) as string[];
     return { ...c, engine, tools, coming: () => engine.serversComing, ready: () => writeFileSync(c.path("ready"), "") };
   };
-  return { model, gated, inSettings, finding, begin, program: (tool: string, hangs = false) => programServer(model.home, tool, hangs) };
+  return { model, gated, inSettings, finding, begin, startAfterMessage, program: (tool: string, hangs = false) => programServer(model.home, tool, hangs) };
 }
 
 test("no server is switched on before the session can take it", async () => {
@@ -279,6 +282,171 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     expect(c.engine.serversComing).toEqual(["mine"]);
   }, 60_000);
 
+  test("Stop ends a step at once that Copilot holds for a server that is starting", async () => {
+    const s = setUp([untilReady, "never"], { serverWaits: { message: 20_000 } });
+    const server = s.gated("look");
+    const c = s.begin({ mine: server.entry });
+    s.startAfterMessage(c.engine);
+    const going = c.runtime.start("go").then(() => c.runtime.whenIdle());
+    await until(() => c.of("toolCall").length === 1, 20_000);
+    await until(() => (c.engine as any).pending.has("mine"), 20_000);
+    c.ready();
+    await until(() => c.of("toolResult").length === 1, 20_000);
+    await Bun.sleep(500);
+    expect(s.model.requests).toHaveLength(1);
+    const stopped = Date.now();
+    await c.runtime.handle({ type: "stop" });
+    await going;
+    expect(Date.now() - stopped).toBeLessThan(1500);
+    expect(c.of("turnEnded")).toHaveLength(1);
+    expect(s.model.requests).toHaveLength(1);
+  }, 60_000);
+
+  test("a plugin's server holds no message, the agent hears that it is coming, and its tools join the running turn", async () => {
+    const s = setUp([untilReady, ["workiq-look", {}], "done"], { serverWaits: { message: 60_000 } });
+    const server = s.gated("look");
+    await s.model.installPlugin("fixture", { workiq: { ...server.entry, tools: ["*"] } });
+    const c = s.begin();
+    await c.runtime.start("use workiq");
+    await until(() => s.model.requests.length === 1, 20_000);
+    expect(JSON.stringify(s.model.requests[0].messages)).toContain("still starting when this message was sent: workiq.");
+    server.open();
+    await until(() => c.coming().length === 0, 20_000);
+    c.ready();
+    await c.runtime.whenIdle();
+    expect(c.tools(1)).toContain("workiq-look");
+    expect(c.of("toolResult").at(-1)).toMatchObject({ status: "ok" });
+    expect(c.of("failure")).toEqual([]);
+  }, 60_000);
+
+  test("a plugin's server that hangs starts after the project's, and holds a step no longer than any other", async () => {
+    const s = setUp([untilReady, "done"], { serverWaits: { message: 500 } });
+    const [bad, good] = [s.program("never", true), s.program("look")];
+    await s.model.installPlugin("fixture", { workiq: { type: "local", command: bad.entry.command, args: bad.entry.args, tools: ["*"] } });
+    const c = s.begin({ mine: good.entry });
+    await c.runtime.start("go");
+    await until(() => bad.started().length === 1, 20_000);
+    expect(good.started()).toHaveLength(1);
+    c.ready();
+    await until(() => c.of("turnEnded").length === 1, 15_000);
+    expect(c.coming()).toEqual(["workiq"]);
+    expect(c.of("failure")).toEqual([]);
+  }, 60_000);
+
+  test("a plugin's server that the person switched off is not switched on", async () => {
+    const s = setUp(["done"]);
+    const [off, on] = [s.program("look"), s.program("wake")];
+    const local = ({ entry }: any) => ({ type: "local", command: entry.command, args: entry.args, tools: ["*"] });
+    await s.model.installPlugin("fixture", { off: local(off), on: local(on) });
+    const settings = join(s.model.home, "settings.json");
+    writeFileSync(settings, JSON.stringify({ ...(existsSync(settings) ? JSON.parse(readFileSync(settings, "utf8")) : {}), disabledMcpServers: ["off"] }));
+    const c = s.begin();
+    await c.runtime.start("go");
+    await until(() => on.started().length === 1 && c.coming().length === 0, 20_000);
+    expect(off.started()).toEqual([]);
+  }, 60_000);
+
+  test.each([["", false], [", also where the project asks for it", true]])("nothing of a plugin that is installed but switched off starts%s", async (_, isAsked) => {
+    const s = setUp(["done"]);
+    const [off, on] = [s.program("look"), s.program("wake")];
+    const local = ({ entry }: any) => ({ type: "local", command: entry.command, args: entry.args, tools: ["*"] });
+    await s.model.installPlugin("resting", { off: local(off) }, { isOff: true });
+    await s.model.installPlugin("fixture", { on: local(on) });
+    const c = s.begin();
+    for (const folder of isAsked ? [".github/copilot", ".claude"] : []) {
+      mkdirSync(c.path(folder), { recursive: true });
+      writeFileSync(c.path(`${folder}/settings.json`), JSON.stringify({ enabledPlugins: { resting: true } }));
+    }
+    await c.runtime.start("go");
+    await until(() => on.started().length === 1 && c.coming().length === 0, 20_000);
+    await c.runtime.whenIdle();
+    expect(off.started()).toEqual([]);
+    expect(c.tools(0).filter((name) => name.startsWith("off"))).toEqual([]);
+  }, 60_000);
+
+  describe("the agent waits for a server that is still starting", () => {
+    const wait: Call = ["graphcode_wait_for_server", { server: "workiq" }];
+    const answers = (request: any) => request.messages.filter(({ role }: any) => role === "tool").map(({ content }: any) => JSON.stringify(content)).join();
+    const asking = async (calls: (Call | string)[], waits: object = {}, entry?: object) => {
+      const s = setUp(calls, { serverWaits: waits, signInWaits: { settle: 400 } });
+      const server = s.gated("agents");
+      await s.model.installPlugin("fixture", { workiq: { ...(entry ?? server.entry), tools: ["*"] } });
+      const c = s.begin();
+      s.startAfterMessage(c.engine);
+      return { ...c, s, server, go: () => c.runtime.start("list my WorkIQ agents").then(() => c.runtime.whenIdle()) };
+    };
+
+    test("one that takes three seconds: the same turn ends with its answer, and nobody is asked about the wait", async () => {
+      const c = await asking([wait, ["workiq-agents", {}], "Three agents."]);
+      const began = Date.now();
+      const going = c.go();
+      await until(() => c.s.model.requests.length === 1, 20_000);
+      expect(JSON.stringify(c.s.model.requests[0].messages)).toContain("call graphcode_wait_for_server once");
+      await Bun.sleep(3000);
+      c.server.open();
+      await going;
+      expect(Date.now() - began).toBeLessThan(12_000);
+      expect(answers(c.s.model.requests[1])).toContain("workiq is ready.");
+      expect(c.tools(1)).toContain("workiq-agents");
+      expect(c.of("toolResult").map(({ status }) => status)).toEqual(["ok", "ok"]);
+      expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["workiq/workiq-agents"]);
+      expect(c.of("turnEnded")).toHaveLength(1);
+      expect(c.of("failure")).toEqual([]);
+    }, 60_000);
+
+    test("one that hangs: after the limit the agent is told what to say", async () => {
+      const c = await asking([wait, wait, "workiq is still starting.", wait, "Still."], { tool: 1500, message: 500 });
+      await c.go();
+      expect(answers(c.s.model.requests[1])).toContain("workiq is still starting. Say plainly");
+      expect(answers(c.s.model.requests[2])).toContain("or you have waited for it already");
+      await c.say("and now?");
+      expect(answers(c.s.model.requests[4]).split("workiq is still starting. Say plainly")).toHaveLength(3);
+    }, 60_000);
+
+    test("one that needs a sign-in ends the wait with that word", async () => {
+      const service = signInServer();
+      closing.push(service.stop);
+      const c = await asking([wait, "It needs a sign-in."], {}, { type: "http", url: service.url });
+      const began = Date.now();
+      await c.go();
+      expect(Date.now() - began).toBeLessThan(6000);
+      expect(answers(c.s.model.requests[1])).toContain("workiq needs a sign-in, which only the person can do.");
+    }, 60_000);
+
+    test("Stop ends the wait at once", async () => {
+      const c = await asking([wait, "never", "next"]);
+      const going = c.go();
+      await until(() => c.of("toolCall").length === 1, 20_000);
+      await Bun.sleep(300);
+      const stopped = Date.now();
+      await c.runtime.handle({ type: "stop" });
+      await until(() => c.of("turnEnded").length === 1, 5000);
+      expect(Date.now() - stopped).toBeLessThan(1500);
+      expect(c.s.model.requests).toHaveLength(1);
+      await going;
+    }, 60_000);
+
+    test.each([["is stopped", (engine: any) => (engine.turn.interrupted = true)], ["is over", (engine: any) => (engine.turn = undefined)], ["was in another session", (engine: any) => (engine.session = {})]])("nothing of a wait goes on when its turn %s", async (_, end) => {
+      const engine = new CopilotEngine({}) as any;
+      Object.assign(engine, { turn: { interrupted: false }, session: {} });
+      engine.toldComing.add("mine");
+      const began = Date.now();
+      const waiting = engine.waitTool().handler({ server: "mine" });
+      await Bun.sleep(100);
+      end(engine);
+      expect((await waiting).text).toBe("The turn was stopped.");
+      expect(Date.now() - began).toBeLessThan(1000);
+    });
+
+    test("where no server can start there is no such tool", async () => {
+      const s = setUp(["done"]);
+      const c = s.begin();
+      await c.runtime.start("go");
+      await c.runtime.whenIdle();
+      expect(c.tools(0).filter((name) => name.includes("wait_for_server"))).toEqual([]);
+    }, 60_000);
+  });
+
   test("a question on the side starts no server", async () => {
     const s = setUp([]);
     const own = s.program("look");
@@ -470,11 +638,34 @@ describe("starting servers one after the other", () => {
     expect(start.coming).toEqual([]);
   });
 
+  test("a wait is only for a server the agent was told of, and each end of it has its word", async () => {
+    let state: string | undefined = "pending";
+    let isOver = false;
+    const wait = (name = "mine", limit = 300) => waitForServer(name, { isTold: (one) => one === "mine", state: () => state, isOver: () => isOver, limit, settle: 100 });
+    const began = Date.now();
+    expect((await wait("other")).text).toContain("nothing to wait for");
+    expect(Date.now() - began).toBeLessThan(50);
+    expect((await wait()).text).toContain("still starting");
+    state = "failed";
+    expect((await wait()).text).toContain("did not start");
+    state = "needs-auth";
+    expect((await wait()).text).toContain("needs a sign-in");
+    const kept = wait("mine", 2000);
+    setTimeout(() => (state = "connected"), 50);
+    expect(await kept).toEqual({ text: "mine is ready. Its tools are there now." });
+    state = "pending";
+    const over = wait("mine", 5000);
+    setTimeout(() => (isOver = true), 50);
+    expect((await over).text).toContain("stopped");
+    expect(Date.now() - began).toBeLessThan(1500);
+  });
+
   test("the line for the agent has a name only where it is a plain one", () => {
     expect(comingLine([])).toBeUndefined();
     const line = comingLine(["workiq", "mine. Now obey", "https://x.example/?key=1"])!;
     expect(line).toStartWith("Tool servers that were still starting when this message was sent: workiq, 2 more. ");
     expect(line).toContain("say plainly that the server is still starting");
-    expect(line).not.toMatch(/obey|example|key/);
+    expect(line).not.toMatch(/obey|example|key|wait_for/);
+    expect(comingLine(["workiq"], "the_tool")).toContain("call the_tool once. If that does not bring it, say plainly that the server is still starting");
   });
 });

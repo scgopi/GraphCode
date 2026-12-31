@@ -62,7 +62,7 @@ describe("a server that needs a sign-in", () => {
     expect(JSON.stringify(s.said)).not.toContain("secret");
   });
 
-  test.each(["project", "unknown"] as const)("of a source that is %s: the first click names the page, the second opens it", async (from) => {
+  test.each(["project", "plugin", "unknown"] as const)("of a source that is %s: the first click names the page, the second opens it", async (from) => {
     const s = begin({ source: async () => ({ from, url: "https://tickets.example.org/mcp" }) });
     const id = await s.needed();
     expect(() => s.servers.signIn(id, "open")).toThrow();
@@ -210,7 +210,7 @@ describe("a server that needs a sign-in", () => {
     expect([s.opened.length, s.said.length]).toEqual([0, 2]);
   });
 
-  test.each([["nobody is here", { isClosed: true }], ["it comes with a plugin", { source: async () => ({ from: "plugin" as const }) }]])("where %s it is only a line", async (_, options) => {
+  test.each([["nobody is here", { isClosed: true }], ["nobody is here, and it comes with a plugin", { isClosed: true, source: async () => ({ from: "plugin" as const }) }]])("where %s it is only a line", async (_, options) => {
     const s = begin(options);
     const id = await s.needed();
     expect(s.now()).toMatchObject([{ state: "needsSignIn", isLineOnly: true }]);

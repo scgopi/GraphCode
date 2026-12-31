@@ -156,7 +156,7 @@ names `commandID` in `options.commands`; to an earlier one nothing is sent again
 | `stop` | ends the turn at work, or the one that is about to begin. What was sent and not taken goes out at once, then the queue. The goal is not checked again before a message comes |
 | `resolveHunk` | `hunkID`, `decision`, `note?` |
 | `resolvePermission` | `askID`, `decision` |
-| `signInServer` | `id`, `step` (`begin` `open` `putAway` `start`). `begin` opens the page of a server from the person's settings; for any other it only finds out where the page is, and `open` opens it. `open` also opens it again. `putAway` makes a line of it for this chat, until `begin`. `start` tries one again that `didNotStart` |
+| `signInServer` | `id`, `step` (`begin` `open` `putAway` `start`). `begin` opens the page of a server from the person's settings; for any other, also a plugin's, it only finds out where the page is, and `open` opens it. `open` also opens it again. `putAway` makes a line of it for this chat, until `begin`. `start` tries one again that `didNotStart` |
 | `forgetPermission` | `kind`, `subject`; takes back an `alwaysAllow` that this process still remembers. The list of allowed commands is the app's to change, before it sends this |
 | `runPlan` | `planID`, `steps[]`, `mode` (`here`/`composite`), `loops?`, `nodeID?`. `here` starts the work and leaves plan mode; `composite` only records that the loops were made |
 | `fork` | `messageID` |

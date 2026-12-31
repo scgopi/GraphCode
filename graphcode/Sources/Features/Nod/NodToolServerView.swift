@@ -116,6 +116,7 @@ extension NodToolServer {
     switch from {
     case "settings": return "from your Copilot settings"
     case "project": return "from this project. Sign in only if you know it."
+    case "plugin": return "from a Copilot plugin. Sign in only if you know it."
     default: return "Nod can’t tell where it comes from. Sign in only if you know it."
     }
   }

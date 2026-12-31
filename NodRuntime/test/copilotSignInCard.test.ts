@@ -66,6 +66,34 @@ describe("signing in to a tool server from the chat, with the real Copilot", () 
     expect(s.opened).toHaveLength(1);
   }, 60_000);
 
+  test("a server of a plugin: the first click opens nothing, then its tools work in this chat and in the first turn of a later one", async () => {
+    const look: Call = ["workiq-peek", {}];
+    const s = setUp(["hi", look, "done", ["bash", { command: "until [ -f ready ]; do sleep 0.1; done", description: "wait" }], look, "done"]);
+    await s.model.installPlugin("fixture", { workiq: { type: "http", url: s.server.url, tools: ["*"] } });
+    const c = s.begin();
+    await c.go();
+    expect(await c.is("needsSignIn")).toMatchObject({ name: "workiq", from: "plugin", host: s.host });
+    expect(c.servers()[0]).not.toHaveProperty("isLineOnly");
+    await c.click("begin");
+    expect(await c.is("pageReady")).toMatchObject({ pageHost: s.host });
+    expect(s.opened).toEqual([]);
+    await c.click("open");
+    await c.is("signedIn");
+    expect(s.opened).toHaveLength(1);
+    await c.say("use it");
+    expect(c.of("toolResult")).toMatchObject([{ status: "ok" }]);
+    await c.runtime.close();
+
+    const later = s.begin();
+    await later.runtime.start("use workiq");
+    await until(() => later.engine.serversComing.length === 0, 20_000);
+    writeFileSync(later.path("ready"), "");
+    await later.runtime.whenIdle();
+    expect(later.of("toolResult").at(-1)).toMatchObject({ status: "ok" });
+    expect([...c.of("failure"), ...later.of("failure")]).toEqual([]);
+    expect(s.opened).toHaveLength(1);
+  }, 60_000);
+
   test("one that the project and the settings both name counts as the project's", async () => {
     const s = setUp(["hi"]);
     s.inSettings();
@@ -136,5 +164,20 @@ describe("signing in to a tool server from the chat, with the real Copilot", () 
     expect(await c.is("needsSignIn")).toMatchObject({ isLineOnly: true });
     expect(c.click("begin")).rejects.toThrow();
     expect(s.opened).toEqual([]);
+  }, 60_000);
+
+  test("nor with a plugin's server, whatever is clicked", async () => {
+    const s = setUp(["hi"]);
+    await s.model.installPlugin("fixture", { workiq: { type: "http", url: s.server.url, tools: ["*"] } });
+    const c = s.begin({ unattended: true });
+    await c.go();
+    expect(await c.is("needsSignIn")).toMatchObject({ from: "plugin", isLineOnly: true });
+    const logins: string[] = [];
+    const { oauth } = (c.engine as any).session.rpc.mcp;
+    const { login } = oauth;
+    oauth.login = (request: any) => (logins.push(request.serverName), login(request));
+    for (const step of ["begin", "open"] as const) await expect(c.click(step)).rejects.toThrow("nobody can sign in to this server here");
+    await Bun.sleep(300);
+    expect([logins, s.opened]).toEqual([[], []]);
   }, 60_000);
 });

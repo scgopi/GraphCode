@@ -1,3 +1,5 @@
+import type { ToolResult } from "./mcp/tools";
+
 export interface ServerStartOptions {
   /** Ends once the server has answered or failed. Only one is started at a time. */
   start(name: string): Promise<unknown>;
@@ -7,6 +9,37 @@ export interface ServerStartOptions {
   limit?: number;
   /** Those that start only when somebody asks. */
   held?: string[];
+}
+
+export const waitToolName = "wait_for_server";
+
+export interface ServerWaitOptions {
+  /** Whether Nod has said to the agent that this one is still starting, and it has not waited for it since. */
+  isTold(name: string): boolean;
+  /** Copilot's last word on it. */
+  state(name: string): string | undefined;
+  /** The turn that asked is stopped or over. */
+  isOver(): boolean;
+  limit?: number;
+  /** Copilot says "needs-auth" for a moment also where a kept sign-in is good. */
+  settle?: number;
+}
+
+/** Only the agent knows whether it needs a server, so it waits by itself and no message has to. */
+export async function waitForServer(name: string, { isTold, state, isOver, limit = 10_000, settle = 1000 }: ServerWaitOptions): Promise<ToolResult> {
+  if (!isTold(name)) return { text: "There is nothing to wait for: Nod has not said that a tool server of this name is starting, or you have waited for it already.", isError: true };
+  const began = Date.now();
+  let refused: number | undefined;
+  while (!isOver() && Date.now() - began < limit) {
+    const now = state(name);
+    if (now === "connected") return { text: `${name} is ready. Its tools are there now.` };
+    if (now === "failed") return { text: `${name} did not start. Say so plainly, and go on without its tools.`, isError: true };
+    if (now !== "needs-auth") refused = undefined;
+    else if (Date.now() - (refused ??= Date.now()) >= settle) return { text: `${name} needs a sign-in, which only the person can do. Say so plainly, and go on without its tools.`, isError: true };
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (isOver()) return { text: "The turn was stopped.", isError: true };
+  return { text: `${name} is still starting. Say plainly that it is still starting, and go on without its tools.`, isError: true };
 }
 
 /** Copilot itself gives up after 60 seconds, and until then it neither stops the server nor starts another. */
@@ -89,7 +122,7 @@ function listed(names: string[]): string {
 }
 
 /** One line for the agent, so that it does not take a tool that is on its way for one it has not got. */
-export function comingLine(names: string[]): string | undefined {
+export function comingLine(names: string[], waitTool?: string): string | undefined {
   if (names.length === 0) return undefined;
-  return `Tool servers that were still starting when this message was sent: ${listed(names)}. Their tools join while you work, as soon as each is ready. If you need one of them, do the rest of the work first. If it is still not there then, say plainly that the server is still starting, not that you have no such tool.`;
+  return `Tool servers that were still starting when this message was sent: ${listed(names)}. Their tools join while you work, as soon as each is ready. If you need one of them, do the rest of the work first. ${waitTool ? `If it is still not there then, call ${waitTool} once. If that does not bring it` : "If it is still not there then"}, say plainly that the server is still starting, not that you have no such tool.`;
 }
