@@ -389,7 +389,7 @@ import Foundation
     public static func removeLaunchAgent(for workspace: Workspace) {
       guard !workspace.isDefault else { return }
       let url = launchAgentURL(forLabel: workspace.daemonLabel)
-      launchctl(["bootout", "\(domainTarget)/\(workspace.daemonLabel)"])
+      bootOut("\(domainTarget)/\(workspace.daemonLabel)")
       // The legacy pair as well, for an agent loaded by a build old enough to have used it.
       launchctl(["unload", url.path])
       try? FileManager.default.removeItem(at: url)
@@ -486,15 +486,29 @@ import Foundation
       reloadDaemon(serviceTarget: serviceTarget, agentURL: launchAgentURL)
     }
 
-    private static func reloadDaemon(serviceTarget: String, agentURL: URL) {
-      launchctl(["bootout", serviceTarget])
+    static func reloadDaemon(
+      serviceTarget: String, agentURL: URL, run: ([String]) -> Int32 = launchctlStatus
+    ) {
+      bootOut(serviceTarget, run: run)
       // macOS 27's launchd refuses a plist carrying the quarantine xattr, and a quarantined
       // app can stamp one onto every file it writes — including an agent written by an
       // earlier release.
       clearQuarantine(agentURL)
-      if launchctlStatus(["bootstrap", domainTarget, agentURL.path]) != 0 {
-        launchctl(["unload", agentURL.path])
-        launchctl(["load", agentURL.path])
+      if run(["bootstrap", domainTarget, agentURL.path]) != 0 {
+        _ = run(["unload", agentURL.path])
+        _ = run(["load", agentURL.path])
+      }
+    }
+
+    /// `bootout` can return while the daemon still saves what it owes, and launchd refuses to
+    /// take an agent back before that one is gone. It kills it after 5 seconds.
+    private static func bootOut(
+      _ serviceTarget: String, run: ([String]) -> Int32 = launchctlStatus
+    ) {
+      _ = run(["bootout", serviceTarget])
+      let deadline = Date().addingTimeInterval(10)
+      while run(["print", serviceTarget]) == 0, Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.05)
       }
     }
 

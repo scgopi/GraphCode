@@ -338,6 +338,18 @@ public actor ProjectRegistry {
     for store in stores.values where await store.renewNextChat() { return }
   }
 
+  private var isEnding = false
+
+  /// Before `flushPersistence`, for a daemon that was told to end. See `GraphStore.prepareToEnd`.
+  public func prepareToEnd(within limit: Duration) async {
+    isEnding = true
+    await withTaskGroup(of: Void.self) { group in
+      for store in stores.values {
+        group.addTask { await store.prepareToEnd(within: limit) }
+      }
+    }
+  }
+
   /// Waits for every queued save — the daemon's last act on its way out, so a change
   /// applied a moment before `SIGTERM` is on disk when launchd restarts it.
   public nonisolated func flushPersistence() {
@@ -2110,6 +2122,13 @@ public actor ProjectRegistry {
       return await gated(inner, in: canonicalPath, for: connectionID, mode: mode) {
         guard let store = await self.stores[canonicalPath] else {
           return ProjectRegistryCommandResult(error: "\(path) isn't open — open it first.")
+        }
+        if inner.maySaveForLater, !isAbandoned, await self.isEnding {
+          var refused = ProjectRegistryCommandResult(
+            error: "not accepted: graphcoded is ending, as it does at an update. "
+              + "Send it again in a few seconds.")
+          refused.isHeld = true
+          return refused
         }
         let v2PayloadLimit: Int? =
           if case .v2 = mode { FramedMessageIO.v2MaxPayloadBytes } else { nil }

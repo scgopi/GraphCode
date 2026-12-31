@@ -20,6 +20,7 @@ struct WaitingForSessionTests {
     let showsDialog = LockIsolated(false)
     let peerIsLive = LockIsolated(true)
     let answers = LockIsolated(true)
+    let typingTakes = LockIsolated<Duration>(.zero)
     let node: LoopNode
     let peer = LoopNode(
       title: "Peer", loopType: .turnBased, checkDescription: "ok", state: .running)
@@ -69,6 +70,7 @@ struct WaitingForSessionTests {
             return .typed
           }
           guard liveness.value == .live, answers.value else { return .notTyped }
+          try? await Task.sleep(for: typingTakes.value)
           note(text)
           return .typed
         },
@@ -345,6 +347,58 @@ extension WaitingForSessionTests {
     await session.wait { session.typed == ["one"] }
     #expect(session.events.value == ["resume", "[graphcode] Peer: one"])
     #expect(session.mostCopies.value == 1, "a crash after any save finds it once")
+  }
+
+  @Test(arguments: [LoopState.running, .succeeded])
+  func whatIsNotTypedWhenTheDaemonIsToldToEndIsTypedByTheNext(state: LoopState) async throws {
+    let first = Session(state: state)
+    first.liveness.setValue(.live)
+    first.typingTakes.setValue(.milliseconds(100))
+    let store = await first.store()
+    for text in ["one", "two", "three"] {
+      await store.handle(
+        .messageNode(first.node.id, text: text, from: first.peer.id, followUp: false))
+    }
+    try? await Task.sleep(for: .milliseconds(30))
+    await store.prepareToEnd(within: .seconds(5))
+    await store.handle(
+      .messageNode(first.node.id, text: "four", from: first.peer.id, followUp: false))
+    #expect(first.typed == ["one"], "the one under way arrives, no other is begun")
+
+    let second = Session(of: first)
+    second.liveness.setValue(.live)
+    let next = await second.store(from: try #require(first.saved.value))
+    await second.wait { second.typed.count >= 3 }
+    await next.finishSessionTyping()
+    #expect(second.typed == ["two", "three", "four"])
+    #expect(first.memory.value + second.memory.value == [])
+  }
+
+  @Test
+  func aMessageCutOffInTheMiddleIsNotTypedAgain() async throws {
+    let session = Session()
+    session.liveness.setValue(.live)
+    session.typingTakes.setValue(.seconds(2))
+    let store = await session.store()
+    for text in ["one", "two"] {
+      await store.handle(
+        .messageNode(session.node.id, text: text, from: session.peer.id, followUp: false))
+    }
+    try? await Task.sleep(for: .milliseconds(50))
+    await store.prepareToEnd(within: .milliseconds(50))
+    let sends = try #require(session.saved.value?.savedMail?.sends)
+    #expect(sends.map(\.text) == ["[graphcode] Peer: two"])
+    #expect(session.memory.value.count { $0.contains("one") && $0.contains("twice") } == 1)
+  }
+
+  @Test
+  func aDaemonThatOwesNothingEndsAtOnce() async {
+    let session = Session()
+    let store = await session.store()
+    let started = ContinuousClock.now
+    await store.prepareToEnd(within: .seconds(20))
+    #expect(ContinuousClock.now - started < .seconds(5))
+    #expect(session.saved.value?.savedMail?.isEmpty != false)
   }
 
   @Test(arguments: [EdgeKind.message, .handoff])
