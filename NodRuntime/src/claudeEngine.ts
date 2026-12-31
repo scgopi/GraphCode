@@ -360,6 +360,7 @@ export class ClaudeEngine implements Engine {
   async setApprovals(approvals: Approvals): Promise<string | undefined> {
     if (!this.options.apiKey || (approvals === "ask" && this.approvals === "ask")) return undefined;
     if (!this.q) this.openAgain();
+    if (this.turn) this.turn.allowedAnyway = [];
     if (approvals === "ask") {
       await this.q!.setPermissionMode("default");
       this.approvals = "ask";

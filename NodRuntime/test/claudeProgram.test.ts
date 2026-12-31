@@ -690,6 +690,20 @@ describe("Claude's own Auto", () => {
       expect([c.has("x.txt"), asked]).toEqual([false, 2]);
     });
 
+    test("ends when Auto is switched off and on again", async () => {
+      const { c, asked } = await afterOneYes([line, line], async (chat) => {
+        const engine = chat.engine as any;
+        const refused = engine.refusedByClaude;
+        engine.refusedByClaude = async (...input: unknown[]) => {
+          const answer = await refused(...input);
+          if (chat.of("permissionAsked").length === 1) for (const mode of ["ask", "auto"]) await engine.setApprovals(mode);
+          return answer;
+        };
+        return said(chat);
+      });
+      expect([c.has("x.txt"), asked]).toEqual([false, 2]);
+    });
+
     test("ends with the turn", async () => {
       const { c, asked } = await afterOneYes([line, { say: "one" }, line], async (chat) => {
         await said(chat);
