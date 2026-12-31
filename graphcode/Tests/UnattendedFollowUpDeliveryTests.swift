@@ -171,10 +171,15 @@ struct UnattendedFollowUpDeliveryTests {
   }
 
   @Test
-  func queuedFollowUpStaysUndeliveredWithNoClientConnectedWhenFlagIsOff() async {
+  func withTheFlagOffAFollowUpIsTypedOnceTheLoopIsFreeWithNoClientConnected() async {
     await RemoteDaemons.$rampOverride.withValue(false) {
       let world = World()
+      let saved = LockIsolated<[String]>([])
       let store = GraphStore(
+        onSaveDurably: { graph, done in
+          saved.setValue(graph.savedMail?.followUps.map(\.text) ?? [])
+          done(true)
+        },
         onEnsureSession: { _, _ in },
         onDeliverMessage: { node, text, _ in MessageDelivery(await world.deliver(node, text)) },
         onReadPresence: { node, _ in await world.read(node) },
@@ -186,21 +191,24 @@ struct UnattendedFollowUpDeliveryTests {
       let ids = await store.graph.nodes.map(\.id)
 
       await store.handle(.messageNode(ids[0], text: "HELLO", from: ids[1], followUp: true))
-      #expect(await store.isPollingPendingFollowUps == false)
+      try? await Task.sleep(for: .milliseconds(150))
       #expect(await world.delivered.isEmpty)
+      #expect(saved.value == ["[graphcode] Sender: HELLO"])
 
       await world.set("Target", .idle)
-      await world.resetCounters()
-      try? await Task.sleep(for: .milliseconds(200))
-
-      #expect(await world.delivered.isEmpty)
-      #expect(await world.asked.isEmpty)
+      let deadline = ContinuousClock.now + .seconds(5)
+      while ContinuousClock.now < deadline, await world.delivered.isEmpty {
+        try? await Task.sleep(for: .milliseconds(10))
+      }
+      #expect(await stopsPolling(store))
+      #expect(await world.delivered.count == 1)
+      #expect(saved.value.isEmpty)
     }
   }
 
-  @Test
-  func idleStoreWithNoQueuedMailDoesNotPollWhenFlagIsOn() async {
-    await RemoteDaemons.$rampOverride.withValue(true) {
+  @Test(arguments: [true, false])
+  func idleStoreWithNoQueuedMailDoesNotPoll(isServing: Bool) async {
+    await RemoteDaemons.$rampOverride.withValue(isServing) {
       let world = World()
       let store = GraphStore(
         onEnsureSession: { _, _ in },
@@ -395,9 +403,9 @@ struct UnattendedFollowUpDeliveryTests {
     }
   }
 
-  @Test
-  func stoppedCodespaceIsNeverDialedByUnattendedPoller() async {
-    await RemoteDaemons.$rampOverride.withValue(true) {
+  @Test(arguments: [true, false])
+  func stoppedCodespaceIsNeverDialedByUnattendedPoller(isServing: Bool) async {
+    await RemoteDaemons.$rampOverride.withValue(isServing) {
       let world = World()
       let codespaceRunning = LockIsolated(false)
       let codespaceChecks = LockIsolated(0)

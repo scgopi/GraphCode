@@ -797,9 +797,10 @@ extension AppFeature {
     }
     mountWorkspace(node: node, graph: graph, projectPath: path, &state)
     recordVisit(.loop(projectPath: path, nodeID: nodeID), &state)
-    // A finished loop's session may have been ended to free the machine. The daemon brings
-    // the conversation back — the pane of a Codex, remote, or unbanked loop waits for it.
-    guard node.isResolved, node.state != .stopped, !state.isHostAway(path) else { return .none }
+    // A finished or stopped loop's session may have been ended to free the machine. The
+    // daemon brings the conversation back — the pane of a Codex, remote, or unbanked loop
+    // waits for it.
+    guard node.isResolved, !state.isHostAway(path) else { return .none }
     return .run { _ in
       try? await orchestratorClient.send(
         .graphCommand(projectPath: path, command: .resumeSession(nodeID)))

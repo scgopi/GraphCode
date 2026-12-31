@@ -46,6 +46,43 @@ public enum MessageDelivery: Sendable, Equatable {
   case maybeTyped
 }
 
+/// The id a message keeps from one try to the next. A Nod that knows such ids takes a message
+/// once, so one whose answer was lost can be sent again.
+enum MessageID {
+  @TaskLocal static var current: UUID?
+
+  /// How often each id was refused. A runtime refuses such an id again whatever has changed,
+  /// so the next try needs another one. It follows from the first, and a daemon that starts
+  /// anew comes to the same ones in the same order: a lost answer stays under its own id.
+  nonisolated(unsafe) private static var refusals: [UUID: UInt8] = [:]
+  /// Sent, and nobody can say whether they were taken.
+  nonisolated(unsafe) private static var unanswered: Set<UUID> = []
+  private static let lock = NSLock()
+
+  static func noteAnswer(to id: UUID, isRefusal: Bool = false) {
+    lock.withLock {
+      unanswered.remove(id)
+      if isRefusal { refusals[id, default: 0] &+= 1 }
+    }
+  }
+
+  static func noteLostAnswer(to id: UUID) {
+    lock.withLock { _ = unanswered.insert(id) }
+  }
+
+  static func isUnanswered(_ id: UUID?) -> Bool {
+    guard let id else { return false }
+    return lock.withLock { unanswered.contains(id) }
+  }
+
+  static func toSend(for id: UUID) -> UUID {
+    let count = lock.withLock { refusals[id] ?? 0 }
+    var bytes = id.uuid
+    bytes.15 ^= count
+    return UUID(uuid: bytes)
+  }
+}
+
 public struct CLISessionBackend: Sendable {
   public let kind: CLISessionBackendKind
   public var capabilities: BackendCapabilities { kind.capabilities }

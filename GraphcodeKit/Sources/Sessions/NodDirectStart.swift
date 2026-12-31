@@ -79,6 +79,8 @@ public final class NodLoginVariables: @unchecked Sendable {
   public static let shared = NodLoginVariables { await NodLoginVariables.askNod() }
 
   static let variable = "NOD_VARIABLES"
+  /// Nod waits for the shell with its first message unless this is minutes ago.
+  static let timeVariable = "NOD_VARIABLES_AT"
   /// Linux takes at most 128 KB in one variable.
   static let mostBytes = 100_000
   static let renewAfter: TimeInterval = 600
@@ -120,7 +122,9 @@ public final class NodLoginVariables: @unchecked Sendable {
   /// What a start hands to Nod, which asks the shell once more: empty until the shell answered.
   public var environment: [String: String] {
     lock.withLock {
-      packed.map { [Self.variable: $0] } ?? [:]
+      packed.map {
+        [Self.variable: $0, Self.timeVariable: String(Int(readAt.timeIntervalSince1970))]
+      } ?? [:]
     }
   }
 

@@ -94,6 +94,7 @@ public actor ProjectRegistry {
   private var recoverSession = CLISessionBackend.recoverSession
   private var observeSessions: @Sendable (Set<UUID>) async -> [UUID: SessionLedger.Observation] =
     ZmxSessionLauncher.observeSessions
+  private var sessionEnding: @Sendable (UUID) async -> SessionEnding = SessionEnding.of
   private let persistenceDirectory: URL
   private let startFailuresID = UUID()
   private let terminateSession: (@Sendable (LoopNode, String?) -> Void)?
@@ -694,7 +695,7 @@ public actor ProjectRegistry {
   // MARK: - Reboot recovery
 
   static let recoveryInterval: Duration = .seconds(10)
-  static let ledgerInterval: Duration = .seconds(60)
+  static let ledgerInterval: Duration = .seconds(20)
 
   private var recovery: Task<Void, Never>?
   private var ledger: SessionLedger?
@@ -836,7 +837,8 @@ public actor ProjectRegistry {
 
   /// One pass. Launches go one at a time: a machine that has just booted is at its
   /// slowest, and thirty agents starting together is how launches come to be missed.
-  func recoverSessions() async {
+  /// `now` is a test seam, and a pass that is given one always looks.
+  func recoverSessions(now: Date? = nil) async {
     await followHosts()
     if RemoteDaemons.isHost(directory: persistenceDirectory) {
       Task { await gateway.drain() }
@@ -855,14 +857,19 @@ public actor ProjectRegistry {
       for node in await store.graph.nodesAtAnyDepth { home[node.id] = path }
     }
     let isDue =
-      lastObserved.map { ContinuousClock.now - $0 >= Self.ledgerInterval } ?? true
-    guard isDue || home.keys.contains(where: { current.pending[$0.uuidString] != nil }) else {
+      now != nil || lastObserved.map { ContinuousClock.now - $0 >= Self.ledgerInterval } ?? true
+    guard
+      isDue
+        || home.keys.contains(where: {
+          current.pending[$0.uuidString] != nil || current.isDue($0, now: now ?? Date())
+        })
+    else {
       return
     }
     lastObserved = .now
     let observed = await observeSessions(
       Set(home.keys).union(current.live.keys.compactMap(UUID.init(uuidString:))))
-    ledger?.observe(observed)
+    ledger?.observe(observed, now: now ?? Date())
     saveLedger()
 
     for id in (ledger?.pending.keys.sorted() ?? []).compactMap(UUID.init(uuidString:)) {
@@ -874,7 +881,60 @@ public actor ProjectRegistry {
       // A freeze waits for this, or comes first and it does not run.
       try? await gate.work(on: path) { await self.recover(id, in: path, store) }
     }
+    await recoverCrashed(home, observed, now: now ?? Date())
     saveLedger()
+  }
+
+  /// Within one boot only a loop that works on its own comes back by itself, and only from a
+  /// crash: a session that was ended on purpose stays ended.
+  private func recoverCrashed(
+    _ home: [UUID: String], _ observed: [UUID: SessionLedger.Observation], now: Date
+  ) async {
+    for (path, store) in stores {
+      let gone = home.filter { $0.value == path && observed[$0.key] == .gone }.keys
+      let unattended = gone.isEmpty ? [] : Set(await store.unattendedLoopIDs)
+      for id in gone.sorted(by: { $0.uuidString < $1.uuidString }) {
+        if ledger?.isMissed(id) == true, unattended.contains(id),
+          await sessionEnding(id) != .ordered
+        {
+          let limit = ledger?.noteCrash(id, now: now)
+          DaemonLog.shared.record(
+            "session-crashed", [("node", id.uuidString), ("starts_again", "\(limit == nil)")])
+          await store.noteCrash(id, limit: limit)
+        }
+        guard ledger?.isDue(id, now: now) == true else { continue }
+        try? await gate.work(on: path) { await self.restartCrashed(id, in: path, store) }
+      }
+    }
+  }
+
+  private func restartCrashed(_ id: UUID, in path: String, _ store: GraphStore) async {
+    guard !closingProjectPaths.contains(path), ownership.refusal(path) == nil,
+      stores[path] === store, await !LaunchesInFlight.shared.contains(id)
+    else { return }
+    guard isOpen(path), await store.unattendedLoopIDs.contains(id),
+      case .relaunch(let node) = await store.rebootRecovery(for: id)
+    else {
+      ledger?.endCrash(id, isRunning: false)
+      return
+    }
+    let outcome = await recoverSession(node, path, false)
+    let isWanted = await store.unattendedLoopIDs.contains(id)
+    if endUnless(isWanted, node, in: path, store, wasOpen: true) {
+      ledger?.endCrash(id, isRunning: false)
+      return
+    }
+    switch outcome {
+    case .settled:
+      ledger?.endCrash(id, isRunning: true)
+      await store.noteStart(id, .took)
+    // Nothing ran, so nothing was spent: the disk or the folder may come back.
+    case .notStarted, .directoryMissing: break
+    case .nothingToResume: ledger?.endCrash(id, isRunning: false)
+    case .failing(let failure):
+      ledger?.endCrash(id, isRunning: false)
+      await store.noteStart(id, .failed(failure))
+    }
   }
 
   private func recover(_ id: UUID, in path: String, _ store: GraphStore) async {
@@ -887,6 +947,7 @@ public actor ProjectRegistry {
     }
     let outcome: ZmxSessionLauncher.StartOutcome
     let node: LoopNode
+    let wasOpen = isOpen(path)
     switch await store.rebootRecovery(for: id) {
     case .never:
       ledger?.settle(id)
@@ -899,6 +960,8 @@ public actor ProjectRegistry {
       node = loop
       outcome = await recoverSession(loop, path, true)
     }
+    let isWanted = await !store.isStoppedOrGone(id)
+    if endUnless(isWanted, node, in: path, store, wasOpen: wasOpen) { return }
     switch outcome {
     case .settled, .notStarted: ledger?.noteLaunch(id)
     case .directoryMissing: break
@@ -910,13 +973,28 @@ public actor ProjectRegistry {
         await store.noteStart(id, .failed(failure))
       }
     }
-    // Deleted while its session was coming up: the delete found nothing to end.
-    let survives = await stores[path]?.graph.nodesAtAnyDepth.contains { $0.id == id } ?? false
-    if !survives {
-      ledger?.settle(id)
-      terminateSession?(node, path)
-    }
     saveLedger()
+  }
+
+  /// Finished, stopped, deleted, or its project closed, while its session was coming up:
+  /// whoever did that found nothing to end.
+  private func endUnless(
+    _ isWanted: Bool, _ node: LoopNode, in path: String, _ store: GraphStore, wasOpen: Bool
+  ) -> Bool {
+    let isClosed =
+      stores[path] !== store || closingProjectPaths.contains(path) || (wasOpen && !isOpen(path))
+    guard !isWanted || isClosed else { return false }
+    ledger?.settle(node.id)
+    terminateSession?(node, path)
+    saveLedger()
+    return true
+  }
+
+  private func isOpen(_ path: String) -> Bool {
+    path == LoopGraphScope.globalPath
+      || persistence.loadOpenProjects().contains {
+        Self.canonicalize($0, platformPaths: platformPaths) == path
+      }
   }
 
   private func saveLedger() {
@@ -927,11 +1005,13 @@ public actor ProjectRegistry {
 
   private var savedLedger: SessionLedger?
 
-  /// Test seam: the two places recovery reaches the real `zmx`.
+  /// Test seam: the places recovery reaches the real `zmx`.
   func setRecoveryHooks(
     recover: @escaping @Sendable (LoopNode, String?, Bool) async -> ZmxSessionLauncher.StartOutcome,
-    observe: @escaping @Sendable (Set<UUID>) async -> [UUID: SessionLedger.Observation]
+    observe: @escaping @Sendable (Set<UUID>) async -> [UUID: SessionLedger.Observation],
+    ending: @escaping @Sendable (UUID) async -> SessionEnding = { _ in .ordered }
   ) {
+    sessionEnding = ending
     recoverSession = recover
     observeSessions = observe
   }
@@ -3385,6 +3465,7 @@ public actor ProjectRegistry {
         case .notStarted, .directoryMissing, .failing: return .failed
         }
       },
+      onSessionCrashed: { await SessionEnding.of($0) == .crashed },
       onShowsDialog: { await ZmxSessionLauncher.showsDialog($0, projectPath: $1) },
       onSpawnIntoProject: spawnIntoProject,
       // The node memory log (`NodeMemory`): episode records in, whole directory out

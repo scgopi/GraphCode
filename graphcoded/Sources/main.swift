@@ -313,18 +313,30 @@ import GraphcodeKit
   let isHostWithOwnDaemon = RemoteDaemons.isHost(directory: supportDirectory)
   let servesAtStart = RemoteDaemons.isServing
   let instanceLock: DaemonInstanceLock?
-  if servesAtStart {
-    do {
-      instanceLock = try DaemonInstanceLock(
-        supportDirectory: supportDirectory, socketURL: socketURL,
-        lockOutranksSocket: isHostWithOwnDaemon)
-    } catch DaemonInstanceLockError.alreadyRunning {
-      fail("daemon is already running")
-    } catch {
-      fail("failed to acquire instance lock (\(error))")
+  let instanceLockWaitedSeconds: TimeInterval
+  let instanceLockFailure: String?
+  let lockAcquisition = DaemonStartup.acquireInstanceLock(
+    supportDirectory: supportDirectory,
+    socketURL: socketURL,
+    lockOutranksSocket: isHostWithOwnDaemon)
+  switch lockAcquisition {
+  case .acquired(let lock, let waited):
+    instanceLock = lock
+    instanceLockWaitedSeconds = waited
+    instanceLockFailure = nil
+  case .alreadyRunning(_, let waited):
+    if waited > 0 {
+      fail("daemon is already running (waited \(DaemonLog.milliseconds(waited))ms)")
     }
-  } else {
+    fail("daemon is already running")
+  case .unavailable(let reason):
     instanceLock = nil
+    instanceLockWaitedSeconds = 0
+    instanceLockFailure = reason
+    FileHandle.standardError.write(
+      Data("graphcoded: continuing without instance lock (\(reason))\n".utf8))
+  case .failed(let reason):
+    fail("failed to acquire instance lock (\(reason))")
   }
 
   let path = socketURL.path
@@ -411,6 +423,14 @@ import GraphcodeKit
       ("support", supportDirectory.path),
       ("socket", path),
     ])
+  if instanceLockWaitedSeconds > 0 {
+    DaemonLog.shared.record(
+      "instance-lock-waited",
+      [("wait_ms", DaemonLog.milliseconds(instanceLockWaitedSeconds))])
+  }
+  if let instanceLockFailure {
+    DaemonLog.shared.record("instance-lock-unavailable", [("reason", instanceLockFailure)])
+  }
 
   // A broadcast writes to every connected client, and a client can vanish without a
   // clean close — the app killed, a CLI exiting early, a pane crashing. The write then

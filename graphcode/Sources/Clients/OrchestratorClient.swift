@@ -80,7 +80,8 @@ enum OrchestratorClientError: Error, Equatable {
 }
 
 extension OrchestratorClient: DependencyKey {
-  static let liveValue: OrchestratorClient = live(socketPath: DaemonSocketPath.url)
+  static let liveValue: OrchestratorClient = live(
+    socketPath: DaemonSocketPath.url, replacement: DaemonBootstrap.replacement)
 
   /// What this app can read. An announcement replaces the one before, so it is always whole.
   static var capabilities: [String] {
@@ -91,8 +92,10 @@ extension OrchestratorClient: DependencyKey {
   /// One `DaemonConnection` per client — `connect` and `send` deliberately share it, see
   /// `DaemonConnection.connection`. Parameterized on the socket path so tests can point
   /// a client at a socket they own instead of the real daemon's.
-  static func live(socketPath: URL) -> OrchestratorClient {
-    let connection = AppDaemonConnection(socketPath: socketPath)
+  static func live(
+    socketPath: URL, replacement: DaemonReplacement = DaemonReplacement()
+  ) -> OrchestratorClient {
+    let connection = AppDaemonConnection(socketPath: socketPath, replacement: replacement)
     return OrchestratorClient(
       connect: { connection.events() },
       send: { command in try await connection.send(command) }
@@ -111,6 +114,7 @@ extension DependencyValues {
 /// backoff — the app can launch before the daemon has finished starting up.
 private actor AppDaemonConnection {
   private let socketPath: URL
+  private let replacement: DaemonReplacement
 
   /// The one connect attempt, in flight or finished — **not** a bare file descriptor.
   ///
@@ -137,8 +141,9 @@ private actor AppDaemonConnection {
   private var restoreTask: Task<Void, any Error>?
   private var globalJoinTask: Task<Void, any Error>?
 
-  init(socketPath: URL) {
+  init(socketPath: URL, replacement: DaemonReplacement) {
     self.socketPath = socketPath
+    self.replacement = replacement
   }
 
   /// Reconnects forever rather than finishing the stream on the first failure — the app
@@ -446,6 +451,8 @@ private actor AppDaemonConnection {
   }
 
   private func connectWithBackoff() async throws -> any DaemonConnection {
+    // The daemon that is about to go would still answer.
+    await replacement.finished()
     var lastError: any Error = OrchestratorClientError.connectFailed(errno: 0)
     for attempt in 0..<10 {
       try Task.checkCancellation()

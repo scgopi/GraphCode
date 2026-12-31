@@ -118,6 +118,19 @@ test.each([false, true])("an update is taken up after the turn and before the ne
   expect(types[1]!.seq).toBeGreaterThan(nod.all("turnEnded")[1]!.seq);
   expect(types[1]!.seq).toBeLessThan(nod.all("turnStarted")[2]!.seq);
   expect([...nod.all("failure"), ...nod.all("activity")]).toEqual([]);
+  expect(readFileSync(join(nod.state, "running"), "utf8")).toBe(String(nod.child.pid));
+  nod.child.kill("SIGTERM");
+  expect(await nod.child.exited).toBe(0);
+  expect(existsSync(join(nod.state, "running"))).toBe(false);
+});
+
+test("a chat that ends with an error nobody caught still says that it runs", async () => {
+  const nod = installed({ env: { NOD_TEST_THROW: "1" } });
+  await nod.turns(1);
+  writeFileSync(join(nod.state, "throw"), "");
+  expect(await nod.child.exited).not.toBe(0);
+  expect(nod.child.signalCode).toBeNull();
+  expect(readFileSync(join(nod.state, "running"), "utf8")).toBe(String(nod.child.pid));
 });
 
 test("an idle chat takes it up when asked, and a message right then arrives once", async () => {

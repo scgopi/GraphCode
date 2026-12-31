@@ -20,7 +20,9 @@ struct WaitingForSessionTests {
     let showsDialog = LockIsolated(false)
     let peerIsLive = LockIsolated(true)
     let answers = LockIsolated(true)
+    let lostAnswers = LockIsolated(0)
     let typingTakes = LockIsolated<Duration>(.zero)
+    let ids = LockIsolated<[UUID?]>([])
     let node: LoopNode
     let peer = LoopNode(
       title: "Peer", loopType: .turnBased, checkDescription: "ok", state: .running)
@@ -69,7 +71,15 @@ struct WaitingForSessionTests {
             note("to \(target.title): \(text)")
             return .typed
           }
+          ids.withValue { $0.append(MessageID.current) }
           guard liveness.value == .live, answers.value else { return .notTyped }
+          let id = MessageID.current
+          if let id, lostAnswers.value > 0 {
+            lostAnswers.withValue { $0 -= 1 }
+            MessageID.noteLostAnswer(to: id)
+            return .notTyped
+          }
+          if let id { MessageID.noteAnswer(to: id) }
           try? await Task.sleep(for: typingTakes.value)
           note(text)
           return .typed
@@ -438,6 +448,88 @@ extension WaitingForSessionTests {
     try? await Task.sleep(for: .milliseconds(150))
     #expect(session.events.value.count == 1, "\(session.events.value)")
     #expect(session.saved.value?.savedMail?.sends.isEmpty != false)
+  }
+
+  @Test(arguments: [EdgeKind.message, nil])
+  func eachTryOfAMessageHasTheSameID(kind: EdgeKind?) async {
+    let session = Session(backend: .nod)
+    session.liveness.setValue(.live)
+    session.answers.setValue(false)
+    let edges = kind.map { [LoopEdge(from: session.peer.id, to: session.node.id, kind: $0)] }
+    let store = await session.store(edges: edges ?? [])
+    if kind == nil {
+      await session.send("one", to: store)
+    } else {
+      session.peerIsLive.setValue(false)
+      await store.handle(.nodeCheckApproved(session.peer.id))
+      await store.finishSessionTyping()
+    }
+    await session.wait { session.ids.value.count >= 3 }
+    session.answers.setValue(true)
+    await session.wait { !session.events.value.isEmpty }
+    #expect(session.ids.value.count >= 3)
+    #expect(Set(session.ids.value).count == 1)
+    #expect(session.ids.value.first != .some(nil))
+  }
+
+  /// Nobody sends to a finished loop again later, nor to one inside a composite.
+  @Test(arguments: [1, 9], [true, false])
+  func aLostAnswerIsAskedForOnceMoreWhereNobodySendsAgain(lost: Int, isInside: Bool) async {
+    let session = Session(state: isInside ? .running : .succeeded, backend: .nod)
+    session.liveness.setValue(.live)
+    session.lostAnswers.setValue(lost)
+    let project = ProjectRef(path: "/tmp/waiting", name: "waiting")
+    let box = LoopNode(
+      title: "Box", loopType: .composite,
+      subGraph: LoopGraph(project: project, nodes: [session.node]), pilotState: .piloted)
+    let graph = LoopGraph(project: project, nodes: [box, session.peer])
+    let store = await session.store(from: isInside ? graph : nil)
+    await session.send("one", to: store)
+    #expect(session.ids.value.count == 2)
+    #expect(Set(session.ids.value).count == 1)
+    #expect(session.ids.value.first != .some(nil))
+    let typed = session.events.value.filter { $0.hasSuffix("one") }
+    #expect(typed.count == (lost == 1 ? 1 : 0))
+    let notes = session.memory.value.filter { $0.contains("while you were away") }
+    #expect(notes.count == (lost == 1 ? 0 : 1))
+    #expect(notes.allSatisfy { $0.contains("do not act on it twice") })
+  }
+
+  @Test
+  func whatTheLastDaemonLeftForAFinishedLoopKeepsItsID() async {
+    let session = Session(state: .succeeded, backend: .nod)
+    session.liveness.setValue(.live)
+    let send = SavedMail.Send(
+      id: UUID(), nodeID: session.node.id, text: "[graphcode] Peer: one", isBroadcast: false)
+    var graph = LoopGraph(
+      project: ProjectRef(path: "/tmp/waiting", name: "waiting"),
+      nodes: [session.node, session.peer])
+    graph.savedMail = SavedMail(sends: [send])
+    let store = await session.store(from: graph)
+    await session.wait { !session.typed.isEmpty }
+    await store.finishSessionTyping()
+    #expect(session.typed == ["one"])
+    #expect(session.ids.value == [send.id])
+  }
+
+  /// The chat may have taken it before it crashed, and only the id tells it so.
+  @Test
+  func aFollowUpKeepsItsIDWhenItsChatHasToBeBroughtBack() async {
+    let session = Session(backend: .nod)
+    session.liveness.setValue(.live)
+    session.answers.setValue(false)
+    let store = await session.store()
+    await session.send("one", to: store, followUp: true)
+    #expect(session.ids.value.count == 1)
+
+    session.liveness.setValue(.absent)
+    session.answers.setValue(true)
+    await store.handle(.memoNode(session.node.id, text: "tick", from: nil))
+    await session.wait { !session.typed.isEmpty }
+    #expect(session.typed == ["one"])
+    #expect(session.count("resume") == 1)
+    #expect(session.ids.value.count >= 2)
+    #expect(Set(session.ids.value).count == 1)
   }
 
   @Test(arguments: [EdgeKind.message, .handoff, nil])

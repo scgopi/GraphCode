@@ -559,18 +559,56 @@ struct NodControlClientTests {
       #expect(command == .send(.init(text: "ship it", delivery: .queue)))
     }
 
-    /// A chat that took the message and ended before it answered already has it.
-    @Test(arguments: [
-      ("", MessageDelivery.maybeTyped), (#"{"ok":false,"error":"full"}"# + "\n", .notTyped),
-    ])
-    func aLostAnswerIsNoRefusal(reply: String, delivery: MessageDelivery) async throws {
-      let path = "/tmp/nod-\(UUID().uuidString.prefix(8)).sock"
+    /// A chat that took the message and ended before it answered already has it. One that knows
+    /// ids is asked again under the same one, and takes it once.
+    @Test(arguments: [true, false])
+    func aLostAnswerIsAskedForAgainOnlyUnderTheSameID(knowsIDs: Bool) async throws {
+      let folder = URL(fileURLWithPath: "/tmp/nod-\(UUID().uuidString.prefix(8))")
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: folder) }
+      var log = NodLog()
+      log.session()
+      log.offers(knowsIDs ? NodCommand.onceByID : "setMode")
+      try log.jsonLines.write(to: folder.appendingPathComponent(NodProtocol.eventsFileName))
       let node = LoopNode(title: "Chat", loopType: .sketch, backend: .nod)
-      #expect(await NodSessionLog.deliver("ship it", to: node, socketPath: path) == nil)
-      let server = try OneShotUnixServer(path: path, reply: reply)
+      let path = folder.appendingPathComponent(NodProtocol.controlSocketName).path
+      let id = UUID()
+
+      func deliver(answer: String) async throws -> (MessageDelivery?, String?) {
+        let server = try OneShotUnixServer(path: path, reply: answer)
+        defer { server.close() }
+        let delivery = await MessageID.$current.withValue(id) {
+          await NodSessionLog.deliver("ship it", to: node, folder: folder)
+        }
+        return (delivery, server.received())
+      }
+      let refused = try await deliver(answer: #"{"ok":false,"error":"full"}"# + "\n")
+      #expect(refused.0 == .notTyped)
+      #expect(refused.1?.contains(id.uuidString) == knowsIDs)
+      #expect(!MessageID.isUnanswered(id))
+      let lost = try await deliver(answer: "")
+      #expect(lost.0 == (knowsIDs ? .notTyped : .maybeTyped))
+      #expect(MessageID.isUnanswered(id) == knowsIDs)
+      #expect((lost.1 != refused.1) == knowsIDs, "a refused id is refused for good")
+      guard knowsIDs else { return }
+      let second = try await deliver(answer: #"{"ok":true}"# + "\n")
+      #expect(second.0 == .typed)
+      #expect(!MessageID.isUnanswered(id))
+      #expect(second.1 == lost.1)
+      SessionIDStore.remove(forNodeID: node.id)
+    }
+
+    @Test
+    func aRefusalIsNoLostAnswer() async throws {
+      let folder = URL(fileURLWithPath: "/tmp/nod-\(UUID().uuidString.prefix(8))")
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: folder) }
+      let node = LoopNode(title: "Chat", loopType: .sketch, backend: .nod)
+      #expect(await NodSessionLog.deliver("ship it", to: node, folder: folder) == nil)
+      let path = folder.appendingPathComponent(NodProtocol.controlSocketName).path
+      let server = try OneShotUnixServer(path: path, reply: #"{"ok":false,"error":"full"}"# + "\n")
       defer { server.close() }
-      #expect(await NodSessionLog.deliver("ship it", to: node, socketPath: path) == delivery)
-      #expect(server.received()?.contains("ship it") == true)
+      #expect(await NodSessionLog.deliver("ship it", to: node, folder: folder) == .notTyped)
     }
   #endif
 }

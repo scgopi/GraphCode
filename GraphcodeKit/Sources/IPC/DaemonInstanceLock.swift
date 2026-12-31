@@ -8,6 +8,16 @@ import Foundation
   #endif
 
   public enum DaemonStartup {
+    public enum InstanceLockAcquisition {
+      case acquired(DaemonInstanceLock, waitedSeconds: TimeInterval)
+      case alreadyRunning(String, waitedSeconds: TimeInterval)
+      case unavailable(String)
+      case failed(String)
+    }
+
+    public static let defaultLockWaitLimit: TimeInterval = 5
+    public static let defaultLockPollInterval: TimeInterval = 0.1
+
     /// Returns the version string to print and exit on when `--version` is requested and
     /// `remoteDaemons` is ramped on; returns `nil` when the ramp is off or `--version` was
     /// not passed.
@@ -20,6 +30,71 @@ import Foundation
       guard isRampedOn else { return nil }
       guard arguments.dropFirst().contains("--version") else { return nil }
       return "graphcoded \(version) (\(build))\n"
+    }
+
+    public static func acquireInstanceLock(
+      supportDirectory: URL,
+      socketURL: URL,
+      lockOutranksSocket: Bool = false,
+      waitLimit: TimeInterval = defaultLockWaitLimit,
+      pollInterval: TimeInterval = defaultLockPollInterval,
+      now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+      sleep: (TimeInterval) -> Void = { duration in
+        guard duration > 0 else { return }
+        Thread.sleep(forTimeInterval: duration)
+      }
+    ) -> InstanceLockAcquisition {
+      func attempt() -> InstanceLockAcquisition {
+        do {
+          return .acquired(
+            try DaemonInstanceLock(
+              supportDirectory: supportDirectory,
+              socketURL: socketURL,
+              lockOutranksSocket: lockOutranksSocket),
+            waitedSeconds: 0)
+        } catch DaemonInstanceLockError.alreadyRunning(let path) {
+          return .alreadyRunning(path, waitedSeconds: 0)
+        } catch {
+          if lockOutranksSocket {
+            return .failed("\(error)")
+          }
+          if DaemonInstanceLock.socketHasLiveListener(at: socketURL) {
+            return .alreadyRunning(socketURL.path, waitedSeconds: 0)
+          }
+          return .unavailable("\(error)")
+        }
+      }
+
+      let initial = attempt()
+      guard case .alreadyRunning(var blockingPath, _) = initial else {
+        return initial
+      }
+      let effectiveLimit = lockOutranksSocket ? 0 : max(0, waitLimit)
+      guard effectiveLimit > 0 else {
+        return initial
+      }
+
+      let start = now()
+      let deadline = start + effectiveLimit
+      let step = max(0.001, pollInterval)
+      while true {
+        let current = now()
+        let remaining = deadline - current
+        guard remaining > 0 else {
+          return .alreadyRunning(blockingPath, waitedSeconds: max(0, current - start))
+        }
+        sleep(min(step, remaining))
+        switch attempt() {
+        case .acquired(let lock, _):
+          return .acquired(lock, waitedSeconds: max(0, now() - start))
+        case .alreadyRunning(let path, _):
+          blockingPath = path
+        case .unavailable(let reason):
+          return .unavailable(reason)
+        case .failed(let reason):
+          return .failed(reason)
+        }
+      }
     }
   }
 

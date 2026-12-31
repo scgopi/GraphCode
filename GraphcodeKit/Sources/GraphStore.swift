@@ -134,6 +134,8 @@ public actor GraphStore {
   private let onReviveSession: (@Sendable (LoopNode, String?) async -> Revival)?
   /// Whether the session's screen asks something that Enter would answer.
   private let onShowsDialog: (@Sendable (LoopNode, String?) async -> Bool)?
+  /// Whether a session that is gone was killed hard, and neither finished nor was ended.
+  private let onSessionCrashed: (@Sendable (UUID) async -> Bool)?
   private let onResolvedSessionGrace: (@Sendable () -> Duration?)?
   private let onReadActivity: (@Sendable (LoopNode, String?) async -> String?)?
   /// What a working session has narrated, folded into `LoopNode.summary`. `nil` when
@@ -258,6 +260,8 @@ public actor GraphStore {
   /// Where a sub-graph store hands the follow-ups it cannot keep, for the same reason:
   /// its queue would be thrown away with it at the end of the command.
   private let followUps: FollowUpSink?
+  /// The graph around a composite's own, where a message to one of its loops may come from.
+  private let surroundings: LoopGraph?
   static let maxSubGraphDepth = 6
   /// Of the loops that are not finished. Those that are cost nothing but their place in the file.
   static let maxUnfinishedLoops = 100
@@ -318,6 +322,9 @@ public actor GraphStore {
     var resumesIfAbsent: Bool = false
     /// Addressed to this loop alone by a person or a peer.
     var isDirect: Bool = false
+    var sentAt: Date? = Date()
+    /// What `text` says without its age.
+    var savedText: String?
   }
 
   private var pendingFollowUps: [PendingFollowUp]
@@ -561,6 +568,7 @@ public actor GraphStore {
     onRestsAtPrompt: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onResumeSession: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onReviveSession: (@Sendable (LoopNode, String?) async -> Revival)? = nil,
+    onSessionCrashed: (@Sendable (UUID) async -> Bool)? = nil,
     onShowsDialog: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onSpawnIntoProject: (@Sendable (String, NodeDraft) -> Void)? = nil,
     onAppendMemory: (@Sendable (UUID, String) -> Void)? = nil,
@@ -586,6 +594,7 @@ public actor GraphStore {
     work: StoreWork? = nil,
     recurrence: RecurrenceSink? = nil,
     followUps: FollowUpSink? = nil,
+    surroundings: LoopGraph? = nil,
     presenceReadDeadline: Duration = .seconds(45),
     livenessDeadline: Duration = .seconds(15),
     mailSaveDeadline: Duration = .seconds(5),
@@ -648,6 +657,7 @@ public actor GraphStore {
     self.onRestsAtPrompt = onRestsAtPrompt
     self.onResumeSession = onResumeSession
     self.onReviveSession = onReviveSession
+    self.onSessionCrashed = onSessionCrashed
     self.onShowsDialog = onShowsDialog
     self.onResolvedSessionGrace = onResolvedSessionGrace
     self.onSessionAlive = onSessionAlive
@@ -673,6 +683,7 @@ public actor GraphStore {
     self.work = work ?? StoreWork()
     self.recurrence = recurrence
     self.followUps = followUps
+    self.surroundings = surroundings
     self.presenceReadDeadline = presenceReadDeadline
     self.livenessDeadline = livenessDeadline
     self.mailSaveDeadline = mailSaveDeadline
@@ -789,7 +800,7 @@ public actor GraphStore {
   /// once, so a gate that refused because the session turned unknown is not reported as a
   /// dead one. The transport's own send gate remains the check that races last.
   private func deliverToSession(
-    _ target: LoopNode, _ message: String, liveness: SessionLiveness? = nil
+    _ target: LoopNode, _ message: String, id: UUID? = nil, liveness: SessionLiveness? = nil
   ) async -> DeliveryOutcome {
     guard let onDeliverMessage else { return .failed }
     sessionEndCandidates.remove(target.id)
@@ -803,7 +814,9 @@ public actor GraphStore {
     }
     if ending == .isSaved { return .failed }
     beingTyped[target.id] = message
-    let delivery = await onDeliverMessage(target, message, effectPath)
+    let delivery = await MessageID.$current.withValue(id) {
+      await onDeliverMessage(target, message, effectPath)
+    }
     beingTyped.removeValue(forKey: target.id)
     switch delivery {
     case .typed: return .delivered
@@ -814,6 +827,16 @@ public actor GraphStore {
       return .deferredUnknown
     }
     return .failed
+  }
+
+  /// For a message that nobody sends again later: an answer that was lost is asked for once more.
+  private func deliverForGood(
+    _ target: LoopNode, _ message: String, id: UUID?
+  ) async -> DeliveryOutcome {
+    let first = await deliverToSession(target, message, id: id)
+    guard first == .failed, !Task.isCancelled, MessageID.isUnanswered(id) else { return first }
+    let second = await deliverToSession(target, message, id: id)
+    return second != .delivered && MessageID.isUnanswered(id) ? .maybe : second
   }
 
   static let mayBeThereTwice =
@@ -900,6 +923,33 @@ public actor GraphStore {
         $0.startAgain(nodeID)
       }
       laterStarts[nodeID] = (tried + 1, next)
+    }
+    await broadcast()
+  }
+
+  /// The loop's session crashed. It is started again, or was the last time too often.
+  func noteCrash(_ nodeID: UUID, limit: SessionLedger.CrashLimit?) async {
+    guard !isRetired, let node = Self.locate(nodeID, in: graph)?.node, !node.isResolved else {
+      return
+    }
+    let isLast = limit != nil
+    let often =
+      switch limit {
+      case nil: ""
+      case .hour: " several times in an hour"
+      case .day: " more than \(SessionLedger.crashesADay) times in a day"
+      }
+    let failure = LaunchFailure(
+      executable: node.backend.executableName ?? node.backend.displayName, backend: node.backend,
+      reason: "\(node.backend.displayName) crashed\(often)",
+      keepsConversation: true)
+    if graph.nodes[id: nodeID] == nil {
+      if isLast { onAnnounceError?("\(node.title) stays closed: \(failure.title)") }
+    } else if isLast {
+      stopForMissingProvider(nodeID, failure)
+    } else {
+      recordMemory(nodeID, "its session crashed — it is started again")
+      graph.nodes[id: nodeID]?.startTrouble = failure
     }
     await broadcast()
   }
@@ -2232,6 +2282,7 @@ public actor GraphStore {
       work: work,
       recurrence: effects.recurrence,
       followUps: effects.followUps,
+      surroundings: surroundings ?? graph,
       remoteProjectPath: remoteProjectPathForSubGraphs,
       subGraphDepth: subGraphDepth + 1)
     // A loop added inside a composite with no backend named runs on the composite's —
@@ -3457,7 +3508,7 @@ public actor GraphStore {
       if hasHeld(nodeID) { typeInTurn(nodeID) { await $0.typeHeld(nodeID, isAsked: true) } }
       return
     }
-    guard var node = graph.nodes[id: nodeID], node.isResolved, node.state != .stopped,
+    guard var node = graph.nodes[id: nodeID], node.isResolved, node.loopType != .composite,
       let onResumeSession
     else { return }
     resolvedSessionsOpened[nodeID] = Date()
@@ -3490,8 +3541,11 @@ public actor GraphStore {
     var quiet = node
     quiet.loopType = .sketch
     quiet.firstInstruction =
-      "[graphcode] This loop's goal was met and its session ended; the earlier conversation "
-      + "could not be resumed. Wait for the human's question."
+      node.state == .stopped
+      ? "[graphcode] This loop was stopped and its session ended; the earlier conversation "
+        + "could not be resumed. Wait for the human's question."
+      : "[graphcode] This loop's goal was met and its session ended; the earlier conversation "
+        + "could not be resumed. Wait for the human's question."
     _ = await onResumeSession(quiet, path)
     scheduleSessionEnd(nodeID)
   }
@@ -3554,9 +3608,7 @@ public actor GraphStore {
   /// end, and directly by tests.
   public func endResolvedSession(_ nodeID: UUID) async {
     resolvedSessionEnders[nodeID] = nil
-    guard let node = graph.nodes[id: nodeID], node.isResolved, node.state != .stopped,
-      let onEndSession
-    else { return }
+    guard let node = graph.nodes[id: nodeID], node.isResolved, let onEndSession else { return }
     let reading = await presenceReading(of: node)
     if reading?.presence == .absent {
       sessionEndCandidates.remove(nodeID)
@@ -3589,7 +3641,10 @@ public actor GraphStore {
     sessionsBeingEnded.remove(nodeID)
     if ended {
       recordMemory(
-        nodeID, "session ended after resolving — transcript kept; opening the loop resumes it")
+        nodeID,
+        node.state == .stopped
+          ? "session ended after stopping — transcript kept; opening the loop resumes it"
+          : "session ended after resolving — transcript kept; opening the loop resumes it")
     }
   }
 
@@ -3758,7 +3813,7 @@ public actor GraphStore {
     wasWritten: Bool
   ) {
     guard onMailroomEnabled?() == true else { return }
-    let sender = senderID.flatMap { graph.nodes[id: $0]?.title } ?? "a human"
+    let sender = senderID.flatMap(senderTitle) ?? "a human"
     var body = "@\(addressee): \(text)"
     if body.utf8.count > MailroomPost.maxBodyBytes {
       // Room for the ellipsis itself, or the "1024-byte bound" would be 1026 in the
@@ -4256,7 +4311,12 @@ public actor GraphStore {
             ? "\(reason) — zmx could not tell whether its session is running, so it was not "
               + "killed or asked to stop"
             : "\(reason) — its session could not be reached, so it was killed")
-    if !asked && !undecided && !maybeAsked { terminateSession(node) }
+    sessionEndCandidates.remove(node.id)
+    if !asked && !undecided && !maybeAsked {
+      terminateSession(node)
+    } else {
+      scheduleSessionEnd(node.id)
+    }
     fireOutgoingEdges(from: node.id, sourceSucceeded: false)
   }
 
@@ -4342,7 +4402,9 @@ public actor GraphStore {
         nodeID, "\(report), but zmx could not tell whether the session is running — not resolved")
       return false
     case .absent:
-      return true
+      guard await onSessionCrashed?(nodeID) == true else { return true }
+      recordMemory(nodeID, "\(report), because its session crashed — not resolved")
+      return false
     }
   }
 
@@ -4837,7 +4899,6 @@ public actor GraphStore {
   }
 
   private func queueUntilIdle(_ message: String, for nodeID: UUID) {
-    hasHeldMail = true
     appendPendingFollowUp(
       PendingFollowUp(id: UUID(), nodeID: nodeID, text: message, watchedPostID: nil))
   }
@@ -4894,7 +4955,7 @@ public actor GraphStore {
     }
     // Attributed when the sender is a loop in this graph, the way a message edge names
     // its source — the target should know who's talking without guessing.
-    let sender = senderID.flatMap { graph.nodes[id: $0]?.title }
+    let sender = senderID.flatMap(senderTitle)
     let message = "[graphcode] \(sender.map { "\($0): " } ?? "")\(trimmed)"
 
     // `--follow-up`: the sender chose deference over immediacy. A live target keeps its
@@ -4994,12 +5055,12 @@ public actor GraphStore {
     from senderID: UUID? = nil
   ) async {
     let context = DaemonRequestContext.fields
+    let send = SavedMail.Send(message, to: target.id, isBroadcast: resolved && !mayWake)
     guard subGraphDepth == 0 else {
       await typeLogged(
-        message, to: target.id, resolved: resolved, mayWake: mayWake, context: context)
+        message, to: target.id, resolved: resolved, mayWake: mayWake, context: context, saved: send)
       return
     }
-    let send = SavedMail.Send(message, to: target.id, isBroadcast: resolved && !mayWake)
     guard ending != .isSaved else { return await saveForNextStart([send]) }
     guard !resolved else {
       acceptedForFinished.append(send)
@@ -5070,7 +5131,8 @@ public actor GraphStore {
     let id = work.begin("a message being typed")
     let outcome = await withDeadline(deliveryDeadline) { [work] in
       defer { work.end(id) }
-      return await self.typeAdHocMessage(message, to: nodeID, resolved: resolved)
+      return await self.typeAdHocMessage(
+        message, to: nodeID, id: saved?.id, resolved: resolved)
     }
     let fields =
       context + [
@@ -5160,15 +5222,19 @@ public actor GraphStore {
   /// For hand-offs and notices: typed now, or kept until something else brings the session
   /// back. They start none themselves.
   private func deliverOrHold(_ message: String, to target: LoopNode) async -> DeliveryOutcome? {
+    let send = SavedMail.Send(message, to: target.id, isBroadcast: true)
     if hasHeld(target.id), waitsForSession(target.id) {
-      await hold(.init(message, to: target.id, isBroadcast: true))
+      await hold(send)
       return nil
     }
-    let outcome = await deliverToSession(target, message)
+    guard waitsForSession(target.id) else {
+      return await deliverForGood(target, message, id: send.id)
+    }
+    let outcome = await deliverToSession(target, message, id: send.id)
     guard outcome == .failed || outcome == .deferredUnknown, waitsForSession(target.id) else {
       return outcome
     }
-    await hold(.init(message, to: target.id, isBroadcast: true))
+    await hold(send)
     typeInTurn(target.id) { await $0.typeHeld(target.id) }
     return nil
   }
@@ -5190,7 +5256,7 @@ public actor GraphStore {
         continue
       }
       let outcome = await withDeadline(deliveryDeadline) {
-        await self.deliverToSession(node, send.text)
+        await self.deliverToSession(node, send.text, id: send.id)
       }
       switch outcome {
       case .delivered:
@@ -5211,7 +5277,8 @@ public actor GraphStore {
     forgetHeld(send)
     guard !isRetired, let node = graph.nodes[id: send.nodeID] else { return }
     if await canReachByWaking(node) {
-      await typeLogged(send.text, to: node.id, resolved: true, mayWake: true, context: [])
+      await typeLogged(
+        send.text, to: node.id, resolved: true, mayWake: true, context: [], saved: send)
     } else {
       stageUntyped(send.text, to: node)
     }
@@ -5452,21 +5519,24 @@ public actor GraphStore {
   }
 
   private func typeAdHocMessage(
-    _ message: String, to nodeID: UUID, resolved: Bool
+    _ message: String, to nodeID: UUID, id: UUID?, resolved: Bool
   ) async -> TypingOutcome {
     guard let target = Self.locate(nodeID, in: graph)?.node else { return .targetGone }
     // Cancelled means `typeLogged`'s deadline gave up on this typing and staged it: a
     // cancelled send reads as failed, and retrying or staging again from here would
     // respawn the loop and type into it behind the chain's next message.
     if resolved {
-      let outcome = await deliverToSession(target, message)
+      let outcome = await deliverForGood(target, message, id: id)
       if outcome == .delivered { return .typed }
       if Task.isCancelled { return .staged(reason: "deadline") }
       if outcome == .maybe { return stageMaybeTyped(message, to: target) }
       stageUntyped(message, to: target)
       return .staged(reason: outcome == .deferredUnknown ? "session-unknown" : "session-gone")
     }
-    let first = await deliverToSession(target, message)
+    let first =
+      waitsForSession(nodeID)
+      ? await deliverToSession(target, message, id: id)
+      : await deliverForGood(target, message, id: id)
     if first == .delivered { return .typed }
     if Task.isCancelled { return .staged(reason: "deadline") }
     if first == .maybe { return stageMaybeTyped(message, to: target) }
@@ -5488,7 +5558,7 @@ public actor GraphStore {
       ensureSession(target)
       try? await Task.sleep(for: Self.respawnedSessionSettle)
       if Task.isCancelled { return .staged(reason: "deadline") }
-      let second = await deliverToSession(target, message)
+      let second = await deliverToSession(target, message, id: id)
       if second == .delivered { return .typed }
       if Task.isCancelled { return .staged(reason: "deadline") }
       if second == .maybe { return stageMaybeTyped(message, to: target) }
@@ -5835,17 +5905,18 @@ public actor GraphStore {
     if hasSession || wakes {
       await typeLogged(
         send.text, to: target.id, resolved: true, mayWake: !send.isBroadcast,
-        context: [("relayed", send.id.uuidString)])
+        context: [("relayed", send.id.uuidString)], saved: send)
     } else {
       recordMemory(target.id, "while you were away: \(send.text)")
     }
   }
 
   private func appendPendingFollowUp(_ followUp: PendingFollowUp) {
-    if RemoteDaemons.isServing, let followUps {
+    if let followUps {
       followUps.append(followUp)
       return
     }
+    hasHeldMail = true
     pendingFollowUps.append(followUp)
     if followUpBackoffStep > 0 {
       followUpBackoffStep = 0
@@ -5863,7 +5934,7 @@ public actor GraphStore {
   }
 
   private func syncFollowUpPoller() {
-    guard RemoteDaemons.isServing, subGraphDepth == 0, !isRetired, onReadPresence != nil,
+    guard subGraphDepth == 0, !isRetired, onReadPresence != nil,
       hasWaitingFollowUps
     else {
       followUpPoller?.cancel()
@@ -5886,7 +5957,7 @@ public actor GraphStore {
   }
 
   private func pollPendingFollowUpsTick() async {
-    guard RemoteDaemons.isServing, hasWaitingFollowUps else {
+    guard hasWaitingFollowUps else {
       syncFollowUpPoller()
       return
     }
@@ -5894,7 +5965,7 @@ public actor GraphStore {
       location.isCodespace
     {
       let running = await onCodespaceRunning(location.host)
-      guard !Task.isCancelled, RemoteDaemons.isServing, hasWaitingFollowUps else {
+      guard !Task.isCancelled, hasWaitingFollowUps else {
         syncFollowUpPoller()
         return
       }
@@ -6111,7 +6182,8 @@ public actor GraphStore {
       {
         // Before the save in `hold`, or a crash after it finds the message in both lists.
         drainInFlight = nil
-        await hold(.init(pending.text, to: node.id))
+        await hold(
+          .init(id: pending.id, nodeID: node.id, text: pending.text, isBroadcast: false))
         typeInTurn(node.id) { await $0.typeHeld(node.id, isAsked: true) }
         guard drainOwner == owner else { return }
         continue
@@ -6135,7 +6207,8 @@ public actor GraphStore {
       pendingDeliveryAttempts.insert(pending.id)
       let attempt = DeliveryAttempt()
       let delivered = await withDeadline(deliveryDeadline) {
-        let outcome = await self.deliverToSession(node, pending.text, liveness: liveness)
+        let outcome = await self.deliverToSession(
+          node, pending.text, id: pending.id, liveness: liveness)
         if outcome == .maybe { await self.keepMaybeTyped(pending) }
         let result = outcome == .delivered || outcome == .maybe
         await attempt.complete(result)
@@ -6854,16 +6927,17 @@ public actor GraphStore {
         graph.nodes[id: node.id]?.awaitingTitleUntil = nil
         clearedExpiredHold = true
       }
+      guard !node.isResolved else { continue }
       if node.loopType == .goalBased {
-        // A session end armed before the restart lived in memory: arm it again.
-        guard !node.isResolved else {
-          scheduleSessionEnd(node.id)
-          continue
-        }
         armGoalPoller(for: node)
       }
-      if !node.isResolved { armHeartbeat(for: node) }
+      armHeartbeat(for: node)
       ensureSessionInTurn(node)
+    }
+    // A session end armed before the restart lived in memory: arm it again for every
+    // finished or stopped loop, attended or unattended.
+    for node in graph.nodes where node.isResolved && node.loopType != .composite {
+      scheduleSessionEnd(node.id)
     }
     if reconciledTitles || clearedExpiredHold { await broadcast() }
     await broadcastIfTemplatesRefreshed()
@@ -6898,9 +6972,9 @@ public actor GraphStore {
   ///   sweep would restart each poller's interval and a goal polled less often than the
   ///   sweep would never fire at all. The pollers are already running; they are in-memory
   ///   and a remote reboot doesn't touch them.
-  /// - **Resolved nodes are never ensured, whatever their loop type.** The load-time
-  ///   version restarts a `.stopped` time-based node, which is defensible once at boot and
-  ///   wrong every minute: a human who stopped a remote loop would watch it come back.
+  /// - **Resolved nodes are never ensured, whatever their loop type.** Neither this sweep
+  ///   nor the load-time pass restarts a finished or `.stopped` loop; the load-time pass
+  ///   re-arms session end for them instead.
   ///
   /// A resolved node's session is still brought back when the host's reboot killed it
   /// (`onRestoreRebootedSessions`): a pane leaves every unattended loop to this daemon,
@@ -6983,9 +7057,18 @@ public actor GraphStore {
     return node.runsUnattended && isRun ? .relaunch(resolvedForLaunch(node)) : .resume(node)
   }
 
+  func isStoppedOrGone(_ nodeID: UUID) -> Bool {
+    guard let (node, composites) = Self.locate(nodeID, in: graph) else { return true }
+    return node.state == .stopped || composites.contains { $0.state == .stopped }
+  }
+
   private static func runsItsLoops(_ composite: LoopNode) -> Bool {
     !composite.isResolved
       && (composite.pilotState == .piloted || composite.pilotState == .armed)
+  }
+
+  private func senderTitle(_ id: UUID) -> String? {
+    Self.locate(id, in: surroundings ?? graph)?.node.title
   }
 
   /// A loop at any depth, with the composites around it.
@@ -7452,14 +7535,15 @@ private actor DeliveryAttempt {
 extension GraphStore.PendingFollowUp {
   init(saved: SavedMail.FollowUp) {
     self.init(
-      id: saved.id, nodeID: saved.nodeID, text: saved.text, watchedPostID: saved.watchedPostID,
-      recorded: saved.recorded, resumesIfAbsent: saved.resumesIfAbsent)
+      id: saved.id, nodeID: saved.nodeID, text: saved.textToType(),
+      watchedPostID: saved.watchedPostID, recorded: saved.recorded,
+      resumesIfAbsent: saved.resumesIfAbsent, sentAt: saved.sentAt, savedText: saved.text)
   }
 
   var saved: SavedMail.FollowUp {
     SavedMail.FollowUp(
-      id: id, nodeID: nodeID, text: text, watchedPostID: watchedPostID, recorded: recorded,
-      resumesIfAbsent: resumesIfAbsent)
+      id: id, nodeID: nodeID, text: savedText ?? text, watchedPostID: watchedPostID,
+      recorded: recorded, resumesIfAbsent: resumesIfAbsent, sentAt: sentAt)
   }
 }
 

@@ -57,6 +57,8 @@ public struct NodSessionFold: Equatable, Sendable {
   public private(set) var goalCheck: NodEvent.GoalCheck?
   public private(set) var goalCheckAt: Date?
   public private(set) var lastSeq: Int?
+  /// The newer commands this runtime takes.
+  public private(set) var commands: [String] = []
   /// Messages that go out by themselves. Those that wait for the person are not among them.
   public private(set) var hasQueued = false
   /// A page to sign in to a tool server is there or on its way. It ends with the process.
@@ -134,6 +136,7 @@ public struct NodSessionFold: Equatable, Sendable {
       if let model = options.model { session?.model = model }
       pickedModel = options.pickedModel
       answeringModel = options.answeringModel
+      commands = options.commands
     case .queueChanged(let queue):
       hasQueued = !queue.items.isEmpty
     case .goalCheck(let check):

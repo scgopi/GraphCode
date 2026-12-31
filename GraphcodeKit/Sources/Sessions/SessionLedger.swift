@@ -28,10 +28,28 @@ struct SessionLedger: Codable, Equatable {
 
   static let maximumAttempts = 3
 
+  /// What an unattended loop waits after each crash within `crashWindow`. One more is the end:
+  /// every start costs a turn, and a loop that crashes so often needs a person.
+  static let crashPauses: [TimeInterval] = [0, 60, 300]
+  static let crashWindow: TimeInterval = 3600
+  /// A crash every half hour would pass the limit above for ever.
+  static let crashesADay = 6
+  static let crashDay: TimeInterval = 24 * 3600
+
+  enum CrashLimit { case hour, day }
+
+  struct Crashes: Codable, Equatable {
+    var times: [Date] = []
+    /// When to start the loop again. `nil` once that has happened.
+    var due: Date?
+  }
+
   var boot = ""
   /// Every session last known to be running, with when it was first missed, if it was.
   var live: [String: Date?] = [:]
   var pending: [String: Pending] = [:]
+  /// Optional, or a ledger from before this field could not be read.
+  var crashed: [String: Crashes]?
 
   /// Moves everything the previous boot had running to `pending`. A daemon restart within
   /// one boot changes nothing: its sessions are still there.
@@ -41,6 +59,7 @@ struct SessionLedger: Codable, Equatable {
       for id in Set(live.keys).union(pending.keys) { pending[id] = Pending() }
     }
     live = [:]
+    crashed = crashed?.mapValues { Crashes(times: $0.times) }
     boot = current
   }
 
@@ -54,6 +73,42 @@ struct SessionLedger: Codable, Equatable {
     pending[id.uuidString]?.launchedAt = now
   }
 
+  /// Whether this loop's session ran and is gone, with nobody bringing it back yet.
+  func isMissed(_ id: UUID) -> Bool {
+    guard let entry = live[id.uuidString] else { return false }
+    return entry != nil && pending[id.uuidString] == nil
+  }
+
+  func isDue(_ id: UUID, now: Date = Date()) -> Bool {
+    crashed?[id.uuidString]?.due.map { $0 <= now } ?? false
+  }
+
+  /// Answers which limit is reached, if it crashed too often to be started again.
+  mutating func noteCrash(_ id: UUID, now: Date = Date()) -> CrashLimit? {
+    let key = id.uuidString
+    live.removeValue(forKey: key)
+    var crashes = crashed?[key] ?? Crashes()
+    crashes.times.removeAll { now.timeIntervalSince($0) > Self.crashDay }
+    let recent = crashes.times.filter { now.timeIntervalSince($0) <= Self.crashWindow }.count
+    guard recent < Self.crashPauses.count, crashes.times.count < Self.crashesADay else {
+      crashed?.removeValue(forKey: key)
+      return recent < Self.crashPauses.count ? .day : .hour
+    }
+    crashes.due = now.addingTimeInterval(Self.crashPauses[recent])
+    crashes.times.append(now)
+    let others = (crashed ?? [:]).filter { _, other in
+      other.due != nil || other.times.contains { now.timeIntervalSince($0) <= Self.crashDay }
+    }
+    crashed = others.merging([key: crashes]) { $1 }
+    return nil
+  }
+
+  /// `isRunning` when it was just started, so that the next crash is seen.
+  mutating func endCrash(_ id: UUID, isRunning: Bool) {
+    crashed?[id.uuidString]?.due = nil
+    if isRunning { live[id.uuidString] = .some(nil) }
+  }
+
   mutating func settle(_ id: UUID) {
     pending.removeValue(forKey: id.uuidString)
   }
@@ -64,6 +119,7 @@ struct SessionLedger: Codable, Equatable {
       switch observation {
       case .alive:
         live[key] = .some(nil)
+        crashed?[key]?.due = nil
         if let launchedAt = pending[key]?.launchedAt,
           now.timeIntervalSince(launchedAt) < Self.provenAfter
         {

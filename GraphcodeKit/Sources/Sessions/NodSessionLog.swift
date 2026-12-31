@@ -132,21 +132,34 @@ extension NodSessionLog {
   /// already running. `nil` when the socket is not there to ask, which leaves the caller
   /// to type the line into the PTY instead: the runtime reads a plain line as the same
   /// queued send, so a runtime still starting up loses nothing. A command that was written
-  /// and got no answer may have been taken, so it is not sent a second time.
+  /// and got no answer may have been taken, so it is sent again only under the same id.
   static func deliver(
-    _ text: String, to node: LoopNode, origin: NodTurnOrigin? = nil, socketPath: String? = nil
+    _ text: String, to node: LoopNode, origin: NodTurnOrigin? = nil, folder: URL? = nil
   ) async -> MessageDelivery? {
-    let socket = socketPath ?? NodRuntimeLocator.controlSocket(forNodeID: node.id).path
+    let folder = folder ?? NodRuntimeLocator.stateDirectory(forNodeID: node.id)
+    let log = folder.appendingPathComponent(NodProtocol.eventsFileName)
+    let socket = folder.appendingPathComponent(NodProtocol.controlSocketName).path
+    let id = MessageID.current.flatMap {
+      fold(ofLogAt: log).commands.contains(NodCommand.onceByID) ? MessageID.toSend(for: $0) : nil
+    }
     switch await NodControlClient.send(
-      .send(.init(text: text, origin: origin)), socketPath: socket)
+      .send(.init(text: text, origin: origin)), id: id, socketPath: socket)
     {
     case .success:
       // With no window open nothing reads presence, and a crash would lose the conversation.
-      bankConversation(of: fold(forNodeID: node.id), forNodeID: node.id)
+      bankConversation(of: fold(ofLogAt: log), forNodeID: node.id)
+      if let current = MessageID.current { MessageID.noteAnswer(to: current) }
       return .typed
     case .failure(.unreachable): return nil
-    case .failure(.malformedReply): return .maybeTyped
-    case .failure(.refused): return .notTyped
+    case .failure(.malformedReply):
+      guard let current = MessageID.current, id != nil else { return .maybeTyped }
+      MessageID.noteLostAnswer(to: current)
+      return .notTyped
+    case .failure(.refused):
+      if let current = MessageID.current, id != nil {
+        MessageID.noteAnswer(to: current, isRefusal: true)
+      }
+      return .notTyped
     }
   }
 }

@@ -141,7 +141,7 @@ import Foundation
     /// one it replaced. The answer belongs to the human as a relaunch prompt; the relaunch
     /// is what runs the bootstrap, on both halves at once.
     public static func changedBundleStamp() -> String? {
-      guard let bundled = bundledHelperDirectory() else { return nil }
+      guard let bundled = bundledHelperDirectory(), !replacement.isUnderWay else { return nil }
       let expected = stamp(forHelpersIn: bundled)
       guard !expected.isEmpty else { return nil }
       let installed = try? String(contentsOf: stampURL, encoding: .utf8)
@@ -167,26 +167,43 @@ import Foundation
         // legacy way is not re-bootstrapped into the next login session, so a reboot or a
         // logout leaves a correct install with no daemon behind it and nothing to say so.
         if daemonIsLoaded() { return .upToDate }
-        reloadDaemon()
+        replacement.begin {
+          reloadDaemon(serviceTarget: serviceTarget, agentURL: launchAgentURL)
+        }
         return .reloaded
       }
 
       do {
         try installHelpers(from: bundled)
         try writeLaunchAgent()
-        reloadDaemon()
-        try expected.write(to: stampURL, atomically: true, encoding: .utf8)
+        replacement.begin {
+          reloadDaemon(serviceTarget: serviceTarget, agentURL: launchAgentURL)
+          // Last, so that a launch after one that ended in between does all of it again.
+          do {
+            try expected.write(to: stampURL, atomically: true, encoding: .utf8)
+          } catch {
+            reportFailedInstall(error)
+          }
+        }
         return .installed
       } catch {
         // Written somewhere a human (or a bug report) can find: the app has no console,
         // and a bootstrap that failed silently is how a machine ends up looking
         // "corrupted" with nothing to say why.
-        appendReport(
-          "\(Date().ISO8601Format())  helper install failed: \(error)\n",
-          to: SupportDirectory.url.appendingPathComponent("bootstrap.err.log"))
+        reportFailedInstall(error)
         return .failed("\(error)")
       }
     }
+
+    private static func reportFailedInstall(_ error: any Error) {
+      appendReport(
+        "\(Date().ISO8601Format())  helper install failed: \(error)\n",
+        to: SupportDirectory.url.appendingPathComponent("bootstrap.err.log"))
+    }
+
+    /// The old daemon going and the new one coming, beside the main thread: the old one may
+    /// take seconds to save what it owes.
+    public static let replacement = DaemonReplacement()
 
     /// Brings every workspace this app is *not* running to the bundled helpers (#199).
     ///
@@ -482,10 +499,6 @@ import Foundation
     /// the agent only for the session it is run in — the reason a reboot could strand a
     /// healthy install without a daemon. The legacy pair stays as a fallback for the case
     /// where the modern one is refused.
-    private static func reloadDaemon() {
-      reloadDaemon(serviceTarget: serviceTarget, agentURL: launchAgentURL)
-    }
-
     static func reloadDaemon(
       serviceTarget: String, agentURL: URL, run: ([String]) -> Int32 = launchctlStatus
     ) {
@@ -525,6 +538,31 @@ import Foundation
       do { try process.run() } catch { return -1 }
       process.waitUntilExit()
       return process.terminationStatus
+    }
+  }
+
+  /// One daemon taking the other's place, which the window does not wait for but its
+  /// connection does.
+  public final class DaemonReplacement: Sendable {
+    private let group = DispatchGroup()
+
+    public init() {}
+
+    var isUnderWay: Bool { group.wait(timeout: .now()) == .timedOut }
+
+    func begin(_ work: @escaping @Sendable () -> Void) {
+      DispatchQueue.global(qos: .userInitiated).async(group: group, execute: work)
+    }
+
+    public func finished() async {
+      await withCheckedContinuation { waiter in
+        group.notify(queue: .global(qos: .userInitiated)) { waiter.resume() }
+      }
+    }
+
+    /// For the end of the app: ended in the middle, it would leave no daemon to run the loops.
+    public func waitUntilFinished() {
+      _ = group.wait(timeout: .now() + 15)
     }
   }
 

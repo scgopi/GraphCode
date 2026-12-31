@@ -30,7 +30,8 @@ struct CompositeFollowUpTests {
   private let peer = LoopNode(title: "Peer", loopType: .turnBased, checkDescription: "?")
 
   private func store(
-    _ world: CompositeMailWorld, depth: Int = 1, poll: Duration = .seconds(60)
+    _ world: CompositeMailWorld, depth: Int = 1, poll: Duration = .seconds(60),
+    beside outside: [LoopNode] = []
   ) -> GraphStore {
     var nodes: IdentifiedArrayOf<LoopNode> = [worker, peer]
     for level in 0..<depth {
@@ -41,6 +42,7 @@ struct CompositeFollowUpTests {
           pilotState: .piloted)
       ]
     }
+    nodes.append(contentsOf: outside)
     return GraphStore(
       graph: LoopGraph(project: ProjectRef(path: "/tmp/root", name: "root"), nodes: nodes),
       onDeliverMessage: { node, text, path in MessageDelivery(await world.deliver(node, text, path))
@@ -57,9 +59,9 @@ struct CompositeFollowUpTests {
     }
   }
 
-  @Test(arguments: [1, 2, 3])
-  func aFollowUpToABusyLoopInACompositeIsTypedOnceItIsIdle(depth: Int) async {
-    await RemoteDaemons.$rampOverride.withValue(true) {
+  @Test(arguments: [1, 2, 3], [true, false])
+  func aFollowUpToABusyLoopInACompositeIsTypedOnceItIsIdle(depth: Int, isServing: Bool) async {
+    await RemoteDaemons.$rampOverride.withValue(isServing) {
       let world = CompositeMailWorld(.busy)
       let store = store(world, depth: depth, poll: .milliseconds(30))
 
@@ -135,15 +137,29 @@ struct CompositeFollowUpTests {
     }
   }
 
-  @Test
-  func withTheFlagOffTheQueuedFollowUpIsNotKept() async {
-    await RemoteDaemons.$rampOverride.withValue(false) {
+  /// Whichever side of the composite the sender is on, and the target too.
+  @Test(arguments: [true, false], [true, false])
+  func aFollowUpAcrossTheEdgeOfACompositeIsTypedOnce(isInward: Bool, isServing: Bool) async {
+    await RemoteDaemons.$rampOverride.withValue(isServing) {
       let world = CompositeMailWorld(.busy)
-      let store = store(world)
-      await store.handle(.messageNode(worker.id, text: "first", from: nil, followUp: true))
-      await world.set(.idle)
-      await store.handle(.memoNode(worker.id, text: "tick", from: nil))
+      let outside = LoopNode(title: "Outside", loopType: .turnBased, checkDescription: "?")
+      let store = store(world, poll: .milliseconds(30), beside: [outside])
+      await store.handle(
+        .messageNode(
+          isInward ? worker.id : outside.id, text: "across",
+          from: isInward ? outside.id : worker.id, followUp: true))
       #expect(await world.delivered.isEmpty)
+
+      await world.set(.idle)
+      await waitForDelivery(world)
+      try? await Task.sleep(for: .milliseconds(150))
+      let expected =
+        isInward
+        ? "Worker: [graphcode] Outside: across" : "Outside: [graphcode] Worker: across"
+      #expect(await world.delivered == [expected])
+      let graph = await store.graph
+      let board = isInward ? graph.nodes[0].subGraph?.mailroom : graph.mailroom
+      #expect(board?.map(\.author) == [isInward ? "Outside" : "Worker"])
     }
   }
 }

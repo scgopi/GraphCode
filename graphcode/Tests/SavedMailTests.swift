@@ -182,25 +182,37 @@ struct SavedMailTests {
   // MARK: - Flag off
 
   @Test
-  func withTheFlagOffTheFilesAreWhatTheyWere() async throws {
-    try await withDirectory { directory in
-      let world = SavedMailWorld()
-      let saved = LockedGraphs()
-      await RemoteDaemons.$rampOverride.withValue(false) {
-        let store = GraphStore(
-          graph: graph, onGraphChanged: { saved.append($0) },
-          onSaveDurably: { _, _ in Issue.record("a durable save with the flag off") },
-          onDeliverMessage: { _, text, _ in MessageDelivery(await world.deliver(text)) },
-          onReadPresence: { _, _ in await world.read() })
-        await store.handle(.messageNode(target.id, text: "x", from: nil, followUp: true))
+  func withTheFlagOffOnlyWhatWaitsIsAddedToTheFile() async throws {
+    let world = SavedMailWorld()
+    let (saved, durable) = (LockedGraphs(), LockedGraphs())
+    try await RemoteDaemons.$rampOverride.withValue(false) {
+      let store = GraphStore(
+        graph: graph, onGraphChanged: { saved.append($0) },
+        onSaveDurably: { graph, done in
+          durable.append(graph)
+          saved.append(graph)
+          done(true)
+        },
+        onDeliverMessage: { _, text, _ in MessageDelivery(await world.deliver(text)) },
+        onReadPresence: { _, _ in await world.read() },
+        followUpPollInterval: .milliseconds(30))
+      func written() throws -> String {
+        String(decoding: try JSONEncoder().encode(try #require(saved.values.last)), as: UTF8.self)
       }
-      #expect(!saved.values.isEmpty)
-      #expect(saved.values.allSatisfy { $0.savedMail == nil })
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = .sortedKeys
-      let text = String(
-        decoding: try encoder.encode(try #require(saved.values.last)), as: UTF8.self)
-      #expect(!text.contains("savedMail"))
+
+      await store.handle(.renameNode(target.id, title: "Renamed"))
+      #expect(durable.values.isEmpty)
+      let before = try written()
+      #expect(!before.contains("savedMail"))
+
+      await store.handle(.messageNode(target.id, text: "x", from: nil, followUp: true))
+      #expect(saved.values.last?.savedMail?.followUps.map(\.text) == ["[graphcode] x"])
+
+      await world.set(.idle)
+      await wait { saved.values.last?.savedMail == nil }
+      #expect(await world.delivered == ["[graphcode] x"])
+      let after = try written()
+      #expect(!after.contains("savedMail"))
     }
   }
 
@@ -386,6 +398,47 @@ struct SavedMailTests {
 }
 
 extension SavedMailTests {
+  /// A Mac that was off for a weekend, or a loop that waited days for its person.
+  @Test(arguments: [true, false])
+  func aFollowUpOlderThanADaySaysSoWhenItIsTyped(isServing: Bool) async throws {
+    try await withDirectory { directory in
+      try await RemoteDaemons.$rampOverride.withValue(isServing) {
+        let hours: [Double?] = [73, 25, 23, nil]
+        var old = graph
+        old.savedMail = SavedMail(
+          followUps: hours.map { age in
+            SavedMail.FollowUp(
+              id: UUID(), nodeID: target.id, text: "[graphcode] Peer: after \(age ?? 0)",
+              watchedPostID: nil, recorded: true, resumesIfAbsent: false,
+              sentAt: age.map { Date(timeIntervalSinceNow: -$0 * 3600) })
+          })
+        #expect(ProjectPersistence(baseDirectory: directory).saveGraph(old))
+        let texts = old.savedMail?.followUps.map(\.text)
+
+        for title in ["once", "twice"] {
+          await store(directory, SavedMailWorld()).handle(.renameNode(target.id, title: title))
+          await wait { onDisk(directory)?.nodes[id: target.id]?.title == title }
+          #expect(onDisk(directory)?.savedMail?.followUps.map(\.text) == texts)
+        }
+        let world = SavedMailWorld()
+        await world.set(.idle)
+        let last = store(directory, world)
+        await wait { await world.delivered.count >= 4 }
+        try await Task.sleep(for: .milliseconds(200))
+        let typed = await world.delivered
+        #expect(
+          typed == [
+            "[graphcode] (sent 3 days ago) Peer: after 73.0",
+            "[graphcode] (sent 1 day ago) Peer: after 25.0",
+            "[graphcode] Peer: after 23.0", "[graphcode] Peer: after 0.0",
+          ])
+        #expect(await last.graph.nodes.count == graph.nodes.count)
+        await wait { onDisk(directory)?.savedMail == nil }
+        #expect(onDisk(directory)?.savedMail == nil)
+      }
+    }
+  }
+
   /// What was typed must leave the file even when the save that takes it out fails.
   @Test(arguments: [false, true])
   func aTypedFollowUpWhoseSaveFailedIsNotTypedAfterARestart(stops: Bool) async throws {
