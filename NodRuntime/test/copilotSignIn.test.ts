@@ -92,6 +92,7 @@ describe("a tool server that needs a sign-in, with the real Copilot", () => {
     await signedIn(model.makeKeeping(), server.url);
     const c = start(model.makeKeeping(), other.url);
     await c.go();
+    for (let i = 0; i < 200 && ["pending", "not_configured", undefined].includes(await c.status()); i++) await Bun.sleep(50);
     expect(await c.status()).toBe("needs-auth");
     expect(other.authorized).toEqual([]);
   }, 60_000);
