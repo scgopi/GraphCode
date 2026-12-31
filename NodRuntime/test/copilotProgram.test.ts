@@ -696,10 +696,42 @@ describe("the real Copilot and what is sent to it", () => {
     expect(c.of("turnEnded")).toHaveLength(answer === "allowOnce" ? 1 : 2);
     expect([times(humanWords(last), "use tabs"), times(toolAnswers(last), "use tabs")]).toEqual([1, 0]);
     expect(JSON.stringify(last).split("letter")).toHaveLength(2);
-    expect(times(humanWords(c.model.requests[1]), "use tabs")).toBe(1);
-    expect(humanWords(c.model.requests[1])).toHaveLength(2);
+    // Copilot waits for nobody after a refused tool, so its next request can be on its way already.
+    const heard = c.model.requests.find((request) => times(humanWords(request), "use tabs") > 0);
+    expect(humanWords(heard)).toHaveLength(2);
+    expect(JSON.stringify(heard).includes("letter")).toBe(answer === "allowOnce");
     if (answer === "allowOnce") expect([times(humanWords(last), "letter"), times(toolAnswers(last), "letter")]).toEqual([0, 1]);
     expect(c.of("toolResult").map(({ output }) => output).join()).not.toMatch(/letter|use tabs/);
+  }, 60_000);
+
+  test.each([["deny", "comes after the turn"], ["allowOnce", "comes after the turn"], ["deny", "is refused"], ["deny", "falls"], ["deny", "is stopped"]] as const)("a message that Copilot has not got when its turn ends is said once (%s, %s)", async (answer, how) => {
+    const isRun = answer === "allowOnce";
+    const c = copilot([shell("true"), "done", ...(isRun ? [shell("sleep 1")] : []), "more", "still more"], undefined, { permission: () => answer, afterPermission: () => c.of("permissionAsked").length === 1 && c.runtime.send("use tabs", "steer") }, asks);
+    Object.assign((c.engine as unknown as { options: object }).options, { beginsWithinMs: isRun ? 300 : 3000 });
+    await c.runtime.start();
+    await until(() => c.engine.serversComing.length === 0, 10_000);
+    const { session } = c.engine as unknown as { session: { send(message: { prompt: string; mode?: string }): Promise<string>; on(type: "session.idle", heard: () => void): void } };
+    const idle = new Promise<void>((resolve) => session.on("session.idle", resolve));
+    const send = session.send.bind(session);
+    let isOver = false;
+    session.send = async (message) => {
+      if (message.mode !== "immediate") return send(message);
+      await idle;
+      await Bun.sleep(100);
+      isOver = c.of("turnEnded").length > 0;
+      if (how === "is refused") throw new Error("refused");
+      if (how === "falls") return "";
+      if (how === "comes after the turn") return send(message);
+      await c.runtime.stop();
+      return new Promise(() => {});
+    };
+    await c.say("go");
+    if (how === "comes after the turn") expect(c.of("turnEnded").map(({ summary }) => summary)).toEqual(["more"]);
+    await c.say("next");
+    expect(isOver).toBe(false);
+    expect(times(humanWords(c.model.requests.at(-1)), "use tabs")).toBe(1);
+    expect(c.of("failure")).toEqual([]);
+    expect(c.of("turnEnded")).toHaveLength(how === "comes after the turn" ? 2 : 3);
   }, 60_000);
 
   test("several messages one after another each arrive once, in order", async () => {

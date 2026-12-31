@@ -42,6 +42,10 @@ interface ActiveTurn {
   premiumCounted: boolean;
   /** What the person said meanwhile, until Copilot has it in the conversation. */
   unheard: string[];
+  /** Those of them that Copilot has not even answered for. */
+  onTheWay: Set<string>;
+  /** Copilot had ended its turn before it got what is on the way. It begins one of its own with that. */
+  isIdle: boolean;
   resolve: (result: TurnResult) => void;
 }
 
@@ -55,6 +59,8 @@ export interface CopilotEngineOptions {
   /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
   keepsSignIns?: boolean;
   serverLimits?: ServerStartOptions["limits"];
+  /** How long Copilot has to begin with a message it got after its turn. */
+  beginsWithinMs?: number;
   /** Opens a sign-in page. */
   openPage?: (address: string) => void;
   signInWaits?: ToolServersOptions["waits"];
@@ -306,7 +312,7 @@ export class CopilotEngine implements Engine {
     this.mark = undefined;
     this.answered = [];
     return new Promise<TurnResult>((resolve) => {
-      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], resolve };
+      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], onTheWay: new Set(), isIdle: false, resolve };
       this.turn = turn;
       const send = () =>
         void session
@@ -326,6 +332,7 @@ export class CopilotEngine implements Engine {
       return;
     }
     if (!this.turn) return;
+    if (this.turn.isIdle) this.finishTurn();
     await this.session?.abort().catch(() => {});
   }
 
@@ -435,16 +442,26 @@ export class CopilotEngine implements Engine {
     const prompt = turn?.interrupted ? undefined : turn?.callbacks.takeSteer("person");
     if (!turn || !session || !prompt) return;
     turn.unheard.push(prompt);
-    void session.send({ prompt, mode: "immediate" }).catch(() => {
-      if (heard(turn, prompt)) turn.callbacks.notTaken?.(prompt, false);
-    });
+    turn.onTheWay.add(prompt);
+    void session.send({ prompt, mode: "immediate" }).then(
+      () => {
+        turn.onTheWay.delete(prompt);
+        // Nothing follows when Copilot let it fall with the turn.
+        if (turn.isIdle) setTimeout(() => this.turn === turn && turn.isIdle && this.finishTurn(), this.options.beginsWithinMs ?? 5000);
+      },
+      () => {
+        turn.onTheWay.delete(prompt);
+        if (heard(turn, prompt)) turn.callbacks.notTaken?.(prompt, false);
+        if (this.turn === turn && turn.isIdle && turn.onTheWay.size === 0) this.finishTurn();
+      },
+    );
   }
 
   private finishTurn(failure?: EngineFailure): void {
     const turn = this.turn;
     if (!turn) return;
     this.turn = undefined;
-    for (const prompt of turn.unheard.splice(0).reverse()) turn.callbacks.notTaken?.(prompt, failure === undefined);
+    for (const prompt of turn.unheard.splice(0).reverse()) turn.callbacks.notTaken?.(prompt, failure === undefined && !turn.onTheWay.has(prompt));
     turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted });
   }
 
@@ -503,7 +520,7 @@ export class CopilotEngine implements Engine {
         return;
       case "user.message":
         if (turn) this.mark ??= event.id;
-        if (turn) heard(turn, event.data.content);
+        if (turn && heard(turn, event.data.content)) turn.isIdle = false;
         return;
       case "assistant.message_delta": {
         const id = String(data.messageId);
@@ -590,6 +607,10 @@ export class CopilotEngine implements Engine {
       }
       case "session.idle":
         if (turn && data.aborted === true) turn.interrupted = true;
+        if (turn && !turn.interrupted && !turn.failure && turn.unheard.some((prompt) => turn.onTheWay.has(prompt))) {
+          turn.isIdle = true;
+          return;
+        }
         this.finishTurn();
         return;
     }
