@@ -979,7 +979,8 @@ extension GraphcodeCommand {
       }
       return
         (["\(provider.id)  \(provider.name) (\(notes.joined(separator: ", ")))"]
-        + [provider.note.map { "  \($0)" }].compactMap { $0 } + models + switchedOff).joined(separator: "\n")
+        + [provider.note.map { "  \($0)" }].compactMap { $0 } + models + switchedOff).joined(
+          separator: "\n")
     }.joined(separator: "\n")
   }
 

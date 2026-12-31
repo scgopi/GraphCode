@@ -673,7 +673,8 @@ public enum NodEvent: Equatable, Sendable {
     public var commands: [String]
 
     private enum CodingKeys: String, CodingKey {
-      case model, pickedModel, answeringModel, mode, effort, efforts, level, levels, pickedLevel, commands
+      case model, pickedModel, answeringModel, mode, effort, efforts, level, levels, pickedLevel,
+        commands
     }
 
     /// A level only a newer runtime knows is left out, and the rest of the line still counts.

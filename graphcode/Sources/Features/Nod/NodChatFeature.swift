@@ -501,7 +501,9 @@ extension NodChatFeature.Action {
 
 extension NodChatFeature.State {
   var model: String? {
-    chosenModel ?? transcript.options?.pickedModel ?? transcript.options?.model ?? transcript.session?.model ?? defaultModel
+    let options = transcript.options
+    return chosenModel ?? options?.pickedModel ?? options?.model ?? transcript.session?.model
+      ?? defaultModel
   }
   var engine: NodEngine { transcript.session?.engine ?? defaultEngine }
 

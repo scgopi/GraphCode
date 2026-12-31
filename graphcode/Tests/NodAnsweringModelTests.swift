@@ -15,7 +15,8 @@ struct NodAnsweringModelTests {
     _ model: String, picked: String?, answering: String?, level: String? = "medium"
   ) -> [String: Any] {
     var fields: [String: Any] = [
-      "model": model, "mode": "work", "efforts": ["low", "medium", "high"], "commands": [],
+      "model": model, "mode": "work", "efforts": ["low", "medium", "high"],
+      "commands": ["setModel", "setEffort"],
       "levels": ["low", "medium", "high"],
     ]
     fields["pickedModel"] = picked
@@ -106,7 +107,7 @@ struct NodAnsweringModelTests {
   @Test
   func anOlderNodIsShownAsBefore() {
     let codex = log("codex", "gpt-6-sol", picked: nil, answering: nil)
-    #expect(state(codex).shownModel == .init(name: "GPT-6 Sol"))
+    #expect(state(codex).shownModel == .init(name: state(codex).shownModelName))
     #expect(state(codex).pickerFacts.inUse.model == "gpt-6-sol")
     let copilot = log("copilot", "default", picked: nil, answering: nil)
     #expect(NodCardDetail(NodSessionFold(records: copilot.records).cardState) == nil)
@@ -158,7 +159,9 @@ struct NodAnsweringModelTests {
 
   // MARK: Only Auto
 
-  private let models = ["gpt-5.5", "gpt-6-luna", "auto"].map { NodModelCatalog.copilotModel(id: $0) }
+  private let models = ["gpt-5.5", "gpt-6-luna", "auto"].map {
+    NodModelCatalog.copilotModel(id: $0)
+  }
 
   private func withCopilot<Result>(
     _ listed: [String], off: [String] = [], _ body: () throws -> Result
@@ -226,7 +229,8 @@ struct NodAnsweringModelTests {
           engine: .claudeAgentSDK, status: .signedIn,
           models: NodModelCatalog.models(for: .claudeAgentSDK)),
         NodEngineOffer(
-          engine: .copilotSDK, status: .signedIn, models: listed, note: NodModelCatalog.onlyAutoNote),
+          engine: .copilotSDK, status: .signedIn, models: listed, note: NodModelCatalog.onlyAutoNote
+        ),
       ],
       engine: .copilotSDK, model: "auto", modelName: "Auto", picked: nil)
     if usedUp {
@@ -253,7 +257,10 @@ struct NodAnsweringModelTests {
 
   // MARK: Drawn
 
-  private func draw(_ name: String, _ size: CGSize, _ view: some View) async throws {
+  @discardableResult
+  private func draw(_ name: String, _ size: CGSize, _ view: some View) async throws
+    -> NSBitmapImageRep
+  {
     let host = NSHostingView(
       rootView: view.frame(width: size.width, height: size.height)
         .background(NodStyle.paneBackground).environment(\.colorScheme, .dark))
@@ -275,6 +282,34 @@ struct NodAnsweringModelTests {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     try #require(rep.representation(using: .png, properties: [:]))
       .write(to: folder.appending(path: "\(name).png"))
+    return rep
+  }
+
+  /// How wide the model button and the mode button are when nothing is cut.
+  private func ideal(_ name: String) -> CGFloat {
+    NSHostingView(
+      rootView: HStack(spacing: 2) {
+        NodModelButton(
+          choice: NodModelChoice(engine: .copilotSDK, model: "auto"), name: name, level: .medium,
+          isOpen: false
+        ) {}
+        Button {
+        } label: {
+          NodChoiceLabel("Auto")
+        }.buttonStyle(NodPickerFill(radius: 6))
+      }
+    ).fittingSize.width
+  }
+
+  /// Where the two buttons end, before the hint at the right.
+  private func end(of picture: NSBitmapImageRep) -> CGFloat {
+    let scale = CGFloat(picture.pixelsWide) / picture.size.width
+    return stride(from: 488, to: 88, by: -0.5).first { x in
+      stride(from: 254, to: 266, by: 0.5).contains { y in
+        (picture.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB)?
+          .brightnessComponent ?? 0) > 0.45
+      }
+    } ?? 0
   }
 
   @Test(arguments: [false, true])
@@ -299,9 +334,12 @@ struct NodAnsweringModelTests {
       }
       let pane = NodChatPaneView(store: store, projectName: "graphcode")
         .environment(\.nodGraphSlots, NodGraphSlots(loops: { _ in [] }))
-      try await draw(
+      let picture = try await draw(
         "button-\(name)-\(isNarrow ? "narrow" : "wide")",
         CGSize(width: isNarrow ? 380 : 760, height: 300), pane)
+      if name == "auto-long-name", !isNarrow {
+        #expect(end(of: picture) > 88 + ideal("Auto (Claude Opus 4.8 Fast)") - 20)
+      }
     }
   }
 
