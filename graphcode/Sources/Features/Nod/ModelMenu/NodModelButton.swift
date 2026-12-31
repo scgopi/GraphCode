@@ -5,6 +5,8 @@ import SwiftUI
 struct NodModelButton: View {
   let choice: NodModelChoice
   let name: String
+  /// The pick, when `name` is another model.
+  var picked: String?
   let level: NodEffort?
   /// "Used up until 5:25 PM".
   var problem: String?
@@ -47,8 +49,16 @@ struct NodModelButton: View {
     )
     .focused($isFocused)
     .focusEffectDisabled()
-    .help("\(words)\nFrom \(choice.engine.title), on \(bill)")
+    .help(help)
     .accessibilityLabel("Model: \(words), from \(choice.engine.title)")
+    .accessibilityHint(picked.map { "Picked: \($0)" } ?? "")
+  }
+
+  var help: String {
+    let lines = [
+      words, "From \(choice.engine.title), on \(bill)", picked.map { "Picked: \($0)" },
+    ]
+    return lines.compactMap(\.self).joined(separator: "\n")
   }
 
   private var words: String {
@@ -59,7 +69,7 @@ struct NodModelButton: View {
 
   /// In a narrow pane the maker's name goes first; the provider stands before it.
   static func shown(_ name: String, on engine: NodEngine, isCompact: Bool) -> String {
-    guard isCompact, engine != .claudeAgentSDK, name.hasPrefix("Claude ") else { return name }
-    return String(name.dropFirst("Claude ".count))
+    guard isCompact, engine != .claudeAgentSDK else { return name }
+    return name.replacing(#/^(Auto \()?Claude /#) { $0.output.1 ?? "" }
   }
 }

@@ -40,6 +40,7 @@ struct NodModelPickerView: View {
     )
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Model")
+    .onAppear { model.sayNote() }
   }
 
   private var line: some View {
@@ -122,6 +123,7 @@ struct NodModelPickerView: View {
       if let message = picker.message {
         NodPickerMessageView(message: message, model: model)
       }
+      if let note = NodPickerWords.note(picker.tab, in: picker) { noteLine(note) }
       if !picker.rows.isEmpty {
         if picker.message != nil {
           line.padding(.horizontal, 10)
@@ -169,6 +171,14 @@ struct NodModelPickerView: View {
     .font(.nod(size: 12))
     .foregroundStyle(NodStyle.secondary)
     .padding(EdgeInsets(top: 7, leading: 14, bottom: 5, trailing: 14))
+  }
+
+  private func noteLine(_ words: String) -> some View {
+    Text(words)
+      .font(.nod(size: 12))
+      .foregroundStyle(NodStyle.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(EdgeInsets(top: 0, leading: 14, bottom: 7, trailing: 14))
   }
 
   private func loading(_ engine: NodEngine) -> some View {

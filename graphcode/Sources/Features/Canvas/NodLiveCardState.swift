@@ -6,7 +6,12 @@ extension NodCardDetail {
   init?(_ state: NodCardState) {
     // "default" is what an engine calls a model it was never given.
     model = state.running.flatMap { running in
-      running.model == "default"
+      if let picked = state.pickedModel {
+        return NodChatPresentation.model(
+          picked: picked, answering: state.answeringModel, engine: running.engine
+        ).name
+      }
+      return running.model == "default"
         ? nil : NodChatPresentation.modelLabel(running.model, engine: running.engine)
     }
     guard state.goalProgress != nil || state.pendingAsk != nil || model != nil else { return nil }

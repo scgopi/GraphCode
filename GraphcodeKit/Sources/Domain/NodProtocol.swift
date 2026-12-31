@@ -658,6 +658,11 @@ public enum NodEvent: Equatable, Sendable {
   public struct Options: Codable, Equatable, Sendable {
     /// What the chat runs on now. Not said by a runtime up to 0.1.94-beta3.
     public var model: String?
+    /// What somebody picked, or "default" while the provider picks. Not said by a runtime up to
+    /// 0.1.94-beta10, and neither is `answeringModel`.
+    public var pickedModel: String?
+    /// What answered last, as the provider names it.
+    public var answeringModel: String?
     public var mode: NodMode
     /// What the model thinks on now.
     public var level: NodEffort?
@@ -668,7 +673,7 @@ public enum NodEvent: Equatable, Sendable {
     public var commands: [String]
 
     private enum CodingKeys: String, CodingKey {
-      case model, mode, effort, efforts, level, levels, pickedLevel, commands
+      case model, pickedModel, answeringModel, mode, effort, efforts, level, levels, pickedLevel, commands
     }
 
     /// A level only a newer runtime knows is left out, and the rest of the line still counts.
@@ -682,6 +687,8 @@ public enum NodEvent: Equatable, Sendable {
           .compactMap(NodEffort.init)
       }
       model = try container.decodeIfPresent(String.self, forKey: .model)
+      pickedModel = try container.decodeIfPresent(String.self, forKey: .pickedModel)
+      answeringModel = try container.decodeIfPresent(String.self, forKey: .answeringModel)
       mode = try container.decode(NodMode.self, forKey: .mode)
       level = named(.level) ?? named(.effort)
       levels = all(.levels) ?? all(.efforts) ?? []
@@ -693,6 +700,8 @@ public enum NodEvent: Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
       var container = encoder.container(keyedBy: CodingKeys.self)
       try container.encodeIfPresent(model, forKey: .model)
+      try container.encodeIfPresent(pickedModel, forKey: .pickedModel)
+      try container.encodeIfPresent(answeringModel, forKey: .answeringModel)
       try container.encode(mode, forKey: .mode)
       try container.encodeIfPresent(level?.older, forKey: .effort)
       try container.encode(levels.filter { $0 <= .high }, forKey: .efforts)

@@ -145,6 +145,15 @@ public enum NodModelCatalog {
     models.contains { $0.id != "auto" } || !switchedOff.isEmpty ? Set(models.map(\.id)) : nil
   }
 
+  public static let onlyAutoNote =
+    "Copilot lists only Auto for your account. It may not have the other models."
+
+  /// Copilot answered, and named nothing but Auto.
+  public static var copilotListsOnlyAuto: Bool {
+    !discoveredCopilotModels.isEmpty
+      && account(discoveredCopilotModels, switchedOff: unavailableCopilotModels) == nil
+  }
+
   /// Models Claude Code reported, which only add levels to the built-in ones.
   public static var discoveredClaudeModels: [NodModel] {
     get { discovered.lock.withLock { discovered.ofClaude } }
@@ -259,6 +268,22 @@ public enum NodModelCatalog {
 
   public static func model(id: String, engine: NodEngine) -> NodModel? {
     models(for: engine).first { $0.id == id }
+  }
+
+  /// Whether both ids mean one model. An answer may name it with its date, or Claude's version
+  /// with a dash.
+  public static func isSame(_ one: String, _ other: String) -> Bool { plain(one) == plain(other) }
+
+  private static func plain(_ id: String) -> String {
+    let id = id.lowercased().replacing(#/-20\d\d-?\d\d-?\d\d$/#, with: "")
+    guard id.hasPrefix("claude") else { return id }
+    return id.replacing(#/(\d)-(\d)/#) { "\($0.output.1).\($0.output.2)" }
+  }
+
+  /// A model by the id its provider answered with, which no list may have.
+  public static func answering(_ id: String, engine: NodEngine) -> NodModel {
+    let listed = models(for: engine) + (engine == .copilotSDK ? unavailableCopilotModels : [])
+    return listed.first { isSame($0.id, id) } ?? copilotModel(id: plain(id))
   }
 
   /// Somebody who names one gets Copilot's own answer, and no other model in its place.

@@ -95,7 +95,9 @@ public struct NodModelDesk {
             ? NodModelCatalog.unavailableCopilotModels.map {
               .init(id: $0.id, name: $0.displayName)
             }
-            : nil)
+            : nil,
+          note: engine == .copilotSDK && signIns[engine] != false
+            && NodModelCatalog.copilotListsOnlyAuto ? NodModelCatalog.onlyAutoNote : nil)
       }, pick: nil, refusal: nil, warnings: [])
     guard let wish else { return answer }
     do {

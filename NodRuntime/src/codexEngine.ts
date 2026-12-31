@@ -520,9 +520,7 @@ export class CodexEngine extends InstalledEngine {
         return;
       }
       case "model/rerouted":
-        if (!turn || params.turnId !== turn.id) return;
-        turn.model = params.toModel;
-        callbacks?.answeredBy?.(params.toModel);
+        if (turn && params.turnId === turn.id) turn.model = params.toModel;
         return;
       case "item/started":
         this.sayModel(turn, params.item);

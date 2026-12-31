@@ -978,8 +978,8 @@ extension GraphcodeCommand {
         "  \($0.id)  (switched off for your account)"
       }
       return
-        (["\(provider.id)  \(provider.name) (\(notes.joined(separator: ", ")))"] + models
-        + switchedOff).joined(separator: "\n")
+        (["\(provider.id)  \(provider.name) (\(notes.joined(separator: ", ")))"]
+        + [provider.note.map { "  \($0)" }].compactMap { $0 } + models + switchedOff).joined(separator: "\n")
     }.joined(separator: "\n")
   }
 

@@ -24,6 +24,28 @@ enum NodChatPresentation {
     return NodModelCatalog.model(id: model, engine: engine)?.displayName ?? modelLabel(model)
   }
 
+  /// What a chat runs on, for the person: what answered last where that is known, else the pick.
+  struct Model: Equatable {
+    var name: String
+    /// The pick, when another model answers.
+    var picked: String?
+  }
+
+  static func model(picked: String?, answering: String?, engine: NodEngine) -> Model {
+    let isOpen = picked == "default" || picked == "auto"
+    let pick = isOpen ? "Auto" : modelLabel(picked, engine: engine)
+    guard let answering, !["default", "auto"].contains(answering) else { return Model(name: pick) }
+    let name =
+      engine == .claudeAgentSDK
+      ? modelLabel(answering)
+      : NodModelCatalog.answering(answering, engine: engine).displayName
+    if isOpen { return Model(name: "Auto (\(name))") }
+    if name == pick || picked.map({ NodModelCatalog.isSame($0, answering) }) == true {
+      return Model(name: pick)
+    }
+    return Model(name: name, picked: pick)
+  }
+
   /// `Sonnet`, from `claude-sonnet-4-5` or `sonnet`; anything unrecognised is shown as is.
   static func modelLabel(_ model: String) -> String {
     let lower = model.lowercased()

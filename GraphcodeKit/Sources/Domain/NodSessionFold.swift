@@ -20,6 +20,9 @@ public struct NodCardState: Codable, Equatable, Sendable {
   public var pendingAsk: NodEvent.PermissionAsked?
   /// What it runs on.
   public var running: NodPick?
+  /// As in `NodEvent.Options`; missing from an older Nod or an older host.
+  public var pickedModel: String?
+  public var answeringModel: String?
 
   public init(
     goalProgress: NodGoalProgress? = nil, pendingAsk: NodEvent.PermissionAsked? = nil,
@@ -49,6 +52,8 @@ public struct NodSessionFold: Equatable, Sendable {
   public private(set) var activity: String?
   public private(set) var usage: NodEvent.Usage?
   public private(set) var usageAt: Date?
+  private var pickedModel: String?
+  private var answeringModel: String?
   public private(set) var goalCheck: NodEvent.GoalCheck?
   public private(set) var goalCheckAt: Date?
   public private(set) var lastSeq: Int?
@@ -127,6 +132,8 @@ public struct NodSessionFold: Equatable, Sendable {
       usageAt = record.at
     case .options(let options):
       if let model = options.model { session?.model = model }
+      pickedModel = options.pickedModel
+      answeringModel = options.answeringModel
     case .queueChanged(let queue):
       hasQueued = !queue.items.isEmpty
     case .goalCheck(let check):
@@ -217,8 +224,11 @@ public struct NodSessionFold: Equatable, Sendable {
   }
 
   public var cardState: NodCardState {
-    NodCardState(
+    var card = NodCardState(
       goalProgress: goalProgress, pendingAsk: openAsks.last,
       running: session.map { NodPick(engine: $0.engine, model: $0.model) })
+    card.pickedModel = pickedModel
+    card.answeringModel = answeringModel
+    return card
   }
 }

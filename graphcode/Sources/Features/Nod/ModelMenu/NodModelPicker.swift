@@ -14,6 +14,8 @@ struct NodPickerFacts: Equatable {
   /// The catalogue's id where it has one.
   var model: String
   var modelName: String
+  /// What the button calls it, where that is not the pick's name.
+  var shownName: String?
   /// A level a person picked or saved, which the model may lack.
   var picked: NodEffort?
   /// What the running chat says of its own model, which wins over the list.
@@ -416,7 +418,8 @@ struct NodModelPicker: Equatable {
   var foot: Foot {
     let stillUses = Foot(
       line: NodPickerWords.stillUses(
-        title(of: facts.inUse), from: facts.engine, isForm: facts.isForm))
+        [facts.shownName ?? facts.modelName, level(of: facts.inUse)?.title]
+          .compactMap(\.self).joined(separator: ", "), from: facts.engine, isForm: facts.isForm))
     guard let marked else {
       guard case .provider(let engine) = tab, !isSearching else { return stillUses }
       if isReady(engine), !isUsedUp(engine), isLocked(engine) { return locked(engine) }
