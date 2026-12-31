@@ -3,42 +3,55 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 const MOST = 200;
+const DAY = 24 * 60 * 60 * 1000;
 
 /**
  * The tool servers that ran into Copilot's time limit when they last started, for all chats of this computer.
- * Until such a one has answered, no chat has the tools of any server, so it starts only when somebody asks.
+ * Until such a one has answered, no chat has the tools of any server, so for a day it starts only when somebody asks.
  */
 export class HungServers {
-  constructor(private readonly path: string) {}
+  constructor(
+    private readonly path: string,
+    private readonly pause = DAY,
+    private readonly now: () => number = Date.now,
+  ) {}
 
   has(mark: string): boolean {
-    return this.read().includes(mark);
+    return this.left(mark) > 0;
+  }
+
+  /** How long it is still left alone, in milliseconds. */
+  left(mark: string): number {
+    const since = this.read().get(mark);
+    return since === undefined || since > this.now() ? 0 : Math.max(0, since + this.pause - this.now());
   }
 
   add(mark: string): void {
-    this.write([...this.read().filter((one) => one !== mark), mark].slice(-MOST));
+    const known = this.read();
+    known.delete(mark);
+    this.write([...known, [mark, this.now()] as const].slice(-MOST));
   }
 
   remove(mark: string): void {
     const known = this.read();
-    if (known.includes(mark)) this.write(known.filter((one) => one !== mark));
+    if (known.delete(mark)) this.write([...known]);
   }
 
-  private read(): string[] {
+  private read(): Map<string, number> {
     try {
       const found: unknown = JSON.parse(readFileSync(this.path, "utf8"));
-      return Array.isArray(found) ? found.filter((one) => typeof one === "string") : [];
+      return new Map(Array.isArray(found) ? [] : Object.entries(found as object).filter(([, since]) => Number.isFinite(since)));
     } catch {
-      return [];
+      return new Map();
     }
   }
 
   /** A server that is not remembered is only started once more. */
-  private write(marks: string[]): void {
+  private write(marks: (readonly [string, number])[]): void {
     try {
       const fresh = `${this.path}.${randomUUID()}`;
       mkdirSync(dirname(this.path), { recursive: true });
-      writeFileSync(fresh, JSON.stringify(marks), { mode: 0o600 });
+      writeFileSync(fresh, JSON.stringify(Object.fromEntries(marks)), { mode: 0o600 });
       renameSync(fresh, this.path);
     } catch {}
   }

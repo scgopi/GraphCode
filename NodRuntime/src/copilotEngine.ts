@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import {
@@ -30,6 +30,7 @@ import type {
 } from "./engine";
 import { isTooLong } from "./engine";
 import type { ProviderVerdict, ToolIntent } from "./permissions";
+import { PersonHooks } from "./personHooks";
 import { serverName } from "./mcp";
 import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix, type McpMount } from "./mcpServers";
 import { efforts, wireDate, type NodAttachment, type NodContext, type NodEffort, type NodPlanLeft, type NodSignInStep, type NodToolServer } from "./protocol";
@@ -53,6 +54,7 @@ interface ActiveTurn {
   /** Since when the next step may start: since the message, or since the last tool of the step before. */
   waitsSince?: number;
   out: ReturnType<typeof Promise.withResolvers<void>>;
+  stopped: AbortController;
   resolve: (result: TurnResult) => void;
 }
 
@@ -81,9 +83,11 @@ export interface CopilotEngineOptions {
   env?: () => Record<string, string | undefined>;
   /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
   keepsSignIns?: boolean;
-  serverWaits?: { message?: number; start?: number };
+  serverWaits?: { message?: number; start?: number; hung?: number };
   /** Where it is kept which tool servers hung. Without it each one starts by itself. */
   hungServers?: string;
+  /** A folder of Nod's own for the hooks in the person's Copilot settings. Without it only their hook files run. */
+  settingsHooks?: string;
   /** Opens a sign-in page. */
   openPage?: (address: string) => void;
   signInWaits?: ToolServersOptions["waits"];
@@ -136,7 +140,9 @@ export class CopilotEngine implements Engine {
   private config: SessionOptionsBase = {};
   private starting?: ServerStart;
   private hung?: HungServers;
+  private personHooks?: PersonHooks;
   private marks = new Map<string, string>();
+  private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
   /** Servers that were not started, until the agent has heard of it. */
   private untold: string[] = [];
   /** Which server a tool belongs to, by the name the model calls it. */
@@ -159,10 +165,13 @@ export class CopilotEngine implements Engine {
     if (!this.client) await client.start();
     this.client = client;
     this.isLong = await this.takesLong(start.model);
-    this.hung = this.options.hungServers ? new HungServers(this.options.hungServers) : undefined;
+    this.hung = this.options.hungServers ? new HungServers(this.options.hungServers, this.options.serverWaits?.hung) : undefined;
     const mcpServers = copilotMcpServers(start.mcp ?? { graphcode: [], servers: {} });
     const startable = await serversToStart(client, start.cwd, mcpServers);
     const env = this.options.env?.() ?? process.env;
+    // Never the folder above: Copilot takes hooks from any file below, also from old chats and from plugins.
+    const directories = [join(copilotHome(env), "hooks"), ...(await settingsHooks(client, this.options.settingsHooks))];
+    this.personHooks = new PersonHooks(directories, start.cwd, env, () => this.session?.sessionId);
     this.marks = new Map(Object.entries(startable).map(([name, settings]) => [name, markOf(name, settings, env)]));
     const config: SessionOptionsBase = {
       model: start.model,
@@ -190,8 +199,8 @@ export class CopilotEngine implements Engine {
         disabledServers: Object.keys(startable),
         oauthTokenStorage: this.options.keepsSignIns ? "persistent" : "in-memory",
       },
-      // The person's own hook files, which Copilot no longer looks for by itself; they can forbid a command.
-      hooks: { ...asBefore.hooks, directories: [copilotHome(this.options.env?.())], handlers: {
+      // The person's own hooks, which Copilot no longer looks for by itself; they can forbid a command.
+      hooks: { ...asBefore.hooks, directories, handlers: {
         onUserPromptSubmitted: () => {
           const additionalContext = [comingLine(this.serversComing), heldLine(this.untold.splice(0))].filter(Boolean).join("\n\n");
           return additionalContext ? { additionalContext } : undefined;
@@ -228,10 +237,7 @@ export class CopilotEngine implements Engine {
       source: (name) => this.sourceOf(session, name),
       open: this.options.openPage ?? openInBrowser,
       report: (servers) => this.onToolServers?.(servers),
-      start: (name) => {
-        this.untold = this.untold.filter((one) => one !== name);
-        this.starting?.again(name);
-      },
+      start: (name) => this.startAgain(name),
       isClosed: !this.options.keepsSignIns || this.start_?.isUnattended === true,
       isUnattended: this.start_?.isUnattended === true,
       putAway: this.start_?.putAwayServers ?? this.putAwayServers,
@@ -242,12 +248,16 @@ export class CopilotEngine implements Engine {
     });
     this.starting?.close();
     this.starting = undefined;
+    this.forgetRetries();
     const names = this.config.mcp?.disabledServers;
     if (!names?.length) return;
     const { mcp, tools } = session.rpc;
     const held = names.filter((name) => this.hung?.has(this.marks.get(name) ?? ""));
     this.untold = [...held];
-    for (const name of held) this.toolServers.hold(name);
+    for (const name of held) {
+      this.toolServers.hold(name);
+      this.tryLater(name);
+    }
     const starting = new ServerStart([...names], {
       held,
       start: (serverName) => mcp.enable({ serverName }),
@@ -273,6 +283,30 @@ export class CopilotEngine implements Engine {
       if (waitsSince !== undefined && (this.strays.size > 0 || !this.starting || isLate(waitsSince) || [...this.pending.values()].some(isLate))) await session?.rpc.mcp.moveLoadingToBackground().catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+  }
+
+  /** Nobody clicks in an unattended loop, and a chat can stay open for days. */
+  private tryLater(name: string): void {
+    clearTimeout(this.retries.get(name));
+    const left = this.hung?.left(this.marks.get(name) ?? "") ?? 0;
+    if (left === 0) return;
+    const retry = setTimeout(() => {
+      // Another chat may have tried in the meantime.
+      if (this.hung?.has(this.marks.get(name) ?? "")) return this.tryLater(name);
+      this.startAgain(name);
+    }, left);
+    retry.unref();
+    this.retries.set(name, retry);
+  }
+
+  private forgetRetries(): void {
+    for (const retry of this.retries.values()) clearTimeout(retry);
+    this.retries.clear();
+  }
+
+  private startAgain(name: string): void {
+    this.untold = this.untold.filter((one) => one !== name);
+    this.starting?.again(name);
   }
 
   private whenMessageIsOut(): Promise<void> | undefined {
@@ -409,7 +443,7 @@ export class CopilotEngine implements Engine {
     this.mark = undefined;
     this.answered = [];
     return new Promise<TurnResult>((resolve) => {
-      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], isOut: false, waitsSince: Date.now(), out: Promise.withResolvers(), resolve };
+      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], isOut: false, waitsSince: Date.now(), out: Promise.withResolvers(), stopped: new AbortController(), resolve };
       this.turn = turn;
       const send = () =>
         void session
@@ -606,6 +640,7 @@ export class CopilotEngine implements Engine {
 
   async close(): Promise<void> {
     this.starting?.close();
+    this.forgetRetries();
     this.toolServers?.close();
     await this.session?.disconnect().catch(() => {});
     await this.client?.stop().catch(() => {});
@@ -631,6 +666,7 @@ export class CopilotEngine implements Engine {
     const turn = this.turn;
     if (!turn) return;
     this.turn = undefined;
+    turn.stopped.abort();
     turn.out.resolve();
     for (const prompt of turn.unheard.splice(0).reverse()) turn.callbacks.notTaken?.(prompt, failure === undefined);
     turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted });
@@ -660,6 +696,14 @@ export class CopilotEngine implements Engine {
     if (!turn) return { kind: "reject", feedback: "No turn is running." } as PermissionRequestResult;
     const asked = toolRequest(request, this.start_!.cwd, this.servers);
     if (!asked) return { kind: "reject", feedback: `Nod does not know this kind of request (${request.kind}), so it was not run.` } as PermissionRequestResult;
+    if (request.kind === "hook" && asked.intent.kind === "shell") {
+      const { command } = asked.intent;
+      const answer = await this.personHooks?.permission(request.toolName, command, turn.stopped.signal);
+      if (this.turn !== turn || turn.stopped.signal.aborted) return { kind: "reject", feedback: "No turn is running." } as PermissionRequestResult;
+      if (answer?.allow) return { kind: "approve-once" } as PermissionRequestResult;
+      if (answer) return await this.refuse(turn, request, `${deniedByHook}${answer.message}`, answer.interrupt);
+      this.personHooks?.notify(command);
+    }
     // The SDK calls this before it passes on the event with Copilot's verdict.
     await new Promise((resolve) => setTimeout(resolve, 0));
     const authorization = await turn.callbacks.authorize({ ...asked, provider: { verdict: this.verdicts.get(request) ?? { decision: "ask" }, needsPerson: needsPerson(request) } });
@@ -667,13 +711,17 @@ export class CopilotEngine implements Engine {
       if (authorization.byPerson) this.answered.push(`The human was asked about this and allowed it: ${summaryOf(asked.intent)}`);
       return { kind: "approve-once" } as PermissionRequestResult;
     }
-    if (authorization.interrupt) {
+    return await this.refuse(turn, request, authorization.message, authorization.interrupt);
+  }
+
+  private async refuse(turn: ActiveTurn, request: PermissionRequest, feedback: string, interrupt?: boolean): Promise<PermissionRequestResult> {
+    if (interrupt) {
       turn.interrupted = true;
       void this.session?.abort().catch(() => {});
     } else if ([...this.tools.keys()].every((id) => id === request.toolCallId)) {
       await this.sayInTime();
     }
-    return { kind: "reject", feedback: authorization.message } as PermissionRequestResult;
+    return { kind: "reject", feedback } as PermissionRequestResult;
   }
 
   private onEvent(event: SessionEvent): void {
@@ -687,8 +735,14 @@ export class CopilotEngine implements Engine {
         this.starting?.heard(serverName, status);
         this.toolServers?.heard(serverName, status);
         const mark = this.marks.get(serverName);
-        if (mark && status === "failed" && outOfTime.has(event.data.errorClassification ?? "")) this.hung?.add(mark);
-        if (mark && (status === "connected" || status === "needs-auth")) this.hung?.remove(mark);
+        if (mark && status === "failed" && outOfTime.has(event.data.errorClassification ?? "")) {
+          this.hung?.add(mark);
+          this.tryLater(serverName);
+        }
+        if (mark && (status === "connected" || status === "needs-auth")) {
+          this.hung?.remove(mark);
+          clearTimeout(this.retries.get(serverName));
+        }
         // One that Nod did not know of, such as a plugin's: Copilot started it by itself and holds the message for it.
         if (status !== "pending") this.pending.delete(serverName);
         else if (!this.pending.has(serverName)) this.pending.set(serverName, Date.now());
@@ -753,7 +807,10 @@ export class CopilotEngine implements Engine {
         const result = data.result as { content?: string } | undefined;
         const error = data.error as { message?: string } | undefined;
         let output = ok ? (result?.content ?? "") : (error?.message ?? result?.content ?? "failed");
-        if (output.startsWith(refusedByHook)) output = `The user rejected this tool call. User feedback: ${output.slice(refusedByHook.length)}`;
+        if (output.startsWith(refusedByHook)) {
+          const why = output.slice(refusedByHook.length);
+          output = why.startsWith(deniedByHook) ? why : `The user rejected this tool call. User feedback: ${why}`;
+        }
         const note = this.injected.find((one) => output.includes(one));
         if (note) {
           output = output
@@ -868,7 +925,23 @@ function summaryOf(intent: ToolIntent): string {
 /** GraphCode's own tools reach Copilot as custom tools; the gate lets a server of that name through. */
 const notOurs = (server: string) => (server === serverName ? `${serverName} (not GraphCode's own)` : server);
 
-function copilotHome(env: Record<string, string | undefined> = process.env): string {
+/** Copilot takes hooks only from folders, so those in the person's settings go into one that holds nothing else. */
+async function settingsHooks(client: CopilotClient, folder?: string): Promise<string[]> {
+  if (!folder) return [];
+  try {
+    const hooks = (await client.rpc.user.settings.get()).settings.hooks?.value;
+    if (!hooks || typeof hooks !== "object") return [];
+    const fresh = join(folder, `${randomUUID()}.new`);
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    writeFileSync(fresh, JSON.stringify({ version: 1, hooks }), { mode: 0o600 });
+    renameSync(fresh, join(folder, "settings.json"));
+    return [folder];
+  } catch {
+    return [];
+  }
+}
+
+function copilotHome(env: Record<string, string | undefined>): string {
   return env.COPILOT_HOME || join(env.HOME || homedir(), ".copilot");
 }
 
@@ -885,6 +958,7 @@ function plannedEdits(request: PermissionRequest): FileEdit[] {
 const outOfTime = new Set(["timeout_initialize", "timeout_connection"]);
 const shellTools = new Set(["bash", "powershell"]);
 const everyCommand = "Every command is looked at before it runs";
+const deniedByHook = "Permission denied by a PermissionRequest hook: ";
 const refusedByHook = `Denied by user via preToolUse hook prompt: ${everyCommand}. The user provided the following feedback: `;
 
 export function toolRequest(request: PermissionRequest, cwd: string, servers = new Map<string, string>()): ToolRequest | undefined {
