@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { hooksFor, type Hook, type HookFile } from "./copilotHooks";
 
 type Env = Record<string, string | undefined>;
-type Hook = Record<string, unknown>;
 export type HookAnswer = { allow: true } | { allow: false; message: string; interrupt: boolean };
 
 const FAILED: HookAnswer = { allow: false, message: "Permission request hook failed", interrupt: false };
@@ -13,21 +13,15 @@ const FAILED: HookAnswer = { allow: false, message: "Permission request hook fai
  * `preToolUse` handler answers "ask", which Nod has to, so they run here, by the rules Copilot itself has for them.
  */
 export class PersonHooks {
-  /** Read once, as Copilot does: what is written there during the chat gives nobody a yes. */
-  private readonly files: { folder: string; content: Record<string, unknown> }[];
   private readonly env: Env;
 
   constructor(
-    directories: string[],
+    private readonly files: HookFile[],
     private readonly cwd: string,
     env: Env,
     private readonly sessionId: () => string | undefined,
   ) {
     this.env = forHooks(env);
-    this.files = directories.flatMap((directory) => hookFiles(directory)).flatMap((path) => {
-      const content = read(path);
-      return content ? [{ folder: dirname(path), content }] : [];
-    });
   }
 
   /** Undefined when no hook has an opinion. A no counts whatever the others say, also of one that fails. */
@@ -54,18 +48,15 @@ export class PersonHooks {
   }
 
   private find(event: string, subject: string): Hook[] {
-    return this.files.flatMap(({ folder, content }) => this.findIn(content, event, subject).map((hook) => ({ ...hook, folder })));
+    return this.files.flatMap((file) => this.findIn(file, event, subject).map((hook) => ({ ...hook, folder: file.folder })));
   }
 
-  private findIn(file: Record<string, unknown>, event: string, subject: string): Hook[] {
-    if (file.disableAllHooks === true || (file.version !== undefined && file.version !== 1)) return [];
-    const hooks = (file.hooks ?? {}) as Record<string, unknown>;
-    const plain = list(hooks[event]).filter((hook) => matches(hook.matcher, [subject]));
-    // The way Claude Code writes them: with its own tool names, and with groups.
-    const grouped = list(hooks[capital(event)])
-      .filter(({ matcher }) => matcher === "" || matcher === "*" || matches(matcher, [subject, capital(subject)]))
-      .flatMap((group) => ("hooks" in group ? list(group.hooks) : [group]));
-    return [...plain, ...grouped].filter((hook) => canRun(hook, this.env));
+  private findIn(file: HookFile, event: string, subject: string): Hook[] {
+    const { disableAllHooks, version = 1 } = file.content;
+    if (disableAllHooks === true || version !== 1) return [];
+    // Those written the way Claude Code does it can use its tool names.
+    const isFor = ({ matcher, _vsCodeCompat }: Hook) => (_vsCodeCompat ? !matcher || matcher === "*" || matches(matcher, [subject, capital(subject)]) : matches(matcher, [subject]));
+    return hooksFor(file, event).filter((hook) => isFor(hook) && canRun(hook, this.env));
   }
 
   private async ask(hook: Hook, input: string, stopped?: AbortSignal): Promise<HookAnswer | undefined> {
@@ -84,11 +75,11 @@ export class PersonHooks {
 
   private run(hook: Hook, input: string, over: AbortSignal): Promise<string> {
     const folder = typeof hook.cwd === "string" ? resolve(this.cwd, hook.cwd) : this.cwd;
-    const env = { ...this.env, COPILOT_CLI: "1", COPILOT_PROJECT_DIR: this.cwd, CLAUDE_PROJECT_DIR: this.cwd, ...(hook.env as Env | undefined), COPILOT_HOOK_DIR: String(hook.folder), COPILOT_HOOK_DEPTH: "1" };
+    const env = { ...this.env, COPILOT_CLI: "1", COPILOT_PROJECT_DIR: this.cwd, CLAUDE_PROJECT_DIR: this.cwd, ...(hook.env as Env | undefined), COPILOT_HOOK_DIR: hook.folder as string | undefined, COPILOT_HOOK_DEPTH: "1" };
     return new Promise((done, fail) => {
       if (over.aborted) return fail(new Error("stopped"));
-      const command = String(hook.bash ?? hook.command ?? "exit 1");
-      const child = spawn(existsSync("/bin/bash") ? "/bin/bash" : "bash", ["-c", command], { cwd: folder, env, detached: true, stdio: ["pipe", "pipe", "ignore"] });
+      const [program, args] = typeof hook.exec === "string" ? [hook.exec, (hook.args as string[] | undefined) ?? []] : [existsSync("/bin/bash") ? "/bin/bash" : "bash", ["-c", String(hook.bash ?? "exit 1")]];
+      const child = spawn(program, args, { cwd: folder, env, detached: true, stdio: ["pipe", "pipe", "ignore"] });
       let said = "";
       let hasEnded = false;
       const isNo = () => {
@@ -152,7 +143,6 @@ function forHooks(env: Env): Env {
 
 const forbidden = new Error("The hook ended with 2.");
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-const list = (value: unknown): Hook[] => (Array.isArray(value) ? value.filter((one) => one && typeof one === "object") : []);
 
 function matches(matcher: unknown, names: string[]): boolean {
   if (matcher === undefined) return true;
@@ -164,6 +154,11 @@ function matches(matcher: unknown, names: string[]): boolean {
   }
 }
 
+/** Copilot leaves out one that names a program and a command line, or whose `args` are no list of words. */
+function canExec({ exec, args = [], bash, command, powershell }: Hook): boolean {
+  return typeof exec === "string" && [bash, command, powershell].every((one) => one === undefined) && Array.isArray(args) && args.every((one) => typeof one === "string");
+}
+
 /** What Copilot leaves out as not valid, it leaves out here too. */
 function canRun(hook: Hook, env: Env): boolean {
   if (hook.type === "http") {
@@ -171,7 +166,8 @@ function canRun(hook: Hook, env: Env): boolean {
     const isHere = url !== null && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
     return url?.protocol === "https:" || (url?.protocol === "http:" && (env.COPILOT_HOOK_ALLOW_HTTP_AUTH_HOOKS === "1" || (isHere && env.COPILOT_HOOK_ALLOW_LOCALHOST === "1")));
   }
-  return (hook.type ?? "command") === "command" && [hook.bash, hook.command, hook.powershell].some((one) => typeof one === "string" && one !== "");
+  if (hook.exec !== undefined) return hook.type === "command" && canExec(hook);
+  return hook.type === "command" && [hook.bash, hook.powershell].some((one) => typeof one === "string" && one !== "");
 }
 
 function answerOf(said: unknown): HookAnswer | undefined {
@@ -179,6 +175,14 @@ function answerOf(said: unknown): HookAnswer | undefined {
   if (behavior === "allow") return { allow: true };
   if (behavior !== "deny") return undefined;
   return { allow: false, message: typeof message === "string" && message ? message : "Permission denied by hook.", interrupt: interrupt === true };
+}
+
+/** Each file with hooks below these folders, as Copilot looks for them. */
+export function readHooks(directories: string[]): HookFile[] {
+  return directories.flatMap((directory) => hookFiles(directory)).flatMap((path) => {
+    const content = read(path);
+    return content ? [{ folder: dirname(path), content }] : [];
+  });
 }
 
 function hookFiles(directory: string, seen = new Set<string>()): string[] {
@@ -190,26 +194,32 @@ function hookFiles(directory: string, seen = new Set<string>()): string[] {
       const path = join(directory, name);
       const about = statSync(path, { throwIfNoEntry: false });
       if (about?.isDirectory()) return hookFiles(path, seen);
-      return about?.isFile() && extname(name).toLowerCase() === ".json" ? [path] : [];
+      if (!about?.isFile() || extname(name).toLowerCase() !== ".json") return [];
+      const file = realFile(path);
+      if (!file || seen.has(file)) return [];
+      seen.add(file);
+      return [path];
     });
   } catch {
     return [];
   }
 }
 
-/** A file that may hold comments, as Copilot writes its config.json. */
-export function readCommented(path: string): Record<string, unknown> | undefined {
+/** Undefined for one that may not be read, which has nothing to say. */
+function realFile(path: string): string | undefined {
   try {
-    const plain = readFileSync(path, "utf8").replace(/"(?:\\.|[^"\\])*"|\/\/.*|\/\*[\s\S]*?\*\/|,(?=\s*[}\]])/g, (part) => (part.startsWith('"') ? part : ""));
-    return JSON.parse(plain) as Record<string, unknown>;
+    return realpathSync(path);
   } catch {
     return undefined;
   }
 }
 
+/** Copilot reads past a byte order mark, which JSON.parse does not. */
+const textOf = (path: string) => readFileSync(path, "utf8").replace(/^\uFEFF/, "");
+
 function read(path: string): Record<string, unknown> | undefined {
   try {
-    const file: unknown = JSON.parse(readFileSync(path, "utf8"));
+    const file: unknown = JSON.parse(textOf(path));
     return file && typeof file === "object" ? (file as Record<string, unknown>) : undefined;
   } catch {
     return undefined;

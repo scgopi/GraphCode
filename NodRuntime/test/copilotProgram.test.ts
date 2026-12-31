@@ -28,6 +28,8 @@ function copilot(calls: Step[], judge?: (request: string) => Verdict, person?: P
 /** The script calls a server's tool at once, so its servers are up before the message. */
 async function go(c: ReturnType<typeof copilot>) {
   await c.runtime.start();
+  // The servers start with the first message, and these tests need their tools in it.
+  (c.engine as any).comes.resolve();
   await until(() => c.engine.serversComing.length === 0, 10_000);
   await c.say("go");
   expect(c.of("failure")).toEqual([]);

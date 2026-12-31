@@ -106,8 +106,10 @@ struct SessionLedger: Codable, Equatable {
   /// `isRunning` when it was just started, so that the next crash is seen.
   mutating func endCrash(_ id: UUID, isRunning: Bool) {
     crashed?[id.uuidString]?.due = nil
-    if isRunning { live[id.uuidString] = .some(nil) }
+    if isRunning { noteRunning(id) }
   }
+
+  mutating func noteRunning(_ id: UUID) { live[id.uuidString] = .some(nil) }
 
   mutating func settle(_ id: UUID) {
     pending.removeValue(forKey: id.uuidString)

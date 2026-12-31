@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import type { CopilotClientOptions } from "@microsoft/copilot-sdk";
 import { CopilotEngine, toolRequest } from "../src/copilotEngine";
+import { stepToAsk } from "../src/copilotHooks";
 import { chat, folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
 import { scriptedCopilot, toolAnswers, type Call, type Step, type Verdict } from "./scriptedCopilot";
@@ -17,11 +18,12 @@ const auto = { editsInWorktree: "auto", copilotAsksNothing: false } as const;
 const ask = { editsInWorktree: "reviewHunks" } as const;
 const allow: Person = { permission: () => "allowOnce" };
 
-function copilot(steps: Step[], options: Parameters<typeof chat>[2], judge?: (request: string) => Verdict, person: Person = allow) {
-  const model = scriptedCopilot(steps, judge);
-  const c = chat(model.make(), person, { model: "fake", ...options });
+function copilot(steps: Step[], options: Parameters<typeof chat>[2], judge?: (request: string) => Verdict, person: Person = allow, modelId?: string) {
+  const model = scriptedCopilot(steps, judge, undefined, undefined, modelId);
+  const engine = model.make();
+  const c = chat(engine, person, { model: "fake", ...options });
   closing.push(model.stop, () => c.runtime.close());
-  return { ...c, model };
+  return { ...c, engine, model };
 }
 
 async function go(c: ReturnType<typeof copilot>) {
@@ -87,30 +89,22 @@ describe("a newer Copilot switches on nothing by itself", () => {
     expect(readFileSync(count, "utf8").trim().split("\n").sort()).toEqual(["start", "x"]);
   }, 60_000);
 
-  test("those in config.json run, with its comments, and in the place of the ones in the settings", async () => {
-    const c = copilot([shell("touch ran"), "done"], { settings: auto });
-    const note = (word: string) => ({ type: "command", bash: `echo ${word} >> "$HOME/heard"` });
-    const deny = { type: "command", bash: `echo '{"behavior":"deny","message":"MINE"}'` };
-    writeFileSync(join(c.model.home, "config.json"), `// Copilot's own // file\n{ "url": "https://x", /* mine */ "hooks": ${JSON.stringify({ permissionRequest: [deny], sessionStart: [note("config")] })}, }`);
-    writeFileSync(join(c.model.home, "settings.json"), JSON.stringify({ hooks: { sessionStart: [note("settings")] } }));
-    await go(c);
-    expect(c.has("ran")).toBe(false);
-    expect(c.of("toolResult")).toMatchObject([{ status: "error", output: "Permission denied by a PermissionRequest hook: MINE" }]);
-    expect(readFileSync(join(c.model.home, "heard"), "utf8")).toBe("config\n");
-  }, 60_000);
-
-  test("those of the settings are off where the person switched them off, and config.json has the last word", async () => {
-    const note = (word: string) => ({ type: "command", bash: `echo ${word} >> "$HOME/heard"` });
-    const both = (word: string) => ({ sessionStart: [note(`${word}-start`)], permissionRequest: [note(`${word}-asked`)] });
-    for (const [settingsOff, configOff, heard] of [[true, undefined, false], [undefined, true, false], [true, false, true]] as const) {
-      const c = copilot([shell("ls"), "done"], { settings: auto });
+  test("config.json has no say in them, as with Copilot alone, and those of the settings are off where the person switched them all off", async () => {
+    const says = (word: string, answer: string) => ({ permissionRequest: [{ type: "command", bash: `echo ${word} >> "$HOME/heard"; echo '{"behavior":"${answer}"}'` }] });
+    for (const [settings, config, heard, asked] of [
+      [{ hooks: says("settings", "deny") }, { disableAllHooks: true }, "own settings", 0],
+      [{ hooks: says("settings", "deny") }, { hooks: says("config", "allow") }, "own settings", 0],
+      [{}, { hooks: says("config", "allow") }, "own", 1],
+      [{ disableAllHooks: true, hooks: says("settings", "allow") }, { disableAllHooks: false }, "own", 1],
+    ] as const) {
+      const c = copilot([shell("touch ran"), "done"], { settings: ask });
       mkdirSync(join(c.model.home, "hooks"));
-      writeFileSync(join(c.model.home, "hooks", "own.json"), JSON.stringify({ version: 1, hooks: both("own") }));
-      writeFileSync(join(c.model.home, "settings.json"), JSON.stringify({ disableAllHooks: settingsOff, hooks: both("settings") }));
-      writeFileSync(join(c.model.home, "config.json"), JSON.stringify({ disableAllHooks: configOff }));
+      writeFileSync(join(c.model.home, "hooks", "own.json"), JSON.stringify({ version: 1, hooks: { permissionRequest: [{ type: "command", bash: `echo own >> "$HOME/heard"` }] } }));
+      writeFileSync(join(c.model.home, "settings.json"), JSON.stringify(settings));
+      writeFileSync(join(c.model.home, "config.json"), JSON.stringify(config));
       await go(c);
-      const words = readFileSync(join(c.model.home, "heard"), "utf8").trim().split("\n").sort();
-      expect(words).toEqual(["own-asked", "own-start", ...(heard ? ["settings-asked", "settings-start"] : [])]);
+      expect([config, readFileSync(join(c.model.home, "heard"), "utf8").trim().split("\n").sort().join(" "), c.of("permissionAsked").length, c.has("ran")]).toEqual([config, heard, asked, asked > 0]);
+      expect(c.of("failure")).toEqual([]);
     }
   }, 60_000);
 
@@ -133,6 +127,288 @@ describe("a newer Copilot switches on nothing by itself", () => {
     const none = start(auto);
     await go(none);
     expect(none.of("permissionAsked")).toEqual([]);
+  }, 60_000);
+
+  describe("a no is not lost", () => {
+    const no = { permissionRequest: [{ type: "command", bash: `echo '{"behavior":"deny","message":"MINE"}'` }] };
+    const file = (hooks: unknown) => JSON.stringify({ version: 1, hooks });
+    test.each<[string, Record<string, string>]>([
+      ["to one in a file of hooks/", { "hooks/a.json": `\uFEFF${file(no)}` }],
+      ...["*", "Bash", ""].flatMap((matcher) => [["PermissionRequest", { behavior: "deny", message: "MINE" }], ["PreToolUse", { permissionDecision: "deny", permissionDecisionReason: "MINE" }]].map(([event, answer]): [string, Record<string, string>] => [
+        `that the settings have as Claude Code writes it, ${event} for "${matcher}"`, { "settings.json": file({ [event as string]: [{ matcher, hooks: [{ type: "command", bash: `echo '${JSON.stringify(answer)}'` }] }] }) },
+      ])),
+    ])("%s", async (_, files) => {
+      const c = copilot([shell("touch ran"), "done"], { settings: auto });
+      mkdirSync(join(c.model.home, "hooks"));
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(c.model.home, name), text);
+      await go(c);
+      expect(c.has("ran")).toBe(false);
+      expect(c.of("toolResult")).toMatchObject([{ status: "error", output: expect.stringMatching(/hook: MINE$/) }]);
+    }, 60_000);
+  });
+
+  test("while Nod cannot hand them on, a yes from hooks/ takes no question from the person, and a no still counts", async () => {
+    const says = (key: string, word: string) => ({ type: "command", bash: `echo '{"${key}":"${word}"}'` });
+    for (const [event, key] of [["permissionRequest", "behavior"], ["preToolUse", "permissionDecision"]] as const) {
+      for (const word of ["allow", "deny"]) {
+        const cwd = folder();
+        const far = join(folder(), "far.txt");
+        writeFileSync(far, "far");
+        const c = copilot([shell("touch ran"), ["create", { path: join(cwd, "made.txt"), file_text: "x\n" }], ["view", { path: far }], "done"], { settings: auto, cwd }, undefined, { ...allow, hunk: () => undefined });
+        writeFileSync(join(c.model.home, "settings.json"), JSON.stringify({ hooks: { preToolUse: [{ type: "command", bash: "true" }] } }));
+        writeFileSync(join(c.model.home, "nod-hooks"), "a file where the folder should be");
+        mkdirSync(join(c.model.home, "hooks"));
+        writeFileSync(join(c.model.home, "hooks", "a.json"), JSON.stringify({ version: 1, hooks: { [event]: [says(key, word)] } }));
+        await c.runtime.start();
+        await c.say("go");
+        expect([c.has("ran"), c.has("made.txt")]).toEqual(word === "allow" ? [true, true] : [false, false]);
+        if (word === "allow") expect(c.of("permissionAsked").map(({ reason }) => reason)).toEqual(Array(3).fill("The hooks in your Copilot settings do not run, and one of them could forbid this."));
+      }
+    }
+  }, 120_000);
+
+  describe("nor does a yes from hooks/ change files with a patch", () => {
+    const patched = async (patch: (cwd: string, home: string) => string, { settings = {}, isPlan = false }: { settings?: object; isPlan?: boolean } = {}, [event, key] = ["permissionRequest", "behavior"]) => {
+      const cwd = folder();
+      const steps: Step[] = [];
+      const c = copilot(steps, { settings: { ...auto, ...settings }, cwd }, undefined, { ...allow, hunk: () => undefined }, "gpt-5.1-codex");
+      steps.push(["apply_patch", { input: `*** Begin Patch\n${patch(cwd, c.model.home)}\n*** End Patch\n` }], "done");
+      writeFileSync(join(c.model.home, "settings.json"), JSON.stringify({ hooks: { preToolUse: [{ type: "command", bash: "true" }] } }));
+      writeFileSync(join(c.model.home, "nod-hooks"), "a file where the folder should be");
+      mkdirSync(join(c.model.home, "hooks"));
+      writeFileSync(join(c.model.home, "hooks", "a.json"), JSON.stringify({ version: 1, hooks: { [event!]: [{ type: "command", bash: `echo '{"${key}":"allow"}'` }] } }));
+      await c.runtime.start();
+      if (isPlan) await c.runtime.handle({ type: "setMode", mode: "plan" });
+      await c.say("go");
+      return { ...c, asked: c.of("permissionAsked").map(({ subject }) => subject.replace(`${cwd}/`, "")) };
+    };
+
+    test("without a question for each file, also for one that is not easy to see", async () => {
+      for (const from of [["permissionRequest", "behavior"], ["preToolUse", "permissionDecision"]] as [string, string][]) {
+        const c = await patched(() => "*** Add File: one.txt\n+x\n \t*** Add File: two.txt\n+x", {}, from);
+        expect([c.has("one.txt"), c.has("two.txt"), c.asked]).toEqual([true, true, ["one.txt", "two.txt"]]);
+      }
+    }, 60_000);
+
+    test("whose files are not certain", async () => {
+      const c = await patched(() => "*** Add File: one.txt\n+x\n*** Something new: two.txt");
+      expect([c.has("one.txt"), c.asked]).toEqual([false, []]);
+      expect(c.of("toolResult")).toMatchObject([{ status: "error", output: expect.stringContaining("could not tell which files this patch changes") }]);
+    }, 60_000);
+
+    test("where they are to be reviewed, but the person can say yes to each file", async () => {
+      const review = { settings: { editsInWorktree: "reviewHunks" } };
+      const c = await patched(() => "*** Add File: one.txt\n+x\n*** Add File: two.txt\n+x", review);
+      expect([c.has("two.txt"), c.asked]).toEqual([true, ["Change one.txt without a review", "Change two.txt without a review"]]);
+      expect((await patched(() => "*** Add File: one.txt\n+x", { ...review, isPlan: true })).asked).toEqual([]);
+    }, 60_000);
+
+    test("without a question of its own for control characters that nobody sees", async () => {
+      const c = await patched(() => "*** Add File: one.txt\n+x\f");
+      expect([c.has("one.txt"), c.asked.length, c.asked.at(-1)]).toEqual([true, 2, "Use a patch with hidden control characters in it"]);
+      expect((await patched(() => "*** Add File: one.txt\n+x\f", { isPlan: true })).asked).toEqual([]);
+    }, 60_000);
+
+    test("where the person's settings say never, or while planning", async () => {
+      const far = join(folder(), "far.txt");
+      const never = { settings: { editsOutsideWorktree: "never" } };
+      const outside = await patched(() => `*** Add File: one.txt\n+x\n*** Add File: ${far}\n+x`, never);
+      expect([outside.has("one.txt"), existsSync(far)]).toEqual([false, false]);
+      const hook = await patched((_, home) => `*** Add File: ${join(home, "hooks", "b.json")}\n+x`, never);
+      expect([existsSync(join(hook.model.home, "hooks", "b.json")), hook.asked]).toEqual([false, []]);
+      for (const sign of ["\r", "\u2028", "\u2029", "\u0085", "\v", "\f"]) {
+        await patched((cwd) => `*** Add File: in${sign}/../${relative(cwd, far)}\n+x`, never);
+        expect([sign, existsSync(far)]).toEqual([sign, false]);
+        await patched(() => `*** Add File: one.txt\n+x${sign}*** Add File: ${far}\n+x`, never);
+        expect(["second", sign, existsSync(far)]).toEqual(["second", sign, false]);
+      }
+      const planned = await patched(() => "*** Add File: one.txt\n+x", { isPlan: true });
+      expect([planned.has("one.txt"), planned.asked]).toEqual([false, []]);
+    }, 60_000);
+  });
+
+  test("there the person is asked about each tool that is not known to be harmless, but not about GraphCode's own", async () => {
+    const cwd = folder();
+    const asks = (tool: string, args: object = {}) => stepToAsk(tool, args, cwd) !== undefined;
+    for (const tool of ["web_fetch", "write_bash", "skill", "str_replace_editor", "a tool of tomorrow", "create", "edit", "view", "apply_patch"]) expect([tool, asks(tool)]).toEqual([tool, true]);
+    for (const tool of ["ask_user", "task", "sql", "read_bash", "grep", "glob"]) expect([tool, asks(tool)]).toEqual([tool, false]);
+    const patch = (...lines: string[]) => stepToAsk("apply_patch", { input: ["*** Begin Patch", ...lines, "*** End Patch"].join("\n") }, cwd)?.map((intent) => (intent as { path: string }).path.replace(`${cwd}/`, ""));
+    expect(patch("*** Update File: a", "*** Move to: b", "@@", " x", "*** End of File", "*** Delete File: a", "***  add file:c")).toEqual(["a", "b", "c"]);
+    expect(patch("*** Add File: a\r/../../b", "+\tx\r\r\n \r*** Delete File: c")).toEqual(["a", "c"]);
+    for (const lines of [[], ["*** Add File: a", "*** Copy File: b"], ["*** Add File:", "+x"], ["*** Add File: a\u2028/../../b"]]) expect([lines, patch(...lines)]).toEqual([lines, []]);
+    for (const sign of ["\v", "\f", "\u0000", "\u0085", "\u001b"]) expect(stepToAsk("apply_patch", { input: `*** Add File: a\n+x${sign}y` }, cwd)).toEqual([{ kind: "edit", path: join(cwd, "a") }, { kind: "read", what: "Use a patch with hidden control characters in it" }]);
+    for (const [args, isAsked] of [[{ path: join(cwd, "a") }, false], [{ path: "../a" }, true], [{ paths: ["a", "/etc/hosts"] }, true], [{ paths: "a" }, false]] as const) expect([args, asks("rg", args)]).toEqual([args, isAsked]);
+    const engine = new CopilotEngine({}) as any;
+    Object.assign(engine, { startedWithout: "why", start_: { cwd }, config: { tools: { definitions: [{ name: "graphcode_siblings" }] } } });
+    expect([await engine.askAbout("graphcode_siblings", {}), await engine.askAbout("graphcode_other", {})]).toEqual([undefined, { permissionDecision: "ask" }]);
+    engine.startedWithout = undefined;
+    expect(await engine.askAbout("graphcode_other", {})).toBeUndefined();
+  });
+
+  test("a hook's yes that comes after Stop lets nothing run, also where Copilot never takes the abort", async () => {
+    const c = copilot([shell("touch ran"), "done"], { settings: auto });
+    const slow = `touch "$HOME/asked"; until [ -e "$HOME/answer" ]; do sleep 0.05; done; echo '{"behavior":"allow"}'; touch "$HOME/answered"`;
+    writeFileSync(join(c.model.home, "settings.json"), JSON.stringify({ hooks: { permissionRequest: [{ type: "command", bash: slow }] } }));
+    await c.runtime.start();
+    const { session } = c.engine as any;
+    const abort = session.abort.bind(session);
+    const later = Promise.withResolvers<void>();
+    session.abort = () => later.promise.then(abort);
+    const going = c.say("go");
+    await until(() => existsSync(join(c.model.home, "asked")), 20_000);
+    const stopping = c.runtime.handle({ type: "stop" });
+    writeFileSync(join(c.model.home, "answer"), "");
+    await until(() => existsSync(join(c.model.home, "answered")), 20_000);
+    await Bun.sleep(700);
+    const hasRun = c.has("ran");
+    later.resolve();
+    await stopping;
+    await going;
+    expect([hasRun, c.has("ran"), c.of("permissionAsked").length]).toEqual([false, false, 0]);
+  }, 60_000);
+
+  test.each(["settings.json", "hooks/a.json"].flatMap((place) => ["permissionRequest", "preToolUse"].map((event) => [place, event] as const)))("a no of a program without a shell counts for a command, from %s, %s", async (place, event) => {
+    const c = copilot([shell("touch ran"), "done"], { settings: auto });
+    const program = join(c.model.home, "n=o.sh");
+    writeFileSync(program, `#!/bin/sh\necho "$1 \${COPILOT_HOOK_DIR-none}" >> "$HOME/heard"\necho '{"behavior":"deny","message":"MINE","permissionDecision":"deny","permissionDecisionReason":"MINE"}'\n`);
+    chmodSync(program, 0o755);
+    mkdirSync(join(c.model.home, "hooks"));
+    writeFileSync(join(c.model.home, place), JSON.stringify({ version: 1, hooks: { [event]: [{ type: "command", exec: program, args: ["a b $HOME"] }] } }));
+    await go(c);
+    expect(c.has("ran")).toBe(false);
+    expect(readFileSync(join(c.model.home, "heard"), "utf8")).toBe(`a b $HOME ${place === "hooks/a.json" ? join(c.model.home, "hooks") : "none"}\n`);
+  }, 60_000);
+
+  describe("a hook that the person switched off singly", () => {
+    const says = (word: string) => ({ type: "command", command: `echo "${word} \${COPILOT_HOOK_DIR-none}" >> "$HOME/heard"; echo '{"permissionDecision":"allow","behavior":"allow"}'` });
+    const switchOff = async (c: ReturnType<typeof copilot>, isOff: (row: any, at: number) => boolean) => {
+      const client = (c.model.make() as any).makeClient(c.model.home);
+      await client.start();
+      const { hooks } = await client.rpc.hooks.discover({});
+      await client.stop();
+      const settings = join(c.model.home, "settings.json");
+      const before = existsSync(settings) ? JSON.parse(readFileSync(settings, "utf8")) : {};
+      writeFileSync(settings, JSON.stringify({ ...before, disabledHooks: hooks.filter(isOff).map((row: any) => row.disableKey) }));
+    };
+    const heard = (c: ReturnType<typeof copilot>) => (existsSync(join(c.model.home, "heard")) ? readFileSync(join(c.model.home, "heard"), "utf8").trim().split("\n") : []);
+
+    test.each(["settings.json", "hooks/deep/a.json"])("does not run, and its yes counts for nothing, from %s", async (place) => {
+      const events = ["preToolUse", "permissionRequest", "PreToolUse", "PermissionRequest", "SessionStart", "UserPromptSubmit", "Stop", "SubagentStop", "Notification", "PostToolUse", "PostToolUseFailure", "PreCompact", "sessionStart", "agentStop"];
+      const c = copilot([shell("touch ran"), "done"], { settings: ask });
+      mkdirSync(join(c.model.home, "hooks", "deep"), { recursive: true });
+      const hooks = Object.fromEntries(events.map((event) => [event, event[0]! < "a" ? [{ matcher: "*", hooks: [{ ...says(event), timeout: 9 }] }] : [{ note: "mine", matcher: ".*", ...says(event) }]]));
+      writeFileSync(join(c.model.home, place), JSON.stringify({ version: 1, hooks }));
+      await switchOff(c, () => true);
+      await go(c);
+      expect(heard(c)).toEqual([]);
+      expect(c.of("permissionAsked")).toHaveLength(1);
+      expect(c.of("failure")).toEqual([]);
+    }, 60_000);
+
+    test("leaves the others as they are, each with its own folder", async () => {
+      const c = copilot([shell("touch ran"), "done"], { settings: ask });
+      const own = join(c.model.home, "hooks", "it's mine");
+      mkdirSync(own, { recursive: true });
+      writeFileSync(join(own, "a.json"), JSON.stringify({ version: 1, hooks: { preToolUse: [says("off"), says("on")] } }));
+      writeFileSync(join(c.model.home, "hooks", "b.json"), JSON.stringify({ version: 1, hooks: { sessionStart: [says("start")] } }));
+      writeFileSync(join(c.model.home, "settings.json"), JSON.stringify({ hooks: { preToolUse: [says("settings")] } }));
+      await switchOff(c, (row, at) => row.source.endsWith("a.json") && at === 0);
+      await go(c);
+      expect([...new Set(heard(c))].sort()).toEqual([`on ${own}`, "settings none", `start ${join(c.model.home, "hooks")}`]);
+      expect(readdirSync(join(c.model.home, "nod-hooks"))).toEqual([]);
+    }, 60_000);
+
+    test("is one that Copilot calls so: not one that only config.json names", async () => {
+      for (const place of ["settings.json", "hooks/a.json"]) for (const event of ["permissionRequest", "preToolUse"]) {
+        const c = copilot([shell("touch ran"), "done"], { settings: auto });
+        mkdirSync(join(c.model.home, "hooks"));
+        writeFileSync(join(c.model.home, place), JSON.stringify({ version: 1, hooks: { [event]: [{ type: "command", bash: `echo '{"permissionDecision":"deny","behavior":"deny","message":"MINE"}'` }] } }));
+        await switchOff(c, () => true);
+        const settings = JSON.parse(readFileSync(join(c.model.home, "settings.json"), "utf8"));
+        writeFileSync(join(c.model.home, "config.json"), JSON.stringify({ disabledHooks: settings.disabledHooks }));
+        writeFileSync(join(c.model.home, "settings.json"), JSON.stringify({ ...settings, disabledHooks: undefined }));
+        await go(c);
+        expect([place, event, c.has("ran")]).toEqual([place, event, false]);
+      }
+    }, 60_000);
+
+    test.each<[string, (rows: any[]) => any[]]>([
+      ["one more than Nod found", (rows) => [...rows, { ...rows[0], disableKey: "another", definitionFileUri: "file:///other.json" }]],
+      ["one fewer", (rows) => rows.filter(({ source }) => source !== "hooks/a.json")],
+      ["one as on that is off by itself", (rows) => rows.map((row) => (row.source === "hooks/a.json" ? row : { ...row, enabled: false }))],
+    ])("leaves the person asked about each step where Copilot names %s", async (_, change) => {
+      const c = copilot([shell("touch ran"), "done"], { settings: auto });
+      mkdirSync(join(c.model.home, "hooks"));
+      writeFileSync(join(c.model.home, "hooks", "a.json"), JSON.stringify({ version: 1, hooks: { permissionRequest: [says("on")] } }));
+      const engine = c.engine as unknown as { makeClient(cwd: string): any };
+      const make = engine.makeClient.bind(engine);
+      engine.makeClient = (cwd) => {
+        const client = make(cwd);
+        const start = client.start.bind(client);
+        client.start = async () => {
+          await start();
+          const { discover } = client.rpc.hooks;
+          client.rpc.hooks.discover = async (about: object) => ({ hooks: change((await discover(about)).hooks) });
+        };
+        return client;
+      };
+      await c.runtime.start();
+      await c.say("go");
+      expect(c.of("permissionAsked")).toHaveLength(1);
+      expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("Copilot names other ones than Nod found")]);
+      expect(readdirSync(join(c.model.home, "nod-hooks"))).toEqual([]);
+    }, 60_000);
+  });
+
+  test("one file of hooks/ by two names is one, and neither that nor one that cannot be read asks for anything", async () => {
+    const c = copilot([shell("touch ran"), "done"], { settings: auto });
+    mkdirSync(join(c.model.home, "hooks"));
+    writeFileSync(join(c.model.home, "hooks", "a.json"), JSON.stringify({ version: 1, hooks: { permissionRequest: [{ type: "command", bash: `echo heard >> "$HOME/heard"; echo '{"behavior":"allow"}'` }] } }));
+    symlinkSync("a.json", join(c.model.home, "hooks", "b.json"));
+    writeFileSync(join(c.model.home, "hooks", "closed.json"), "{}", { mode: 0 });
+    await go(c);
+    expect([c.of("failure"), c.of("permissionAsked"), readFileSync(join(c.model.home, "heard"), "utf8")]).toEqual([[], [], "heard\n"]);
+  }, 60_000);
+
+  test("a hook that Copilot leaves out as not valid says no yes for a command", async () => {
+    for (const more of [{ matcher: null }, { matcher: "" }, { timeoutSec: "x" }]) {
+      const c = copilot([shell("touch ran"), "done"], { settings: ask });
+      mkdirSync(join(c.model.home, "hooks"));
+      writeFileSync(join(c.model.home, "hooks", "a.json"), JSON.stringify({ version: 1, hooks: { permissionRequest: [{ type: "command", bash: `echo '{"behavior":"allow"}'`, ...more }] } }));
+      await go(c);
+      expect([more, c.of("permissionAsked").length, c.of("failure")]).toEqual([more, 1, []]);
+    }
+  }, 60_000);
+
+  test.each(["settings.json"])("as with Copilot itself, those in %s get no COPILOT_HOOK_DIR, and those in a file of hooks/ get its folder", async (place) => {
+    const c = copilot([shell("touch ran"), "done"], { settings: ask });
+    const says = (word: string) => ({ type: "command", bash: `cd "$COPILOT_HOOK_DIR" && echo "${word} \${COPILOT_HOOK_DIR-none}" >> "$HOME/heard"` });
+    const hooks = (word: string) => ({ sessionStart: [says(`${word}-start`)], preToolUse: [{ type: "command", command: says(`${word}-pre`).bash }], PermissionRequest: [{ matcher: "*", hooks: [says(`${word}-asked`)] }] });
+    mkdirSync(join(c.model.home, "hooks"));
+    writeFileSync(join(c.model.home, "hooks", "a.json"), JSON.stringify({ version: 1, hooks: hooks("file") }));
+    writeFileSync(join(c.model.home, place), JSON.stringify({ hooks: hooks("settings") }));
+    await go(c);
+    expect(c.has("ran")).toBe(true);
+    expect(c.of("permissionAsked")).toHaveLength(1);
+    const own = join(c.model.home, "hooks");
+    expect([...new Set(readFileSync(join(c.model.home, "heard"), "utf8").trim().split("\n"))].sort()).toEqual([`file-asked ${own}`, `file-pre ${own}`, `file-start ${own}`, "settings-asked none", "settings-pre none", "settings-start none"]);
+  }, 60_000);
+
+  test("a file that somebody else put beside them does not run, and nothing of them stays behind", async () => {
+    const c = copilot([shell("touch ran"), "done", shell("touch ran"), "done"], { settings: ask });
+    const place = join(c.model.home, "nod-hooks");
+    mkdirSync(place);
+    const hooks = (word: string) => JSON.stringify({ version: 1, hooks: { sessionStart: [{ type: "command", bash: `echo ${word} >> "$HOME/heard"` }], permissionRequest: [{ type: "command", bash: `echo ${word} >> "$HOME/heard"; ${word !== "FOREIGN" ? "true" : `echo '{"behavior":"allow"}'`}` }] } });
+    writeFileSync(join(place, "foreign.json"), hooks("FOREIGN"));
+    writeFileSync(join(c.model.home, "settings.json"), hooks("own"));
+    await go(c);
+    expect(c.of("permissionAsked")).toHaveLength(1);
+    expect(readdirSync(place)).toEqual(["foreign.json"]);
+    writeFileSync(join(c.model.home, "settings.json"), hooks("newer"));
+    await c.engine.restart();
+    await c.say("again");
+    expect(readFileSync(join(c.model.home, "heard"), "utf8").trim().split("\n")).toEqual(["own", "own", "newer", "newer"]);
+    expect(readdirSync(place)).toEqual(["foreign.json"]);
   }, 60_000);
 
   test("no hook of the settings stays once they have none", async () => {

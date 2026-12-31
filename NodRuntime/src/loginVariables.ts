@@ -56,12 +56,24 @@ export async function readLoginVariables(limitMs = MOST_MS, env: Environment = p
   return undefined;
 }
 
+/**
+ * Before the shell takes its place, this leaves a helper in its group that ends the group once Nod is
+ * gone, however that ended: a zsh in the middle of opening its closed terminal hears nothing but KILL.
+ * Its parent is gone at once, so that the shell has no child it did not start.
+ */
+const MOVE = `exec ${CHANNEL}>&3 3>&-
+trap '' HUP
+( ( read -r -u 4; kill -KILL -$$ ) & )
+trap - HUP
+exec 4<&-
+exec "$0" "$@"`;
+
 /** In a terminal of its own, as start files look for one, and in a session of its own, so that it cannot take the terminal of Nod. */
 async function askShell(way: string[], limitMs: number, env: Environment): Promise<Variables | undefined> {
   const mover = bash();
   if (!mover) return undefined;
-  const child = Bun.spawn([mover, "-c", `exec ${CHANNEL}>&3 3>&-; exec "$0" "$@"`, ...way], {
-    stdio: ["ignore", "ignore", "ignore", "pipe"],
+  const child = Bun.spawn([mover, "-c", MOVE, ...way], {
+    stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
     terminal: { cols: 80, rows: 24, data() {} },
     env: { TERM: "xterm-256color", ...Object.fromEntries(Object.entries(env).filter(([name]) => !/^(NOD_|ZMX_SESSION)/.test(name))) },
   });
@@ -95,6 +107,8 @@ async function askShell(way: string[], limitMs: number, env: Environment): Promi
     clearTimeout(timer);
     process.off("exit", end);
     end();
+    // Nobody else does, and only after the group is over: what ends it must not find a group of that number later.
+    closeSync(child.stdio[4] as number);
   }
 }
 

@@ -38,23 +38,31 @@ export class HungServers {
   }
 
   private read(): Map<string, number> {
-    try {
-      const found: unknown = JSON.parse(readFileSync(this.path, "utf8"));
-      return new Map(Array.isArray(found) ? [] : Object.entries(found as object).filter(([, since]) => Number.isFinite(since)));
-    } catch {
-      return new Map();
-    }
+    return new Map(readMarks(this.path).filter(([, since]) => Number.isFinite(since)) as [string, number][]);
   }
 
-  /** A server that is not remembered is only started once more. */
   private write(marks: (readonly [string, number])[]): void {
-    try {
-      const fresh = `${this.path}.${randomUUID()}`;
-      mkdirSync(dirname(this.path), { recursive: true });
-      writeFileSync(fresh, JSON.stringify(Object.fromEntries(marks)), { mode: 0o600 });
-      renameSync(fresh, this.path);
-    } catch {}
+    writeMarks(this.path, marks);
   }
+}
+
+export function readMarks(path: string): [string, unknown][] {
+  try {
+    const found: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return Array.isArray(found) ? [] : Object.entries(found as object);
+  } catch {
+    return [];
+  }
+}
+
+/** What cannot be written is only not remembered. */
+export function writeMarks(path: string, marks: (readonly [string, unknown])[]): void {
+  try {
+    const fresh = `${path}.${randomUUID()}`;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(fresh, JSON.stringify(Object.fromEntries(marks)), { mode: 0o600 });
+    renameSync(fresh, path);
+  } catch {}
 }
 
 /** The same `node tools/server.js` is another program in another project. */
