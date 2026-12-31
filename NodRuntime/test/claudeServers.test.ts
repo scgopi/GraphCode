@@ -25,8 +25,9 @@ function begin(steps: Step[], mcpServers: object, change: (engine: any) => void 
   change(engine);
   const c = chat(engine, { permission: () => "allowOnce" }, { model: "haiku", mcpServers } as any);
   closing.push(model.stop, () => c.runtime.close());
+  const said = (at: number) => JSON.stringify(requests[at].messages);
   const status = async () => ((await (engine as any).q.mcpServerStatus()) as { name: string; status: string }[]).find(({ name }) => name === "mine")?.status;
-  return { ...c, requests, status, has: (at: number, tool: string) => requests[at].tools.some(({ name }: any) => name === tool), said: (at: number) => JSON.stringify(requests[at].messages) };
+  return { ...c, requests, status, has: (at: number, tool: string) => requests[at].tools.some(({ name }: any) => name === tool), told: (at: number, tool: string) => said(at).includes(`\\n${tool}`), said };
 }
 
 const line = "still starting when this message was sent: mine.";
@@ -34,16 +35,17 @@ const line = "still starting when this message was sent: mine.";
 test("Claude's first message goes out before a server has answered, and its tools join the running turn", async () => {
   const server = gatedServer("look");
   closing.push(server.stop);
-  const c = begin([untilReady, { call: [["mcp__mine__look", {}]] }, { say: "done" }], { mine: server.entry });
+  const c = begin([untilReady, { call: [["ToolSearch", { query: "select:mcp__mine__look" }]] }, { call: [["mcp__mine__look", {}]] }, { say: "done" }], { mine: server.entry });
   await c.runtime.start("go");
   await until(() => c.requests.length === 1, 20_000);
-  expect(c.has(0, "mcp__mine__look")).toBe(false);
+  expect(c.told(0, "mcp__mine__look")).toBe(false);
   expect(c.said(0)).toContain(line);
   server.open();
   while ((await c.status()) !== "connected") await Bun.sleep(50);
   writeFileSync(c.path("ready"), "");
   await c.runtime.whenIdle();
-  expect(c.has(1, "mcp__mine__look")).toBe(true);
+  expect(c.told(1, "mcp__mine__look")).toBe(true);
+  expect(c.has(2, "mcp__mine__look")).toBe(true);
   expect(c.of("toolResult").at(-1)).toMatchObject({ status: "ok" });
   expect(c.of("failure")).toEqual([]);
 }, 60_000);
@@ -56,7 +58,7 @@ test("no line is said about a server that is there", async () => {
   await c.say("second");
   const { messages } = c.requests.at(-1);
   expect(JSON.stringify(messages.slice(messages.findLastIndex(({ role }: any) => role === "assistant")))).not.toContain("still starting");
-  expect(c.has(c.requests.length - 1, "mcp__mine__look")).toBe(true);
+  expect(c.told(c.requests.length - 1, "mcp__mine__look")).toBe(true);
 }, 60_000);
 
 test("a server that never answers holds nothing, and its program ends with the chat", async () => {

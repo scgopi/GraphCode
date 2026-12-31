@@ -97,7 +97,7 @@ describe("Claude", () => {
   test("offers only tools that Nod knows", async () => {
     const c = claude([]);
     await c.said();
-    const known = ["Agent", "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite", "ToolSearch", "WebFetch", "WebSearch", "Write"];
+    const known = ["Agent", "AskUserQuestion", "Bash", "DeferredToolPlaceholder", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite", "ToolSearch", "WebFetch", "WebSearch", "Write"];
     const offered = c.model.requests.find((request) => request.tools?.length > 5).tools.map(({ name }: any) => name);
     expect(offered.filter((name: string) => !known.includes(name) && !name.startsWith("mcp__graphcode__"))).toEqual([]);
     expect(offered).toEqual(expect.arrayContaining(["Bash", "Edit", "Read", "Write"]));
