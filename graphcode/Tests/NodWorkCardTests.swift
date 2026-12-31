@@ -416,7 +416,7 @@ struct NodWorkTranscriptTests {
       log.add(
         "turnEnded",
         [
-          "turn": 1, "filesChanged": 0, "additions": 0, "deletions": 0, "summary": "",
+          "turn": 1, "filesChanged": 0, "added": 0, "removed": 0, "summary": "",
           "stopped": true, "cut": true,
         ])
     }
