@@ -277,6 +277,10 @@ final class OutboundChannel: @unchecked Sendable {
       isWriting = true
       condition.unlock()
 
+      // Closed behind this channel's back: the number is another file's by now, which gets
+      // neither the frame nor a shutdown. Its socket may not be armed against SIGPIPE.
+      guard FileIdentity(of: fileDescriptor) == identity else { break }
+
       let started = Date()
       blockedSeconds = 0
       blockedSince = nil

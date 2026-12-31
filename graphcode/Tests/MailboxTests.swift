@@ -338,12 +338,13 @@ extension MailboxTests {
       onMailroomEnabled: { true })
     var pair: [Int32] = [0, 0]
     #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    let held = HeldConnection(id: UUID(), descriptor: pair[0])
     defer {
-      close(pair[0])
+      held.end()
       close(pair[1])
     }
 
-    await store.addConnection(id: UUID(), fileDescriptor: pair[0])
+    await store.addConnection(id: held.id, fileDescriptor: pair[0])
     guard case .graphChanged(let joined) = try await nextEvent(from: pair[1]) else {
       Issue.record("expected the joining snapshot")
       return
@@ -473,12 +474,13 @@ extension MailboxTests {
       persistenceDirectory: directory, ensureSession: { _, _ in }, readPresence: nil)
     var pair: [Int32] = [0, 0]
     #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    let connection = UUID()
+    let held = HeldConnection(id: connection, descriptor: pair[0])
     defer {
-      close(pair[0])
+      held.end()
       close(pair[1])
     }
 
-    let connection = UUID()
     await registry.addConnection(id: connection, fileDescriptor: pair[0])
     await registry.handle(.openProject(path: project), connectionID: connection)
     guard case .graphChanged = try await nextEvent(from: pair[1]) else {

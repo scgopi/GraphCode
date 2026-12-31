@@ -61,9 +61,8 @@ struct BoardsOffRegressionTests {
       onReadPresence: { _, _ in PresenceReading(presence: .busy, confidence: .reported) },
       onComposeBoard: { _, _, _, _ in await probe.compose() },
       onBoardsEnabled: { false })
-    let descriptor = open("/dev/null", O_WRONLY)
-    await store.addConnection(id: UUID(), fileDescriptor: descriptor)
-    defer { close(descriptor) }
+    let connection = await HeldConnection.toNowhere(from: store)
+    defer { connection.end() }
 
     for _ in 0..<5 { await store.pollPresence() }
 
@@ -85,9 +84,8 @@ struct BoardsOffRegressionTests {
       onReadPresence: { _, _ in PresenceReading(presence: .busy, confidence: .reported) },
       onComposeBoard: { _, _, _, _ in nil },
       onBoardsEnabled: { false })
-    let descriptor = open("/dev/null", O_WRONLY)
-    await store.addConnection(id: UUID(), fileDescriptor: descriptor)
-    defer { close(descriptor) }
+    let connection = await HeldConnection.toNowhere(from: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     let settled = writes.value

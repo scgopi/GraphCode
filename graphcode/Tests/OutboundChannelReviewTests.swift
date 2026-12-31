@@ -139,6 +139,25 @@ struct OutboundChannelReviewTests {
   }
 
   @Test
+  func aLateFrameNeverReachesTheNextOwnerOfTheDescriptor() async throws {
+    let (old, oldPeer) = makeSocketPair()
+    let connection = UUID()
+    let channel = OutboundChannels.openChannel(connectionID: connection, fileDescriptor: old)
+    defer { OutboundChannels.unregister(connectionID: connection)?.detach() }
+    let (next, nextPeer) = makeSocketPair()
+    // Takes the number over in one step, so that no test beside this one can get it.
+    #expect(dup2(next, old) == old)
+    close(next)
+    defer { for descriptor in [old, oldPeer, nextPeer] { close(descriptor) } }
+
+    #expect(OutboundChannels.send(frame("late", bytes: 16), toConnectionID: connection))
+
+    #expect(await eventually { !channel.isAlive })
+    var byte: UInt8 = 0
+    #expect(recv(nextPeer, &byte, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN)
+  }
+
+  @Test
   func oneFrameLargerThanTheBudgetIsNotABacklog() throws {
     let (daemon, client) = makeSocketPair()
     let budget = 1024
