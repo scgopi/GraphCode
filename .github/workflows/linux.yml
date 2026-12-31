@@ -42,6 +42,7 @@ jobs:
         shell: bash
         run: |
           bash Tools/ci/tests/run-macos-tests.test.sh
+          bash Tools/ci/tests/keep-red-macos-results.test.sh
           bash Tools/ci/tests/background.test.sh
       - name: Test the Linux artifact scripts and workflow contract
         shell: bash
