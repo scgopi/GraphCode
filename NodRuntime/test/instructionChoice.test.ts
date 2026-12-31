@@ -363,11 +363,13 @@ test.each(["in no repository", "in a repository"])("the real Copilot leaves out 
   for (const request of await c.sends("hello")) expect(JSON.stringify(request)).not.toContain(words.claude);
 });
 
-test("a helper of the real Copilot has none but the one Settings names", async () => {
+test.each(["in no repository", "in a repository"])("a helper of the real Copilot has none of them, with the home folder %s", async (kind) => {
   const model = scriptedCopilot([["task", { description: "look", prompt: "HELP ME", agent_type: "general-purpose", name: "look", mode: "sync" }], "helped", "done"]);
   closing.push(model.stop);
   const at = person(model.home);
   put(join(model.home, "copilot-instructions.md"), words.copilot);
+  put(join(at.cwd, ".claude", "CLAUDE.md"), words.project);
+  if (kind === "in a repository") mkdirSync(join(model.home, ".git"));
   const off = Object.fromEntries(all.map((source) => [source, false]));
   const c = chat(model.make(), { permission: () => "allowOnce" }, { ...at, model: "fake", settings: { instructions: off, copilotAsksNothing: true, editsInWorktree: "auto" } });
   closing.push(() => c.runtime.close());
@@ -375,10 +377,7 @@ test("a helper of the real Copilot has none but the one Settings names", async (
   await c.say("go");
   expect(model.requests.length).toBeGreaterThan(2);
   expect(JSON.stringify(model.requests[1])).toContain("HELP ME");
-  // When this is empty, the note in instructionRows has to go.
-  expect(found(model.requests[1])).toEqual(["claude"]);
-  expect(instructionRows(at.homePlace, off)[1]).toMatchObject({ note: expect.stringContaining("Copilot") });
-  for (const request of [...model.requests.filter((_, index) => index !== 1), ...model.judged]) expect(found(request)).toEqual([]);
+  for (const request of [...model.requests, ...model.judged]) expect(found(request)).toEqual([]);
 });
 
 describe("a chat that goes from one provider to another", () => {

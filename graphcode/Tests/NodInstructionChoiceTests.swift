@@ -136,7 +136,6 @@ import Testing
       .init(path: off[4].path, problem: "Not used: the files before it are too long.")
     ]
     off[1].problems = []
-    off[1].note = "Helpers that Copilot starts still get this file."
     try await draw("instructions-changed", off, changed)
     try await draw("instructions-narrow", off, changed, width: 460)
     try await draw("instructions-no-answer", [], NodSettings())

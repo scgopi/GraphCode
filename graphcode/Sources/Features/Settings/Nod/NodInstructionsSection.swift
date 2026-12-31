@@ -14,7 +14,6 @@ struct NodInstructionFile: Decodable, Equatable, Sendable {
   var path: String
   var isThere: Bool
   var problems: [Problem]
-  var note: String?
   /// A folder whose files Copilot takes along with this one.
   var others: String?
 
@@ -42,7 +41,7 @@ struct NodInstructionFile: Decodable, Equatable, Sendable {
       $0.path == path ? $0.problem : "\(Self.short($0.path)): \($0.problem)"
     }
     let others = others.map { ["With Copilot, also the files in \(Self.short($0))."] } ?? []
-    return problems + others + (note.map { [$0] } ?? [])
+    return problems + others
   }
 }
 

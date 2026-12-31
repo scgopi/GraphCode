@@ -69,7 +69,7 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
   is told that they are not available.
 - `graphcode-nod --engines` prints `{"engines":[{engine, isInstalled, isSignedIn, version?,
   fit?, problem?, models[]}]}` for these programs.
-- `graphcode-nod --instructions` prints `{"instructions":[{source, path, isThere, problems[], note?,
+- `graphcode-nod --instructions` prints `{"instructions":[{source, path, isThere, problems[],
   others?}]}`: the person's instruction files in the order they are loaded, and what is wrong with
   one, for Settings. Which of them a chat loads is `instructions/<source>` in
   `nod.modelsByLoopType`, where `off` means not; `project` stands for the project's own. It counts from

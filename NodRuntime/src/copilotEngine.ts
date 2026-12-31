@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -164,10 +164,7 @@ export class CopilotEngine implements Engine {
       events: { streaming: true },
       inference: this.inference(start.effort),
       // Appended, it would stand after the project's instructions and count for more.
-      systemMessage: start.systemAppend ? { mode: "customize", sections: { custom_instructions: { action: (all) => {
-        const found = withoutFiles(all, this.leftOut?.files ?? []);
-        return `${start.appendBeside?.(found) ?? start.systemAppend}\n\n${found}`;
-      } } } } : undefined,
+      systemMessage: start.systemAppend ? { mode: "customize", sections: { custom_instructions: { action: (found) => `${start.appendBeside?.(found) ?? start.systemAppend}\n\n${found}` } } } : undefined,
       permissions: { onRequest: (request) => this.onPermission(request) },
       interaction: {
         onUserInputRequest: async ({ question, choices }) => {
@@ -933,23 +930,4 @@ async function leaveOut({ rpc }: CopilotSession, cwd: string, leftOut: LeftOut |
   if (disabledSources.length === 0) return;
   const { success } = await rpc.options.update({ instructions: { disabledSources } });
   if (!success) throw new Error("Copilot did not leave out the instruction files you switched off, so Nod did not start it.");
-}
-
-/** Copilot also sends `~/.claude/CLAUDE.md`, without naming it among its sources, so that one is cut out of its prompt. */
-export function withoutFiles(found: string, files: string[]): string {
-  return files.reduce((left, file) => {
-    const words = readWhole(file)?.trim();
-    if (!words) return left;
-    return left.replaceAll(`<custom_instruction>\n${words}\n</custom_instruction>`, "").replaceAll(words, (_, at: number, whole: string) => (isAlone(whole, at, words.length) ? "" : words));
-  }, found);
-}
-
-const isAlone = (text: string, at: number, length: number): boolean => (at === 0 || text[at - 1] === "\n") && (at + length === text.length || text[at + length] === "\n");
-
-function readWhole(file: string): string | undefined {
-  try {
-    return readFileSync(file, "utf8");
-  } catch {
-    return undefined;
-  }
 }

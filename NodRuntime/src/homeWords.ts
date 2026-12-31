@@ -159,8 +159,6 @@ export function instructionRows(place: HomePlace, choice: InstructionChoice): ob
     path,
     isThere: existsSync(path),
     problems: files.filter(({ problem }) => problem),
-    // Its general helper has a prompt of its own, out of Nod's reach until SDK 2, which does not look for this file.
-    ...(source === "claude" && choice.claude === false ? { note: "Helpers that Copilot starts still get this file." } : {}),
     ...(source === "copilot" && otherCopilotFiles(place.home) ? { others: join(place.home, ".copilot", "instructions") } : {}),
   }));
 }
