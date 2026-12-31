@@ -358,11 +358,7 @@ extension NodTranscript.Turn {
   mutating func readIfStepIsOver() {
     guard !unread.isEmpty else { return }
     let isInStep = items.contains { item in
-      switch item {
-      case .tool(let card): return card.result == nil
-      case .hunk(let card): return card.decision == nil
-      default: return false
-      }
+      if case .tool(let card) = item { return card.result == nil } else { return false }
     }
     if !isInStep { unread = [] }
   }
