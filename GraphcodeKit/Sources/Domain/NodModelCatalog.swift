@@ -92,7 +92,7 @@ public enum NodModelCatalog {
   /// What each installed program offered when it was last asked (`graphcode-nod --engines`).
   public static var discoveredProgramModels: [NodEngine: [NodModel]] {
     get { discovered.lock.withLock { discovered.ofPrograms } }
-    set { discovered.lock.withLock { discovered.ofPrograms = newValue } }
+    set { discovered.change { $0.ofPrograms = newValue } }
   }
 
   /// `graphcoded` reads the lists again at each launch, and launches run side by side.
@@ -102,6 +102,18 @@ public enum NodModelCatalog {
     var ofCopilot: [NodModel] = []
     var unavailable: [NodModel] = []
     var ofClaude: [NodModel] = []
+    /// By engine and id, until a list changes.
+    var answering: [String: NodModel] = [:]
+    var version = 0
+    var namesWorkedOut = 0
+
+    func change(_ body: (Discovered) -> Void) {
+      lock.withLock {
+        body(self)
+        answering = [:]
+        version += 1
+      }
+    }
   }
 
   private static let discovered = Discovered()
@@ -128,13 +140,13 @@ public enum NodModelCatalog {
   /// --list-models`) that the built-in list lacks. Empty until the app has asked.
   public static var discoveredCopilotModels: [NodModel] {
     get { discovered.lock.withLock { discovered.ofCopilot } }
-    set { discovered.lock.withLock { discovered.ofCopilot = newValue } }
+    set { discovered.change { $0.ofCopilot = newValue } }
   }
 
   /// Models Copilot named and the account's policy has switched off.
   public static var unavailableCopilotModels: [NodModel] {
     get { discovered.lock.withLock { discovered.unavailable } }
-    set { discovered.lock.withLock { discovered.unavailable = newValue } }
+    set { discovered.change { $0.unavailable = newValue } }
   }
 
   /// The ids in an account's list, or `nil` when it says nothing: for some accounts Copilot names
@@ -157,7 +169,7 @@ public enum NodModelCatalog {
   /// Models Claude Code reported, which only add levels to the built-in ones.
   public static var discoveredClaudeModels: [NodModel] {
     get { discovered.lock.withLock { discovered.ofClaude } }
-    set { discovered.lock.withLock { discovered.ofClaude = newValue } }
+    set { discovered.change { $0.ofClaude = newValue } }
   }
 
   /// A model as the runtime lists it.
@@ -270,21 +282,32 @@ public enum NodModelCatalog {
     models(for: engine).first { $0.id == id }
   }
 
-  /// Whether both ids mean one model. An answer may name it with its date, or Claude's version
-  /// with a dash.
-  public static func isSame(_ one: String, _ other: String) -> Bool { plain(one) == plain(other) }
-
+  /// An answer may name a model with its date, or Claude's version with a dash.
   private static func plain(_ id: String) -> String {
     let id = id.lowercased().replacing(#/-20\d\d-?\d\d-?\d\d$/#, with: "")
     guard id.hasPrefix("claude") else { return id }
     return id.replacing(#/(\d)-(\d)/#) { "\($0.output.1).\($0.output.2)" }
   }
 
-  /// A model by the id its provider answered with, which no list may have.
+  /// A model by the id its provider answered with, which no list may have. Two ids of one model
+  /// give the same one. Asked with each piece of a streamed answer, so it is kept.
   public static func answering(_ id: String, engine: NodEngine) -> NodModel {
+    let key = "\(engine.rawValue) \(id)"
+    let (known, version) = discovered.lock.withLock {
+      (discovered.answering[key], discovered.version)
+    }
+    if let known { return known }
     let listed = models(for: engine) + (engine == .copilotSDK ? unavailableCopilotModels : [])
-    return listed.first { isSame($0.id, id) } ?? copilotModel(id: plain(id))
+    let wanted = plain(id)
+    let found = listed.first { plain($0.id) == wanted } ?? copilotModel(id: wanted)
+    discovered.lock.withLock {
+      discovered.namesWorkedOut += 1
+      if discovered.version == version { discovered.answering[key] = found }
+    }
+    return found
   }
+
+  static var namesWorkedOut: Int { discovered.lock.withLock { discovered.namesWorkedOut } }
 
   /// Somebody who names one gets Copilot's own answer, and no other model in its place.
   static func unavailableModel(id: String, engine: NodEngine) -> NodModel? {

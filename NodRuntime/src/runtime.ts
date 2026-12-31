@@ -128,6 +128,8 @@ interface Kept {
   model?: string;
   /** What the chat ran on without anyone choosing it there. */
   startedOn?: string;
+  /** What it ran on last, picked or not. */
+  lastModel?: string;
   answeringModel?: string;
   /** What somebody picked for this chat. */
   pickedLevel?: NodEffort;
@@ -454,6 +456,8 @@ export class NodRuntime {
     // It was not lost after all, so what was to be told of it is known there.
     if (resume && !session.isNew && session.conversationID !== resume) this.note = this.note?.replace(TOLD_AS_LOST, "").trim() || undefined;
     this.model = session.model;
+    // The model that answered may be gone, and another took its place.
+    if (kept.lastModel && !["default", "auto"].includes(kept.lastModel) && kept.lastModel !== session.model) this.answeringModel = undefined;
     if (!this.options.resume) this.tellSideChat();
     this.takeUpCutTurn(past, resume !== undefined);
     this.openPlan = past.openPlan;
@@ -2137,7 +2141,7 @@ export class NodRuntime {
       return {
         ...(typeof saved.chosenModel === "string" ? { model: saved.chosenModel } : {}),
         ...(typeof saved.answeringModel === "string" ? { answeringModel: saved.answeringModel } : {}),
-        ...(typeof saved.model === "string" ? { startedOn: isOpen ? "default" : saved.model } : {}),
+        ...(typeof saved.model === "string" ? { startedOn: isOpen ? "default" : saved.model, lastModel: saved.model } : {}),
         ...keptLevels(saved),
         ...(saved.mode === "plan" ? { mode: "plan" as const } : {}),
         ...(typeof saved.note === "string" ? { note: saved.note } : {}),

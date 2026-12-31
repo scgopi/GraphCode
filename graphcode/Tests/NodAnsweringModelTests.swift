@@ -105,6 +105,26 @@ struct NodAnsweringModelTests {
   }
 
   @Test
+  func theNameIsWorkedOutOncePerListAndNotWithEachPieceOfAnAnswer() {
+    withCopilot(["auto", "o-next"]) {
+      var log = log("copilot", "gpt-5.4-mini", picked: "gpt-5.4-mini", answering: "o-next")
+      log.add("turnStarted", ["turn": 1, "origin": "user"])
+      let before = NodModelCatalog.namesWorkedOut
+      for piece in 0..<50 {
+        log.say("piece \(piece)", turn: 1, id: "m1", final: false)
+        #expect(
+          state(log).shownModel.name == NodModelCatalog.copilotModel(id: "o-next").displayName)
+      }
+      #expect(NodModelCatalog.namesWorkedOut - before == 2, "the pick and the answer, once each")
+
+      NodModelCatalog.discoveredCopilotModels = [
+        NodModel(id: "o-next", displayName: "Renamed", family: .other, tier: .standard)
+      ]
+      #expect(state(log).shownModel.name == "Renamed", "a new list counts at once")
+    }
+  }
+
+  @Test
   func anOlderNodIsShownAsBefore() {
     let codex = log("codex", "gpt-6-sol", picked: nil, answering: nil)
     #expect(state(codex).shownModel == .init(name: state(codex).shownModelName))

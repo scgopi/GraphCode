@@ -35,12 +35,11 @@ enum NodChatPresentation {
     let isOpen = picked == "default" || picked == "auto"
     let pick = isOpen ? "Auto" : modelLabel(picked, engine: engine)
     guard let answering, !["default", "auto"].contains(answering) else { return Model(name: pick) }
-    let name =
-      engine == .claudeAgentSDK
-      ? modelLabel(answering)
-      : NodModelCatalog.answering(answering, engine: engine).displayName
+    let model = NodModelCatalog.answering(answering, engine: engine)
+    let name = engine == .claudeAgentSDK ? modelLabel(answering) : model.displayName
     if isOpen { return Model(name: "Auto (\(name))") }
-    if name == pick || picked.map({ NodModelCatalog.isSame($0, answering) }) == true {
+    if name == pick || picked.map({ NodModelCatalog.answering($0, engine: engine).id }) == model.id
+    {
       return Model(name: pick)
     }
     return Model(name: name, picked: pick)

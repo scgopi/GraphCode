@@ -91,6 +91,34 @@ describe("the model that answers", () => {
     expect(models(other)).toEqual(["sonnet", undefined]);
   });
 
+  test("is forgotten when its model is gone at the next start, and kept when the chat went back to the provider's own pick", async () => {
+    class Starts extends FakeEngine {
+      constructor(private on: string, turns: any[] = []) { super(turns, [], "codex"); }
+      override async start(options: any) { return { ...(await super.start(options)), model: this.on }; }
+    }
+    const c = open(chat(picking(new Starts("old", [answers("old")])), {}, { model: "old" }));
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(models(c)).toEqual(["old", "old"]);
+    await c.runtime.close();
+    const again = open(chat(picking(new Starts("new", [answers("new")])), {}, { stateDir: c.stateDir, resume: "conv-1" }));
+    await again.runtime.start();
+    expect(again.of("options").every(({ answeringModel }) => answeringModel === undefined)).toBe(true);
+    expect(models(again)).toEqual(["new", undefined]);
+    await again.say("more");
+    expect(models(again)).toEqual(["new", "new"]);
+    await again.runtime.handle({ type: "setModel", model: "default" });
+    await again.say("more");
+    await again.runtime.close();
+    const file = join(c.stateDir, "conversation.json");
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    expect(saved.model).toBe("default");
+    writeFileSync(file, JSON.stringify({ ...saved, answeringModel: "new" }));
+    const last = open(chat(picking(new Starts("new")), {}, { stateDir: c.stateDir, resume: "conv-1" }));
+    await last.runtime.start();
+    expect(models(last)).toEqual(["default", "new"]);
+  });
+
   test("a file of an older Nod knows none", async () => {
     const stateDir = join(folder(), "main");
     const first = open(chat(new FakeEngine(), {}, { stateDir }));
