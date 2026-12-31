@@ -86,7 +86,7 @@ extension NodChatFeature {
     guard state.canChangeEngine else { return .none }
     state.pendingPick = NodPick(
       engine: choice.engine, model: choice.model, level: level ?? state.wantedLevel,
-      context: context ?? state.pendingContext(on: choice.engine))
+      context: context ?? state.pendingContext(for: choice))
     return .none
   }
 
@@ -140,8 +140,11 @@ extension NodChatFeature.State {
   var pickedContext: NodContext? { transcript.options?.pickedContext }
 
   /// A size picked on one provider says nothing about another.
-  func pendingContext(on engine: NodEngine) -> NodContext? {
-    pendingPick?.engine == engine ? pendingPick?.context : nil
+  func pendingContext(for choice: NodModelChoice) -> NodContext? {
+    guard let pendingPick, pendingPick.engine == choice.engine else { return nil }
+    if pendingPick.model == choice.model { return pendingPick.context }
+    let model = model(choice.model, on: choice.engine)
+    return model.map { $0.comesAlong(pendingPick.context) } ?? nil
   }
 
   /// `nil` while it is the usual size.
@@ -156,8 +159,12 @@ extension NodChatFeature.State {
 
   private var pendingModel: NodModel? {
     guard let pendingPick, let id = pendingPick.model else { return nil }
-    return engineOffers.first { $0.engine == pendingPick.engine }?.models.first { $0.id == id }
-      ?? NodModelCatalog.model(id: id, engine: pendingPick.engine)
+    return model(id, on: pendingPick.engine)
+  }
+
+  private func model(_ id: String, on engine: NodEngine) -> NodModel? {
+    engineOffers.first { $0.engine == engine }?.models.first { $0.id == id }
+      ?? NodModelCatalog.model(id: id, engine: engine)
   }
 
   /// Providers whose plan has nothing left, with the time when it goes on.

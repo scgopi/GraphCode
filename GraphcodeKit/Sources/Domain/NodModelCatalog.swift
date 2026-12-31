@@ -57,6 +57,11 @@ public struct NodModel: Equatable, Hashable, Sendable, Identifiable {
   public func usualContext(on engine: NodEngine) -> NodContext? {
     longCostsMore ? .short : engine.usualContext
   }
+
+  /// What is left here of a size picked on another model: Long never comes along to a higher price.
+  public func comesAlong(_ context: NodContext?) -> NodContext? {
+    longCostsMore && context == .long ? nil : context
+  }
 }
 
 extension NodModel {

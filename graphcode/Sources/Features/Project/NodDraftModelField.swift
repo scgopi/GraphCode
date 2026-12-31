@@ -104,9 +104,18 @@ struct NodDraftModelField: View {
   }
 
   private func choose(_ choice: NodModelChoice, _ level: NodEffort?) {
-    pick = NodPick(
-      engine: choice.engine, model: choice.model, level: level,
-      context: choice.engine == start.engine ? start.context : nil)
+    let model =
+      offers.first { $0.engine == choice.engine }?.models.first { $0.id == choice.model }
+      ?? NodModelCatalog.model(id: choice.model, engine: choice.engine)
+    pick = Self.pick(choice, level, model: model, from: start)
+  }
+
+  static func pick(
+    _ choice: NodModelChoice, _ level: NodEffort?, model: NodModel?, from start: NodStart
+  ) -> NodPick {
+    var context = choice.engine == start.engine ? start.context : nil
+    if choice.model != start.model.id { context = model?.comesAlong(context) }
+    return NodPick(engine: choice.engine, model: choice.model, level: level, context: context)
   }
 
   private func showSettings() { SettingsModel.shared.requestedPane = .agent(.nod) }

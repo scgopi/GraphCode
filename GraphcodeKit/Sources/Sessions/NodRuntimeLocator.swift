@@ -163,7 +163,8 @@ public enum NodRuntimeLocator {
       NodProtocol.nodeIDVariable: nodeID.uuidString,
     ]
     environment[NodProtocol.projectPathVariable] = projectPath
-    environment[NodProtocol.contextVariable] = context?.rawValue
+    // Always set, or a loop started from inside another one would get that one's size.
+    environment[NodProtocol.contextVariable] = context?.rawValue ?? ""
     return environment
   }
 

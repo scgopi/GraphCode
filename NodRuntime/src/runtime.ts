@@ -52,7 +52,7 @@ import {
   type NodToolServer,
   type NodTurnOrigin,
 } from "./protocol";
-import { contextNeededFor, contextNamed, isNearlyFull, longCostsMore, usualContext } from "./contextSize";
+import { comesAlong, contextNeededFor, contextNamed, isNearlyFull, longCostsMore, usualContext } from "./contextSize";
 import { Checklist, isChecklistTool } from "./checklist";
 import { carryOnText, type Current, goOnText, holdsSigned, isMail, needNames, type Pending, readWaiting, saveConversation, signed, type Steer, together, type Waiting } from "./carryOn";
 import { changedLines, EditClaims, type Claim } from "./editClaims";
@@ -432,7 +432,7 @@ export class NodRuntime {
     this.level = resume ? kept.level : inherit?.fork?.effort;
     const from = this.options.resume ? undefined : (inherit ?? sideChat)?.context;
     const startsOn = kept.model ?? kept.startedOn ?? this.options.model;
-    this.pickedContext = this.usualOf(startsOn) && (kept.pickedContext ?? (from?.engine === engine.kind ? from.size : undefined) ?? (resume ? undefined : this.options.context));
+    this.pickedContext = this.usualOf(startsOn) && (kept.pickedContext ?? (from?.engine === engine.kind ? comesAlong(from.size, startsOn) : undefined) ?? (resume ? undefined : this.options.context));
     this.context = this.pickedContext ?? this.usualOf(startsOn);
     if (resume && this.context) this.context = kept.context ?? this.context;
     this.modelBefore = resume ? kept.modelBefore : undefined;
@@ -488,7 +488,8 @@ export class NodRuntime {
       this.model = startsOn;
       this.isModelOpen = false;
     }
-    this.pick(this.pickedContext);
+    // Only now is it known what the provider's own choice is.
+    this.pick(resume || longCostsMore(startsOn) ? this.pickedContext : comesAlong(this.pickedContext, this.model));
     if (!this.options.resume) this.tellSideChat();
     this.takeUpCutTurn(past, resume !== undefined);
     this.openPlan = past.openPlan;
@@ -1905,7 +1906,8 @@ export class NodRuntime {
     const before = this.pickedLevel;
     this.pickedLevel = picked;
     await this.settleLevel();
-    const isDone = this.level === (this.levels ? levelFor(picked, this.levels) : picked);
+    // A model that still waits takes its level along when its turn comes.
+    const isDone = this.modelBefore !== undefined || this.level === (this.levels ? levelFor(picked, this.levels) : picked);
     if (!isDone) this.pickedLevel = before;
     this.writeConversation();
     this.sayOptions();
@@ -1944,7 +1946,8 @@ export class NodRuntime {
   private async pickModel(model: string): Promise<void> {
     const { engine } = this.options;
     const needs = this.contextNeeds;
-    const context = this.pickedContext ?? this.usualOf(model);
+    const picked = model === this.model ? this.pickedContext : comesAlong(this.pickedContext, model);
+    const context = picked ?? this.usualOf(model);
     const fits = context === this.context && (needs === undefined || !engine.holds || (await within(engine.holds(needs, model, context), PICK_MS)) === true);
     const before = this.modelBefore ?? { model: this.model, chosen: this.chosenModel, isOpen: this.isModelOpen };
     if (fits) await engine.setModel(model);
@@ -1952,6 +1955,7 @@ export class NodRuntime {
     this.model = model;
     this.chosenModel = model;
     this.isModelOpen = false;
+    this.pickedContext = picked;
     if (!fits) this.levels = this.contextSizes = undefined;
     this.writeConversation();
     this.sayOptions();
@@ -1966,7 +1970,8 @@ export class NodRuntime {
    */
   private async settleContext(): Promise<boolean> {
     const { engine } = this.options;
-    const { model, modelBefore, wantedContext: context, context: contextBefore } = this;
+    const { model, wantedContext: context, context: contextBefore } = this;
+    const isOutdated = () => this.model !== model || this.wantedContext !== context;
     this.isSettlingContext = true;
     try {
       const reopens = context !== this.context && engine.reopensForContext;
@@ -1980,32 +1985,48 @@ export class NodRuntime {
         const { failure, isShorter, isStopped } = await this.compactNow();
         if (this.closed) return true;
         if (isStopped) return this.keepContext();
+        if (isOutdated()) return await this.settleContext();
         if (failure || !isShorter) return this.keepContext(failure?.message ?? "There was nothing to sum up.");
         if (!(await holds())) return this.keepContext("It is still too long after its older messages were summed up.");
       }
       if (this.closed) return true;
-      if (modelBefore) await engine.setModel(model);
-      if (this.model === model) this.modelBefore = undefined;
-      if (context !== this.context) {
-        // First, because the engine may report on its way that the provider refused it.
-        this.context = context;
-        await engine.setContext!(context);
+      if (isOutdated()) return await this.settleContext();
+      // Before the model, so that a change that fails halfway never leaves Long on it.
+      if (context === "short" && longCostsMore(model)) await this.giveContext(context);
+      if (isOutdated()) return await this.settleContext();
+      if (this.modelBefore) {
+        await engine.setModel(model);
+        this.modelBefore = this.model === model ? undefined : this.modelBefore && { model, chosen: model, isOpen: false };
       }
+      if (isOutdated()) return await this.settleContext();
+      await this.giveContext(context);
       this.writeConversation();
       this.countAnew();
       this.sayOptions();
       await this.settleLevel();
       return true;
     } catch (error) {
-      this.context = contextBefore;
-      return this.closed || this.keepContext(errorMessage(error));
+      return this.closed || this.keepContext(errorMessage(error), this.context === contextBefore ? undefined : "with Short");
     } finally {
       this.isSettlingContext = false;
     }
   }
 
+  private async giveContext(context: NodContext | undefined): Promise<void> {
+    const before = this.context;
+    if (context === before) return;
+    // First, because the engine may report on its way that the provider refused it.
+    this.context = context;
+    try {
+      await this.options.engine.setContext!(context);
+    } catch (error) {
+      this.context = before;
+      throw error;
+    }
+  }
+
   /** The chat goes on as it was, with nothing lost. */
-  private keepContext(why?: string): true {
+  private keepContext(why?: string, how = "as it was"): true {
     const { modelBefore } = this;
     if (modelBefore) {
       this.model = modelBefore.model;
@@ -2015,7 +2036,7 @@ export class NodRuntime {
     }
     this.pick(this.context);
     this.writeConversation();
-    if (why) this.options.log.append({ type: "failure", kind: "engineError", message: `The switch did not work, so this chat goes on as it was. ${why}` });
+    if (why) this.options.log.append({ type: "failure", kind: "engineError", message: `The switch did not work, so this chat goes on ${how}. ${why}` });
     this.sayOptions();
     void this.settleLevel();
     return true;

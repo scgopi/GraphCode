@@ -31,7 +31,9 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
   because the pick cannot be used any more. A fresh start says so in the chat.
 - `NOD_CONTEXT` (`short` or `long`) is the context size a new chat starts with. It counts for
   the engine of `--engine` only, and never for a chat that is resumed. It is a variable, since a
-  runtime that does not know a flag would not start with it.
+  runtime that does not know a flag would not start with it. The runtime takes it out of its
+  environment, so what the chat starts does not get it. `long` counts on a model whose long
+  requests cost more only if `--model` names that model.
 - `$NOD_STATE/engine`, when the app wrote one, is the engine the person chose for this chat
   only. It wins over `--engine`, and `--model` is then left out. `$NOD_STATE/engine-model`
   is the model chosen with it, `engine-level` the level and `engine-context` the size. Without them, a chat that was started before stays on the
@@ -213,7 +215,7 @@ brief as turn 1 with origin `handoff`.
 | `fromNodeID` | the loop it came from |
 | `text` | the brief itself |
 | `attachments[]` | `NodAttachment`s, usually the source's `loopTranscript` |
-| `context?` | `{engine, size}`: the size (`short`/`long`) of the chat it comes from. It counts only on the same engine |
+| `context?` | `{engine, size}`: the size (`short`/`long`) of the chat it comes from. It counts only on the same engine, and `long` never on a model whose long requests cost more |
 | `fork?` | `{conversationID?, messageID, mark?, effort?, level?, history?}`: start as a copy of the source's engine conversation. `mark` is the one of the turn after `messageID`, and the copy ends before that turn; without it the whole conversation is copied. `level` is the source's, and `effort` the same for a runtime that knows three levels. `history` is what was said, sent instead of a copy when the fork runs on another engine |
 
 ### Side chats: `--side-chat <path>`

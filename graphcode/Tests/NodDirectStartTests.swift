@@ -127,7 +127,7 @@ struct NodDirectStartTests {
         surface(.nod).resumeCommand(settings: settings, remoteSettingsPath: nil))
       for command in [fresh, resumed] {
         #expect(Array(command.prefix(2)) == ["/bin/sh", "-c"])
-        #expect(command.last?.hasPrefix("exec env NOD_DIRECT='1' ") == true)
+        #expect(command.last?.hasPrefix("exec env NOD_CONTEXT='' NOD_DIRECT='1' ") == true)
       }
       let claude = try #require(surface(.claudeCode).agentCommand(settings: settings))
       #expect(Array(claude.prefix(4)) == ["/bin/zsh", "-i", "-l", "-c"])

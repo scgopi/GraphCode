@@ -22,7 +22,7 @@ import { failureSinceStart } from "./past";
 import { PresenceReporter } from "./presence";
 import { program } from "./program";
 import { Successor, takeHanded } from "./successor";
-import { CONTEXT_VARIABLE, contextNamed } from "./contextSize";
+import { comesAlong, contextNamed, takeContext } from "./contextSize";
 import { efforts, type NodContext, type NodEffort, type NodEngineKind } from "./protocol";
 import { NodRuntime, type LoopType } from "./runtime";
 import { isEngineKind, isHost, loadSettings, settingsFor, supportDirectory, type NodSettings } from "./settings";
@@ -107,14 +107,14 @@ export function chatStart(stateDir: string, asked: { engine: NodEngineKind; mode
   const own = chosenEngine(stateDir);
   // A new default is for new chats: one that was started stays where it was.
   const engine = own ?? conversationEngine(stateDir) ?? asked.engine;
-  const context = own ? chosenContext(stateDir) : engine === asked.engine ? contextNamed(asked.context) : undefined;
+  const picked = own ? chosenContext(stateDir) : engine === asked.engine ? contextNamed(asked.context) : undefined;
+  // `--model` is named for the engine that was asked for, and means nothing to another one.
+  const named = (own && chosenModel(stateDir)) ?? (engine === asked.engine ? asked.model : undefined);
+  const model = named ?? settingsFor(settings, engine).modelsByLoopType[settingsKeys[loopType]];
+  const context = named ? picked : comesAlong(picked, model);
   return {
     engine,
-    model:
-      (own && chosenModel(stateDir)) ??
-      // `--model` is named for the engine that was asked for, and means nothing to another one.
-      (engine === asked.engine ? asked.model : undefined) ??
-      settingsFor(settings, engine).modelsByLoopType[settingsKeys[loopType]],
+    model,
     level: own ? chosenLevel(stateDir) : engine === asked.engine ? levelNamed(asked.level) : undefined,
     ...(context ? { context } : {}),
   };
@@ -187,7 +187,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const settings = loadSettings();
   let latestSettings = settings;
   const needsPerson = isInstalledKind(settings.engine) && programs[settings.engine].answersOnlyInChats;
-  const request = asked({ engine: values.engine ?? (needsPerson && values.print !== undefined ? settings.loopEngine : undefined), model: values.model, level: values.level, context: process.env[CONTEXT_VARIABLE] }, settings);
+  const request = asked({ engine: values.engine ?? (needsPerson && values.print !== undefined ? settings.loopEngine : undefined), model: values.model, level: values.level, context: takeContext() }, settings);
   const engineKind = request.engine;
   if (!isEngineKind(engineKind)) throw new Error(`unknown engine ${engineKind}`);
 

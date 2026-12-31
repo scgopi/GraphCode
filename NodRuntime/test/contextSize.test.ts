@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readBrief } from "../src/brief";
-import { contextNeededFor, isNearlyFull, longCostsMore, usualContext } from "../src/contextSize";
+import { contextNeededFor, isNearlyFull, longCostsMore, takeContext, usualContext } from "../src/contextSize";
 import type { EngineStart, TurnCallbacks, TurnResult } from "../src/engine";
 import { EventLog } from "../src/eventLog";
 import { chatStart } from "../src/main";
@@ -316,18 +316,163 @@ test("a model whose long requests cost more starts with Short, and gets Long onl
     expect(engine.context).toBe(expected);
     expect(of("options").at(-1)!.longCostsMore).toBe(model === "haiku" ? true : undefined);
   }
-  expect(["claude-haiku-5-5", "claude-haiku-5-5-20261001", "claude-haiku-4-5", "claude-opus-5-6", undefined].map(longCostsMore)).toEqual([true, true, false, false, false]);
+  expect(["claude-haiku-5-5", "claude-haiku-5.5", "claude-haiku-5-5-20261001", "claude-haiku-4-5", "claude-opus-5-6", undefined].map(longCostsMore)).toEqual([true, true, true, false, false, false]);
 
   const { runtime, engine, of, send } = await filled(400_000, {}, "claude");
   // Long is usual here, so this is no pick that could follow the chat to the dearer model.
   await runtime.handle({ type: "setContext", context: "long" });
   await runtime.handle({ type: "setModel", model: "haiku" });
   await send();
-  expect(engine.did).toEqual(["sum up", "model haiku", "context short", "send haiku short"]);
+  expect(engine.did).toEqual(["sum up", "context short", "model haiku", "send haiku short"]);
   await runtime.handle({ type: "setContext", context: "long" });
   await send();
   expect(of("options").at(-1)).toMatchObject({ pickedContext: "long", longCostsMore: true });
   await runtime.handle({ type: "setModel", model: "big" });
   await send();
   expect(engine.did.slice(4)).toEqual(["context long", "send haiku long", "model big", "send big long"]);
+});
+
+test("a model picked while the chat is summed up is the one that counts", async () => {
+  for (const [second, isShorter] of [["other", true], ["haiku", true], ["other", false]] as const) {
+    const { runtime, engine, of, saved } = await filled(150_000);
+    let end = () => {};
+    engine.shortening = (callbacks) =>
+      new Promise((resolve) => {
+        end = () => {
+          if (isShorter) {
+            callbacks.compacted();
+            engine.report(callbacks, 20_000);
+          }
+          resolve({ lastMessage: "" });
+        };
+      });
+    await runtime.handle({ type: "setModel", model: "small" });
+    void runtime.handle({ type: "send", text: "go", delivery: "queue", attachments: [] });
+    await until(() => engine.did.includes("sum up"));
+    await runtime.handle({ type: "setModel", model: second });
+    end();
+    await until(() => of("turnEnded").length === 2);
+    expect(engine.did).toEqual(["sum up", `model ${second}`, `send ${second} short`]);
+    expect(of("options").at(-1)!.model).toBe(second);
+    expect(of("failure")).toHaveLength(0);
+    expect(saved()).toMatchObject({ model: second, chosenModel: second });
+  }
+});
+
+test("a size picked while the chat is summed up is the one that counts", async () => {
+  const { runtime, engine, of } = await filled(400_000, { context: "long" });
+  let end = () => {};
+  engine.shortening = (callbacks) =>
+    new Promise((resolve) => {
+      end = () => {
+        callbacks.compacted();
+        engine.report(callbacks, 20_000);
+        resolve({ lastMessage: "" });
+      };
+    });
+  await runtime.handle({ type: "setContext", context: "short" });
+  void runtime.handle({ type: "send", text: "go", delivery: "queue", attachments: [] });
+  await until(() => engine.did.includes("sum up"));
+  await runtime.handle({ type: "setContext", context: "long" });
+  end();
+  await until(() => of("turnEnded").length === 2);
+  expect(engine.did).toEqual(["sum up", "send big long"]);
+});
+
+test("a level picked together with a model that waits comes along with it", async () => {
+  for (const [kind, tokens, model] of [["copilot", 150_000, "small"], ["claude", 1000, "haiku"]] as const) {
+    const { runtime, engine, send, saved } = await filled(tokens, {}, kind);
+    const levels: unknown[] = [];
+    engine.efforts = async () => ["low", "high"];
+    engine.setEffort = async (level) => void levels.push(`${engine.model} ${level}`);
+    await runtime.handle({ type: "setModel", model });
+    await runtime.handle({ type: "setEffort", effort: "low" });
+    expect(saved().pickedLevel).toBe("low");
+    expect(levels).toEqual([]);
+    await send();
+    expect(levels).toEqual([`${model} low`]);
+    expect(engine.did.at(-1)).toBe(`send ${model} short`);
+  }
+});
+
+test("Long never comes along to a model whose long requests cost more", async () => {
+  const { runtime, engine, of, send } = await filled(1000);
+  await runtime.handle({ type: "setContext", context: "long" });
+  await send();
+  await runtime.handle({ type: "setModel", model: "haiku" });
+  expect(of("options").at(-1)!.pickedContext).toBeUndefined();
+  await send();
+  expect(engine.did.slice(2)).toEqual(["context short", "model haiku", "send haiku short"]);
+
+  const brief = { kind: "handoff", text: "go", attachments: [], context: { engine: "copilot", size: "long" as const } };
+  for (const from of [{ inherit: brief }, { sideChat: brief }]) {
+    const child = new SizedEngine();
+    await chat(child, { model: "haiku", ...from }).runtime.start();
+    expect(child.started?.context).toBe("short");
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "nod-start-"));
+  const settings = { ...defaultSettings, choicesByEngine: { copilot: { modelsByLoopType: { sketch: "claude-haiku-5.5" } } } };
+  const ofLaunch = (model?: string) => chatStart(dir, { engine: "copilot", model, context: "long" }, settings, "main");
+  expect(ofLaunch()).toMatchObject({ model: "claude-haiku-5.5" });
+  expect(ofLaunch().context).toBeUndefined();
+  expect(ofLaunch("claude-haiku-5.5").context).toBe("long");
+});
+
+test("Long saved for one model is not used when the provider itself chooses a dearer one", async () => {
+  const engine = new SizedEngine();
+  const start = engine.start.bind(engine);
+  engine.start = async (options) => {
+    const session = await start(options);
+    engine.model = "haiku";
+    return { ...session, model: "haiku" };
+  };
+  const { runtime, root, send } = chat(engine, { model: undefined, context: "long" });
+  await runtime.start();
+  await send();
+  expect(engine.did).toEqual(["context short", "send haiku short"]);
+  await runtime.handle({ type: "setContext", context: "long" });
+  await send();
+  await runtime.close();
+
+  engine.did = [];
+  const again = chat(engine, { root, resume: "conv-1", model: undefined });
+  await again.runtime.start();
+  await again.send();
+  expect(engine.did).toEqual(["send haiku long"]);
+});
+
+test("Short picked on one model stays on the way over a model where it is usual", async () => {
+  const { runtime, engine, send } = await filled(1000, {}, "claude");
+  await runtime.handle({ type: "setContext", context: "short" });
+  await send();
+  for (const model of ["haiku", "other"]) {
+    await runtime.handle({ type: "setModel", model });
+    await send();
+  }
+  expect(engine.did.at(-1)).toBe("send other short");
+});
+
+test("a change to a dearer model that fails halfway never leaves Long on it", async () => {
+  for (const failing of ["setContext", "setModel"] as const) {
+    const { runtime, engine, of, send, saved } = await filled(1000, {}, "claude");
+    engine[failing] = async () => {
+      throw new Error("Gone.");
+    };
+    await runtime.handle({ type: "setModel", model: "haiku" });
+    await send();
+    const isSizeKept = failing === "setContext";
+    expect(engine.did.at(-1)).toBe(isSizeKept ? "send big long" : "send big short");
+    expect(of("failure").map(({ message }) => message)).toEqual([`The switch did not work, so this chat goes on ${isSizeKept ? "as it was" : "with Short"}. Gone.`]);
+    expect(of("options").at(-1)).toMatchObject({ model: "big" });
+    expect(saved().context).toBe(isSizeKept ? "long" : "short");
+  }
+});
+
+test("a size named at the launch is not passed on to what the chat starts", () => {
+  const env: NodeJS.ProcessEnv = { NOD_CONTEXT: "long", PATH: "/bin" };
+  expect(takeContext(env)).toBe("long");
+  expect(env).toEqual({ PATH: "/bin" });
+  expect(takeContext({ NOD_CONTEXT: "" })).toBe("");
+  expect(readFileSync(join(import.meta.dir, "../src/main.ts"), "utf8")).toContain("context: takeContext()");
 });

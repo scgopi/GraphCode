@@ -182,6 +182,36 @@ struct NodContextTests {
     #expect(saved?.context == .long)
   }
 
+  @Test
+  func longDoesNotComeAlongToAModelWhereItCostsMore() {
+    var dear = Self.model("claude-haiku-5.5", "Claude Haiku 5.5")
+    dear.longCostsMore = true
+    let (own, big) = (
+      choice(.copilotSDK, dear.id), choice(.copilotSDK, "claude-opus-5.5")
+    )
+    var long = facts(picked: .long)
+    long.offers[1].models.append(dear)
+    #expect(NodModelPicker(facts: long).context(of: own) == .short)
+    #expect(NodModelPicker(facts: long).context(of: big) == .long)
+
+    let start = NodStart(
+      engine: .copilotSDK, model: long.offers[1].models[1], reason: .pickedForThisLoop,
+      context: .long)
+    #expect(NodDraftModelField.pick(own, nil, model: dear, from: start).context == nil)
+    let onDear = NodStart(
+      engine: .copilotSDK, model: dear, reason: .pickedForThisLoop, context: .long)
+    #expect(NodDraftModelField.pick(own, .high, model: dear, from: onDear).context == .long)
+
+    var waiting = NodChatFeature.State(nodeID: UUID(), loopTitle: "Relay", loopType: .sketch)
+    waiting.engineOffers = long.offers
+    waiting.pendingPick = NodPick(
+      engine: .copilotSDK, model: big.model, level: nil, context: .long)
+    #expect(waiting.pendingContext(for: own) == nil)
+    #expect(waiting.pendingContext(for: big) == .long)
+    waiting.pendingPick = NodPick(engine: .copilotSDK, model: own.model, level: nil, context: .long)
+    #expect(waiting.pendingContext(for: own) == .long)
+  }
+
   // MARK: Picking
 
   @Test
@@ -391,7 +421,7 @@ extension NodContextTests {
       #expect(!arguments.contains { $0.contains("context") || $0 == "long" })
       let environment = NodRuntimeLocator.environment(forNodeID: node.id, context: .long)
       #expect(environment["NOD_CONTEXT"] == "long")
-      #expect(NodRuntimeLocator.environment(forNodeID: node.id)["NOD_CONTEXT"] == nil)
+      #expect(NodRuntimeLocator.environment(forNodeID: node.id)["NOD_CONTEXT"]?.isEmpty == true)
     }
   }
 

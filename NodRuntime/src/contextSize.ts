@@ -6,12 +6,22 @@ export const usualContext: Partial<Record<NodEngineKind, NodContext>> = { claude
 /** Long requests to these have a higher price for each token, so nobody gets Long there without picking it. `haiku` is Claude Code's name for the newest one. */
 const LONG_COSTS_MORE = ["haiku", "claude-haiku-5-5"];
 
-export const longCostsMore = (model: string | undefined) => LONG_COSTS_MORE.includes(model?.replace(/-\d{8}$/, "") ?? "");
+export const longCostsMore = (model: string | undefined) => LONG_COSTS_MORE.includes(model?.replace(/-\d{8}$/, "").replaceAll(".", "-") ?? "");
+
+/** What is left of a size picked elsewhere (another model, a parent chat) on `model`: Long never comes along to a higher price. */
+export const comesAlong = (context: NodContext | undefined, model: string | undefined) => (context === "long" && longCostsMore(model) ? undefined : context);
 
 /** How this runtime is started with a size. No flag: an older Nod refuses one it does not know. */
 export const CONTEXT_VARIABLE = "NOD_CONTEXT";
 
 export const contextNamed = (name: unknown) => contexts.find((context) => context === name);
+
+/** The size is for this chat only, so what the chat starts does not get to see it. */
+export function takeContext(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const name = env[CONTEXT_VARIABLE];
+  delete env[CONTEXT_VARIABLE];
+  return name;
+}
 
 /** A chat is shortened at this much of its context, or once less than `ROOM_TOKENS` are left of a large one. */
 const SHORTEN_AT = 0.9;

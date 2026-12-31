@@ -464,8 +464,10 @@ extension NodModelPicker {
     guard facts.keepsContext != choice.engine, contextSizes(of: choice)?.count == 2 else {
       return nil
     }
-    // Long can cost more elsewhere, so a pick stays with its provider.
-    return (choice.engine == facts.engine ? facts.pickedContext : nil) ?? usualContext(of: choice)
+    // Long can cost more elsewhere, so a pick stays with its provider, and with its model there.
+    var picked = choice.engine == facts.engine ? facts.pickedContext : nil
+    if choice != facts.inUse, picked == .long, longCostsMore(choice) { picked = nil }
+    return picked ?? usualContext(of: choice)
   }
 
   func longCostsMore(_ choice: NodModelChoice) -> Bool {
