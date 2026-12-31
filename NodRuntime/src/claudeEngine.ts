@@ -100,7 +100,7 @@ interface ActiveTurn {
   failure?: EngineFailure;
   interrupted: boolean;
   isThinking?: boolean;
-  /** What the person allowed after Claude had refused it, each once. */
+  /** What the person allowed after Claude had refused it. The next step that is let through uses it up, whichever it is. */
   allowedAnyway: string[];
   hasLeftAuto?: boolean;
   /** What this turn goes on with once Claude Code has ended its own. */
@@ -141,7 +141,8 @@ const REVIEWED = "GraphCode Nod reviews this tool call";
 const NO_AUTO = "Claude has no Auto for this model, or your organisation does not allow it, so this chat stays on Ask.";
 const HOOK_SECONDS = 86_400;
 const unknownTool = (tool: string) => `Nod does not know the tool ${tool}, so it was not run.`;
-const callKey = (tool: string, input: unknown) => JSON.stringify([tool, input]);
+/** A step as the person saw it: the same words in another folder can mean other files. */
+const stepKey = (step: Pick<PreToolUseHookInput, "tool_name" | "tool_input" | "cwd" | "agent_id">) => JSON.stringify([step.tool_name, step.tool_input, step.cwd, step.agent_id]);
 
 const isEntry = (mark: string) => mark !== EMPTY && !mark.startsWith(COPY);
 
@@ -622,7 +623,8 @@ export class ClaudeEngine implements Engine {
   };
 
   /** In Auto: Nod looks first, and leaves to Claude what it has nothing against. */
-  private async beforeClaude({ tool_name, tool_input, tool_use_id, cwd }: PreToolUseHookInput, signal: AbortSignal): Promise<HookJSONOutput> {
+  private async beforeClaude(step: PreToolUseHookInput, signal: AbortSignal): Promise<HookJSONOutput> {
+    const { tool_name, tool_input, tool_use_id, cwd } = step;
     const decided = (permissionDecision: "allow" | "deny", permissionDecisionReason?: string): HookJSONOutput => ({
       hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision, ...(permissionDecisionReason ? { permissionDecisionReason } : {}) },
     });
@@ -635,11 +637,11 @@ export class ClaudeEngine implements Engine {
       if (verdict.interrupt) void this.interrupt();
       return decided("deny", verdict.message);
     }
-    const at = turn.allowedAnyway.indexOf(callKey(tool_name, tool_input));
-    if (at >= 0) turn.allowedAnyway.splice(at, 1);
+    const isAllowedAnyway = turn.allowedAnyway.includes(stepKey(step));
+    turn.allowedAnyway = [];
     const isOpen = verdict.next === "provider";
     if (isOpen && request.intent.kind === "edit" && request.intent.path) this.before.set(tool_use_id, { path: request.intent.path, text: readOr(request.intent.path) });
-    return isOpen && at < 0 ? {} : decided("allow");
+    return isOpen && !isAllowedAnyway ? {} : decided("allow");
   }
 
   /** The person may allow what Claude refused. Claude then tries the same step again. */
@@ -651,7 +653,7 @@ export class ClaudeEngine implements Engine {
     if (!request) return {};
     const isAllowed = await unlessStopped(signal, turn.callbacks.reviewed({ by: "Claude", intent: request.intent, allow: false, reason: input.reason }), false);
     if (!isAllowed || turn !== this.turn || turn.interrupted) return {};
-    turn.allowedAnyway.push(callKey(input.tool_name, input.tool_input));
+    turn.allowedAnyway.push(stepKey(input));
     return { hookSpecificOutput: { hookEventName: "PermissionDenied", retry: true } };
   };
 
@@ -865,6 +867,7 @@ export class ClaudeEngine implements Engine {
         if (turn?.next && !turn.interrupted && !turn.failure) {
           const { next } = turn;
           turn.next = undefined;
+          turn.allowedAnyway = [];
           this.push(turn, next);
           return;
         }

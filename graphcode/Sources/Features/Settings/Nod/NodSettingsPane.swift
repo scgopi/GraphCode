@@ -415,7 +415,9 @@ extension NodSettings.EditPolicy {
         + "network on Never, Copilot decides itself when to ask you, as Claude, Codex and "
         + "Antigravity do. All of them stay on Ask unless messages to other loops are set to "
         + "Send. Claude's checks usually cost nothing extra. Where Anthropic's server can't make "
-        + "them, Sonnet does, which costs a little extra on your key."
+        + "them, Sonnet does, which costs a little extra on your key. In Claude's Auto, Network "
+        + "on Never stops commands such as curl, git push or npm install. A program that uses "
+        + "the network by itself is left to Claude's check."
     }
   }
 }

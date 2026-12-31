@@ -1,6 +1,6 @@
 import type { Settings } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ClaudeEngine } from "../src/claudeEngine";
 import { EditClaims } from "../src/editClaims";
@@ -616,6 +616,90 @@ describe("Claude's own Auto", () => {
     expect(asks).toBe(2);
   });
 
+  describe("a yes to a refused step", () => {
+    /** Claude refuses each line that writes x.txt, and nothing else. The person says yes to the first one only. */
+    async function afterOneYes(steps: Step[], start = (c: ReturnType<typeof inAuto>) => said(c), cwd = folder()) {
+      const writes = (request: any) => /x\.txt/.test(JSON.stringify(request.messages.at(-1)).split("python3 -c").at(-1)!) && JSON.stringify(request.messages.at(-1)).includes("python3 -c");
+      let asks = 0;
+      const judged: any[] = [];
+      let next = 0;
+      const c = claude((request) => (isJudge(request) ? (judged.push(request), writes(request) ? harmful : harmless) : (steps[next++] ?? { say: "done" })), { hunk: () => undefined, permission: () => (asks++ === 0 ? "allowOnce" : "deny") }, { cwd, model: "claude-opus-5-6", settings: { editsInWorktree: "auto" } });
+      mkdirSync(c.path("sub"));
+      await start({ ...c, judged });
+      return { c, asked: c.of("permissionAsked").length };
+    }
+    const count = `python3 -c "open('x.txt','a').write('x')"`;
+    const line = bash(count);
+
+    test("is used up by the first run", async () => {
+      const { c, asked } = await afterOneYes([line, line, line]);
+      expect([c.read("x.txt"), asked]).toEqual(["x", 2]);
+    });
+
+    test.each<[string, (sub: string) => object]>([
+      ["in another folder", (cwd) => ({ cwd })],
+      ["for a helper", () => ({ agent_id: "helper" })],
+    ])("does not hold %s, also with nothing let through between", async (_, other) => {
+      const { c, asked } = await afterOneYes([line, line], async (chat) => {
+        const engine = chat.engine as any;
+        const before = engine.beforeClaude.bind(engine);
+        let nth = 0;
+        engine.beforeClaude = (step: object, signal: AbortSignal) => before(nth++ === 0 ? step : { ...step, ...other(chat.path("sub")) }, signal);
+        return said(chat);
+      });
+      expect([c.has("x.txt"), asked]).toEqual([false, 2]);
+    });
+
+    test("ends with a cd", async () => {
+      const { c, asked } = await afterOneYes([line, bash("cd sub"), line]);
+      expect([c.has("x.txt"), c.has("sub/x.txt"), asked]).toEqual([false, false, 2]);
+    });
+
+    test.each<[string, (cwd: string) => Step]>([
+      ["a command", () => bash("touch other")],
+      ["an edit", (cwd) => call("Write", { file_path: join(cwd, "other"), content: "x" })],
+    ])("ends with another step that is let through: %s", async (_, between) => {
+      const cwd = folder();
+      const { c, asked } = await afterOneYes([line, between(cwd), line], undefined, cwd);
+      expect([c.has("other"), c.has("x.txt"), asked]).toEqual([true, false, 2]);
+    });
+
+    test("covers one of two calls side by side", async () => {
+      const both: Step = { call: [["Bash", { command: count, description: "x" }], ["Bash", { command: count, description: "x" }]] };
+      const { c, asked } = await afterOneYes([line, both]);
+      expect([c.read("x.txt"), asked]).toEqual(["x", 2]);
+    });
+
+    test("holds only for the same input to the letter", async () => {
+      const { c, asked } = await afterOneYes([line, bash(count, { description: "another" })]);
+      expect([c.has("x.txt"), asked]).toEqual([false, 2]);
+    });
+
+    test("ends when the person says something after it", async () => {
+      const { c, asked } = await afterOneYes([line, line], async (chat) => {
+        const engine = chat.engine as any;
+        const refused = engine.refusedByClaude;
+        engine.refusedByClaude = async (...input: unknown[]) => {
+          const answer = await refused(...input);
+          if (chat.of("permissionAsked").length === 1) chat.runtime.send("wait", "steer");
+          return answer;
+        };
+        return said(chat);
+      });
+      expect(humanWords(c.model.requests.at(-1)).at(-1)).toContain("wait");
+      expect([c.has("x.txt"), asked]).toEqual([false, 2]);
+    });
+
+    test("ends with the turn", async () => {
+      const { c, asked } = await afterOneYes([line, { say: "one" }, line], async (chat) => {
+        await said(chat);
+        await chat.say("more");
+        return chat;
+      });
+      expect([c.has("x.txt"), asked]).toEqual([false, 2]);
+    });
+  });
+
   test("when its judge does not answer, nothing runs by itself", async () => {
     const c = await said(inAuto([python("x.txt")], { judge: () => ({ fail: 400 }) }));
     expect(c.has("x.txt")).toBe(false);
@@ -656,6 +740,24 @@ describe("Claude's own Auto", () => {
     await c.say("more");
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch a", "touch b"]);
     expect(failures(c)).toEqual([expect.stringContaining("stays on Ask")]);
+  });
+
+  test.each<[string, Parameters<typeof inAuto>[1]]>([
+    ["the model has no Auto", { model: "claude-haiku-4-5" }],
+    ["messages are not on Send", { settings: { editsInWorktree: "auto", messagesOtherLoops: "draftForMe" } }],
+  ])("where it stays on Ask because %s, the list of allowed commands counts as in Ask, and nothing more", async (_, options) => {
+    const settings = { editsInWorktree: "auto" as const, ...options?.settings, shellAllowlist: ["touch a", "echo *"] };
+    const c = inAuto([bash("touch a"), bash("touch b"), bash("touch a && touch c"), bash("echo hi > d")], { ...options, settings }, { permission: () => "deny" });
+    await said(c);
+    expect(["a", "b", "c", "d"].map(c.has)).toEqual([true, false, false, false]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch b", "touch a && touch c", "echo hi > d"]);
+    expect(c.judged).toEqual([]);
+  });
+
+  test("in it the list of allowed commands does not count", async () => {
+    const c = inAuto([python("a")], { judge: () => harmful, settings: { editsInWorktree: "auto", shellAllowlist: ["python3 *"] } }, { permission: () => "deny" });
+    await said(c);
+    expect([c.judged.length > 0, c.has("a"), c.of("permissionAsked").length]).toEqual([true, false, 1]);
   });
 
   test("Ask is as it was: the list of allowed commands counts, everything else is asked, and no judge is", async () => {
