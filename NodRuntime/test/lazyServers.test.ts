@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotEngine, type CopilotEngineOptions } from "../src/copilotEngine";
@@ -322,6 +322,24 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     await c.runtime.start("go");
     await until(() => on.started().length === 1 && c.coming().length === 0, 20_000);
     expect(off.started()).toEqual([]);
+  }, 60_000);
+
+  test.each([["", false], [", also where the project asks for it", true]])("nothing of a plugin that is installed but switched off starts%s", async (_, isAsked) => {
+    const s = setUp(["done"]);
+    const [off, on] = [s.program("look"), s.program("wake")];
+    const local = ({ entry }: any) => ({ type: "local", command: entry.command, args: entry.args, tools: ["*"] });
+    await s.model.installPlugin("resting", { off: local(off) }, { isOff: true });
+    await s.model.installPlugin("fixture", { on: local(on) });
+    const c = s.begin();
+    for (const folder of isAsked ? [".github/copilot", ".claude"] : []) {
+      mkdirSync(c.path(folder), { recursive: true });
+      writeFileSync(c.path(`${folder}/settings.json`), JSON.stringify({ enabledPlugins: { resting: true } }));
+    }
+    await c.runtime.start("go");
+    await until(() => on.started().length === 1 && c.coming().length === 0, 20_000);
+    await c.runtime.whenIdle();
+    expect(off.started()).toEqual([]);
+    expect(c.tools(0).filter((name) => name.startsWith("off"))).toEqual([]);
   }, 60_000);
 
   describe("the agent waits for a server that is still starting", () => {

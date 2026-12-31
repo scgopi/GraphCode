@@ -88,13 +88,14 @@ export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdi
   const makeKeeping = (keepsSignIns = true, options: Partial<CopilotEngineOptions> = {}) =>
     new CopilotEngine({ client, ...own, keepsSignIns, cliPath: withoutKeychain(home), openPage: () => {}, ...options });
   /** Puts a plugin with these servers into the home of this Copilot. */
-  const installPlugin = async (name: string, mcpServers: object) => {
+  const installPlugin = async (name: string, mcpServers: object, { isOff = false } = {}) => {
     const source = join(home, `plugin-${name}`);
     mkdirSync(source);
     writeFileSync(join(source, "plugin.json"), JSON.stringify({ name, version: "1.0.0", description: "A test plugin", mcpServers }));
     const installer = client({ mode: "coding-agent", runtime: RuntimeConnection.forSpawnedStdio({ path: withoutKeychain(home) }) });
     await installer.start();
     await installer.rpc.plugins.install({ source });
+    if (isOff) await installer.rpc.plugins.disable({ names: [name] });
     await installer.stop();
   };
   return { home, env, make, makeKeeping, installPlugin, judged, requests, stop: () => server.stop(true) };
