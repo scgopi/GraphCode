@@ -118,7 +118,7 @@ describe("NodRuntime", () => {
     const { runtime, records, stateDir, support, presence } = setup(engine);
     await runtime.start();
     expect(records[0]).toMatchObject({ type: "sessionStarted", engine: "claude", model: "fake-model", conversationID: "conv-1", resumed: false });
-    expect(JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"))).toEqual({ engine: "claude", model: "fake-model", isModelOpen: true, conversationID: "conv-1" });
+    expect(JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"))).toEqual({ engine: "claude", model: "fake-model", isModelOpen: true, conversationID: "conv-1", began: { choice: {}, carries: [] } });
     expect(readFileSync(join(support, "sessions", "node-1.id"), "utf8")).toBe("conv-1");
     expect(readFileSync(join(support, "sessions", "node-1.history"), "utf8")).toMatch(/^\d+ conv-1 \S+\n$/);
     await presence.flush();

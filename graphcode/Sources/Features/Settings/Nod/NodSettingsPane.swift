@@ -8,6 +8,7 @@ struct NodSettingsPane: View {
   @Binding var settings: NodSettings
   @Bindable var setup: NodSetupModel
   var mcpServers: [NodMCPServer]
+  var readInstructions: @Sendable () async -> [NodInstructionFile] = NodInstructionFile.all
 
   @State private var newPattern = ""
   @State private var showsSetup = false
@@ -16,6 +17,7 @@ struct NodSettingsPane: View {
     Form {
       engineSection
       modelsSection
+      NodInstructionsSection(settings: $settings, read: readInstructions)
       permissionsSection
       allowlistSection
       spendSection

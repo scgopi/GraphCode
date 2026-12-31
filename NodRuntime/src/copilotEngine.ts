@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   CopilotClient,
   ModelSwitchConfirmationRequiredError,
@@ -29,6 +29,8 @@ import type {
   TurnResult,
 } from "./engine";
 import { isTooLong } from "./engine";
+import type { LeftOut } from "./instructionChoice";
+import { realPath } from "./permissions";
 import type { ProviderVerdict, ToolIntent } from "./permissions";
 import { PersonHooks } from "./personHooks";
 import { serverName } from "./mcp";
@@ -152,6 +154,7 @@ export class CopilotEngine implements Engine {
   private readonly putAwayServers = new Set<string>();
   /** When a sign-in made elsewhere was last looked for. */
   mark?: string;
+  leftOut?: LeftOut;
   planLeft?: NodPlanLeft[];
   onToolServers?: (servers: NodToolServer[]) => void;
 
@@ -220,7 +223,9 @@ export class CopilotEngine implements Engine {
     };
     this.config = config;
     const resume = start.resume ?? (start.forkFrom ? await this.copy(client, start.forkFrom, start.forkAt) : undefined);
-    this.use(resume ? await client.resumeSession(resume, config) : await client.createSession({ ...config, sessionId: randomUUID() }));
+    const session = resume ? await client.resumeSession(resume, config) : await client.createSession({ ...config, sessionId: randomUUID() });
+    await leaveOut(session, start.cwd, this.leftOut);
+    this.use(session);
     this.isModelOpen = start.model === undefined;
     this.model = start.model ?? (await this.currentModel()) ?? "default";
     return { conversationID: this.session!.sessionId, model: this.model };
@@ -364,6 +369,7 @@ export class CopilotEngine implements Engine {
       inference: this.inference(this.effort),
       sessionId: randomUUID(),
     });
+    await leaveOut(session, this.config.workingDirectory!, this.leftOut);
     this.use(session);
     this.mark = undefined;
     this.contextUsed = 0;
@@ -603,6 +609,7 @@ export class CopilotEngine implements Engine {
       model: model || this.model || undefined,
       workingDirectory: cwd,
       ...asBefore,
+      instructions: { skipCustomInstructions: true },
       mcp: { disabledServers: Object.keys(await serversToStart(client, cwd, {})) },
       tools: { ...asBefore.tools, availableTools: [] },
       permissions: { onRequest: () => ({ kind: "reject" }) },
@@ -1094,4 +1101,20 @@ async function readPlan(client: CopilotClient): Promise<NodPlanLeft[] | undefine
       ...(left === 0 && !goesOn ? { isUsedUp: true } : {}),
     },
   ];
+}
+
+/** Copilot finds instruction files by itself. Before the first message it can be told which not to send; a resumed session has to be told again. */
+async function leaveOut({ rpc }: CopilotSession, cwd: string, leftOut: LeftOut | undefined): Promise<void> {
+  if (!leftOut || (!leftOut.project && !leftOut.copilot && leftOut.files.length === 0)) return;
+  const folders = [resolve(cwd)];
+  while (dirname(folders.at(-1)!) !== folders.at(-1)) folders.push(dirname(folders.at(-1)!));
+  // A project's file is named from the top of the repository, which only Copilot knows.
+  const isOff = (path: string) => folders.some((folder) => leftOut.files.includes(realPath(resolve(folder, path))));
+  const { sources } = await rpc.instructions.getSources();
+  const disabledSources = sources
+    .filter(({ location, sourcePath }) => (location === "user" ? leftOut.copilot : leftOut.project) || isOff(sourcePath))
+    .map(({ id }) => id);
+  if (disabledSources.length === 0) return;
+  const { success } = await rpc.options.update({ instructions: { disabledSources } });
+  if (!success) throw new Error("Copilot did not leave out the instruction files you switched off, so Nod did not start it.");
 }

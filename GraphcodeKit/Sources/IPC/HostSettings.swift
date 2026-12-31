@@ -92,6 +92,8 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
   public var editsOutsideWorktree: String?
   public var messagesOtherLoops: String?
   public var spendCapUSD: Double?
+  /// Which of the host's own instruction files count there. Hosts up to 0.1.94-beta10 skip it.
+  public var instructions: [String: String]?
 
   public init(_ settings: NodSettings) {
     let models = settings.choices(for: .copilotSDK)
@@ -106,6 +108,7 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     editsOutsideWorktree = settings.editsOutsideWorktree.rawValue
     messagesOtherLoops = settings.messagesOtherLoops.rawValue
     spendCapUSD = settings.spendCapUSD
+    instructions = settings.knownInstructions
   }
 
   public init(from decoder: Decoder) throws {
@@ -124,6 +127,7 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     editsOutsideWorktree = read(.editsOutsideWorktree)
     messagesOtherLoops = read(.messagesOtherLoops)
     spendCapUSD = read(.spendCapUSD)
+    instructions = read(.instructions)
   }
 
   /// What a host with these starts `node` on. A fork made here keeps its engine only if a host
@@ -169,6 +173,7 @@ public struct HostNodSettings: Codable, Equatable, Sendable {
     result.messagesOtherLoops =
       messagesOtherLoops.map { NodSettings.MessagePolicy(rawValue: $0) ?? .draftForMe }
       ?? NodSettings().messagesOtherLoops
+    result.instructions = instructions ?? [:]
     result.spendCapUSD = spendCapUSD.map { max(0, $0) } ?? own.spendCapUSD
     return result
   }
