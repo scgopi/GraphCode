@@ -296,6 +296,7 @@ struct ProjectRegistryTests {
     #expect(graph.nodes.count == 1)
 
     await driver
+    await registry.removeConnection(connectionID)
   }
 
   @Test
@@ -653,6 +654,7 @@ struct ProjectRegistryTests {
     #expect(URL(fileURLWithPath: graph.project.path).lastPathComponent == "project-h")
 
     await driver
+    await registry.removeConnection(sidebar)
   }
 
   /// The other half of the same rule, and the reason it isn't simply "tell everyone":
@@ -691,6 +693,7 @@ struct ProjectRegistryTests {
 
     await driver
     #expect(!hasPendingBytes(cliEnd))
+    await registry.removeConnection(firstCLI)
   }
 
   /// Paths round-trip through `resolvingSymlinksInPath()`, so compare the leaf rather

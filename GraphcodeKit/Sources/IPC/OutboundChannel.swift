@@ -72,6 +72,7 @@ final class OutboundChannel: @unchecked Sendable {
   private var isClosing = false
   private var isFinished = false
   private var isWriting = false
+  private var isReleased = false
 
   /// `backlogBudget` is injectable so tests can exercise the valve without moving
   /// megabytes through a socket to reach it.
@@ -257,7 +258,21 @@ final class OutboundChannel: @unchecked Sendable {
     // return, which is how a client this daemon gives up on is actually let go.
     // `Int32(…)` because Glibc imports `SHUT_RDWR` as `Int` where Darwin gives `Int32`;
     // without the conversion this compiles on macOS and fails the Linux build.
-    shutdown(fileDescriptor, Int32(SHUT_RDWR))
+    if ownsDescriptor { shutdown(fileDescriptor, Int32(SHUT_RDWR)) }
+  }
+
+  /// False once the number was closed behind this channel's back: it is another file's by
+  /// now, which gets neither a frame nor a shutdown nor a close.
+  private var ownsDescriptor: Bool { FileIdentity(of: fileDescriptor) == identity }
+
+  /// Only after `closeAndWait`. Once: two openings of `/dev/null` look the same, so a second
+  /// close could take the number from its next owner.
+  fileprivate func closeDescriptor() {
+    let isFirst = condition.withLock {
+      defer { isReleased = true }
+      return !isReleased
+    }
+    if isFirst, ownsDescriptor { posixClose(fileDescriptor) }
   }
 
   /// Never closes the descriptor: `closeAndWait`'s caller owns that, and only once this
@@ -277,9 +292,8 @@ final class OutboundChannel: @unchecked Sendable {
       isWriting = true
       condition.unlock()
 
-      // Closed behind this channel's back: the number is another file's by now, which gets
-      // neither the frame nor a shutdown. Its socket may not be armed against SIGPIPE.
-      guard FileIdentity(of: fileDescriptor) == identity else { break }
+      // Another file's socket may not be armed against SIGPIPE.
+      guard ownsDescriptor else { break }
 
       let started = Date()
       blockedSeconds = 0
@@ -533,10 +547,12 @@ public enum OutboundChannels {
     channel.closeAndWait()
   }
 
-  public static func close(connectionID: UUID) {
-    guard let channel = unregister(connectionID: connectionID) else { return }
+  @discardableResult
+  public static func close(connectionID: UUID) -> Bool {
+    guard let channel = unregister(connectionID: connectionID) else { return false }
     channel.closeAndWait()
-    posixClose(channel.fileDescriptor)
+    channel.closeDescriptor()
+    return true
   }
 
   /// Ensures the descriptor has a live channel — called wherever a connection is
@@ -624,7 +640,19 @@ public enum OutboundChannels {
     // Stop the writer before closing, never after: the wait is what guarantees nothing is
     // inside a `write` on a descriptor number about to be handed to the next `accept`.
     channel.closeAndWait()
-    posixClose(fileDescriptor)
+    channel.closeDescriptor()
+  }
+
+  /// For the connection that opened `channel`. Its number may have been closed since, and
+  /// be registered by another connection by now.
+  static func close(_ channel: OutboundChannel) {
+    lock.lock()
+    if channels[channel.fileDescriptor] === channel {
+      channels.removeValue(forKey: channel.fileDescriptor)
+    }
+    lock.unlock()
+    channel.closeAndWait()
+    channel.closeDescriptor()
   }
 }
 
@@ -813,14 +841,11 @@ struct FileIdentity: Equatable {
     }
 
     private func closeDescriptorOnly() {
-      let descriptorToClose: Int32? = stateLock.withLock {
-        guard !isDescriptorClosed, fileDescriptor >= 0 else { return nil }
-        isDescriptorClosed = true
-        return fileDescriptor
+      let isFirst = stateLock.withLock {
+        defer { isDescriptorClosed = true }
+        return !isDescriptorClosed
       }
-      if let descriptorToClose {
-        posixClose(descriptorToClose)
-      }
+      if isFirst { channel?.closeDescriptor() }
     }
   }
 #endif

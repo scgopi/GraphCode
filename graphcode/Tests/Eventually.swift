@@ -17,12 +17,20 @@ func eventually(_ holds: () -> Bool) async -> Bool {
 struct HeldConnection {
   let id: UUID
   let descriptor: Int32
+  private let identity: FileIdentity?
+
+  init(id: UUID, descriptor: Int32) {
+    self.id = id
+    self.descriptor = descriptor
+    identity = FileIdentity(of: descriptor)
+  }
 
   /// `close(2)` alone leaves the store's writer behind, and what it still sends goes to
-  /// whichever file gets the number next. So the writer ends first.
+  /// whichever file gets the number next. So the writer ends first. The number is freed
+  /// once: a test beside this one may have it and its own writer right after.
   func end() {
-    OutboundChannels.close(connectionID: id)
-    OutboundChannels.close(descriptor)
+    if OutboundChannels.close(connectionID: id) { return }
+    if FileIdentity(of: descriptor) == identity { OutboundChannels.close(descriptor) }
   }
 
   /// Takes every write, and nobody reads it.
