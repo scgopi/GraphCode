@@ -12,6 +12,7 @@ import type { ProjectMcpServer } from "./mcpServers";
 import { editsOf, type CodexChange } from "./patch";
 import { namesOf, realPath } from "./permissions";
 import { stopProcessesSince } from "./processes";
+import { codexWordsWithout } from "./projectWords";
 import { efforts, type NodAttachment, type NodEffort } from "./protocol";
 import { RpcChild, RpcError } from "./rpc";
 import { temporaryEnvironment } from "./temporaryFolder";
@@ -173,15 +174,18 @@ export class CodexEngine extends InstalledEngine {
 
   private threadParams(): Params {
     const { cwd, systemAppend } = this.start_;
+    const projectWords = this.leftOut?.project ? "" : codexWordsWithout(this.leftOut?.files ?? [], cwd);
     return {
       cwd,
       model: this.model === "default" ? undefined : this.model,
       approvalPolicy: "untrusted",
       approvalsReviewer: "user",
       sandbox: "read-only",
-      developerInstructions: [NOTES, systemAppend].filter(Boolean).join("\n\n"),
+      developerInstructions: [NOTES, systemAppend, projectWords].filter(Boolean).join("\n\n"),
       config: {
         model_reasoning_summary: "auto",
+        // Codex reads the project's AGENTS.md files itself. The person's own are not in Nod's folder for it.
+        ...(projectWords !== undefined ? { project_doc_max_bytes: 0 } : {}),
         ...(this.effort ? { model_reasoning_effort: this.effort } : {}),
         mcp_servers: this.mount(),
       },
@@ -828,7 +832,7 @@ export class CodexEngine extends InstalledEngine {
         approvalsReviewer: "user",
         sandbox: "read-only",
         baseInstructions: "Answer the question. Use no tools.",
-        config: { model_reasoning_effort: "low" },
+        config: { model_reasoning_effort: "low", project_doc_max_bytes: 0 },
       }, 60_000);
       this.checkHeld(reply);
       const threadId: string = reply.thread.id;

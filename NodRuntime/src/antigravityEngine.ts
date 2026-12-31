@@ -239,7 +239,7 @@ export class AntigravityEngine extends AcpEngine {
       systemAppend,
       REFUSALS,
       `The project is ${cwd}. The folder ${this.running!.home.empty} in your list of workspaces is Nod's own and stays empty: do not look there, and do not mention it.`,
-      projectWords(cwd, forAntigravity, alreadyRead) || projectWords(cwd, undefined, alreadyRead),
+      this.leftOut?.project ? undefined : projectWords(cwd, forAntigravity, alreadyRead) || projectWords(cwd, undefined, alreadyRead),
       others.length > 0 ? `This project has tool servers of its own (${others.join(", ")}). They are not available in this chat. If the human asks for one, say that Nod does not start a project's tool servers for Antigravity.` : undefined,
     ];
     return {

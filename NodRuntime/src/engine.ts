@@ -1,4 +1,5 @@
 import type { NodAnswer, NodAttachment, NodEffort, NodEngineKind, NodFailureKind, NodHelperStatus, NodPlanLeft, NodQuestion, NodSignInStep, NodToolServer, NodToolStatus } from "./protocol";
+import type { LeftOut } from "./instructionChoice";
 import type { McpMount } from "./mcpServers";
 import type { ProviderStep, ToolIntent } from "./permissions";
 
@@ -24,6 +25,8 @@ export interface EngineStart {
   appendBeside?: (found: string) => string;
   /** Files `systemAppend` holds already, for an engine that reads the project's words itself. */
   alreadyRead?: string[];
+  /** The person switched other files on or off since this conversation began. */
+  readsAnew?: boolean;
   /** The graphcode server and the project's `.mcp.json` servers; nothing else is mounted. */
   mcp?: McpMount;
   /** What the first turn will want, so that an engine which needs a start of its own for Auto starts once. */
@@ -184,6 +187,10 @@ export interface Engine {
   readonly canFork: boolean;
   /** A copied or resumed conversation goes on with the system prompt it began with, whatever `systemAppend` says. */
   readonly keepsInstructions?: boolean;
+  /** It takes new ones all the same when `EngineStart.readsAnew` says so. */
+  readonly canReadAnew?: boolean;
+  /** Set before a start: instructions the person switched off. */
+  leftOut?: LeftOut;
   /** Whether helpers come through `helper`; otherwise the call that starts one is a step like any other. */
   readonly reportsHelpers: boolean;
   /** Reports no dollars, so a token limit counts instead of the dollar cap. */

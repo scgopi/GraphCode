@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
 import {
   CopilotClient,
   RuntimeConnection,
@@ -25,6 +25,8 @@ import type {
   TurnResult,
 } from "./engine";
 import { isTooLong } from "./engine";
+import type { LeftOut } from "./instructionChoice";
+import { realPath } from "./permissions";
 import type { ProviderVerdict, ToolIntent } from "./permissions";
 import { serverName } from "./mcp";
 import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix, type McpMount } from "./mcpServers";
@@ -102,6 +104,7 @@ export class CopilotEngine implements Engine {
   private readonly putAwayServers = new Set<string>();
   /** When a sign-in made elsewhere was last looked for. */
   mark?: string;
+  leftOut?: LeftOut;
   planLeft?: NodPlanLeft[];
   onToolServers?: (servers: NodToolServer[]) => void;
 
@@ -124,7 +127,10 @@ export class CopilotEngine implements Engine {
       // This runtime offers its Assisted mode only with the flag.
       featureFlags: { AUTO_APPROVAL: true },
       // Appended, it would stand after the project's instructions and count for more.
-      systemMessage: start.systemAppend ? { mode: "customize", sections: { custom_instructions: { action: (found) => `${start.appendBeside?.(found) ?? start.systemAppend}\n\n${found}` } } } : undefined,
+      systemMessage: start.systemAppend ? { mode: "customize", sections: { custom_instructions: { action: (all) => {
+        const found = withoutFiles(all, this.leftOut?.files ?? []);
+        return `${start.appendBeside?.(found) ?? start.systemAppend}\n\n${found}`;
+      } } } } : undefined,
       onPermissionRequest: (request) => this.onPermission(request),
       onUserInputRequest: async ({ question, choices }) => {
         const reply = await this.turn?.callbacks.askQuestions([
@@ -159,7 +165,9 @@ export class CopilotEngine implements Engine {
     };
     this.config = config;
     const resume = start.resume ?? (start.forkFrom ? await this.copy(client, start.forkFrom, start.forkAt) : undefined);
-    this.use(resume ? await client.resumeSession(resume, config) : await client.createSession({ ...config, sessionId: randomUUID() }));
+    const session = resume ? await client.resumeSession(resume, config) : await client.createSession({ ...config, sessionId: randomUUID() });
+    await leaveOut(session, start.cwd, this.leftOut);
+    this.use(session);
     this.isModelOpen = start.model === undefined;
     this.model = start.model ?? (await this.currentModel()) ?? "default";
     return { conversationID: this.session!.sessionId, model: this.model };
@@ -247,6 +255,7 @@ export class CopilotEngine implements Engine {
       ...(this.effort ? { reasoningEffort: this.effort } : {}),
       sessionId: randomUUID(),
     });
+    await leaveOut(session, this.config.workingDirectory!, this.leftOut);
     this.use(session);
     this.mark = undefined;
     this.contextUsed = 0;
@@ -388,6 +397,7 @@ export class CopilotEngine implements Engine {
       workingDirectory: cwd,
       disabledMcpServers: await serversToStart(client, cwd, []),
       availableTools: [],
+      skipCustomInstructions: true,
       enableFileHooks: false,
       onPermissionRequest: () => ({ kind: "reject" }),
     });
@@ -769,4 +779,39 @@ async function readPlan(client: CopilotClient): Promise<NodPlanLeft[] | undefine
       ...(left === 0 && !goesOn ? { isUsedUp: true } : {}),
     },
   ];
+}
+
+/** Copilot finds instruction files by itself. Before the first message it can be told which not to send; a resumed session has to be told again. */
+async function leaveOut({ rpc }: CopilotSession, cwd: string, leftOut: LeftOut | undefined): Promise<void> {
+  if (!leftOut || (!leftOut.project && !leftOut.copilot && leftOut.files.length === 0)) return;
+  const folders = [resolve(cwd)];
+  while (dirname(folders.at(-1)!) !== folders.at(-1)) folders.push(dirname(folders.at(-1)!));
+  // A project's file is named from the top of the repository, which only Copilot knows.
+  const isOff = (path: string) => folders.some((folder) => leftOut.files.includes(realPath(resolve(folder, path))));
+  const { sources } = await rpc.instructions.getSources();
+  const disabledInstructionSources = sources
+    .filter(({ location, sourcePath }) => (location === "user" ? leftOut.copilot : leftOut.project) || isOff(sourcePath))
+    .map(({ id }) => id);
+  if (disabledInstructionSources.length === 0) return;
+  const { success } = await rpc.options.update({ disabledInstructionSources });
+  if (!success) throw new Error("Copilot did not leave out the instruction files you switched off, so Nod did not start it.");
+}
+
+/** Copilot also sends `~/.claude/CLAUDE.md`, without naming it among its sources, so that one is cut out of its prompt. */
+export function withoutFiles(found: string, files: string[]): string {
+  return files.reduce((left, file) => {
+    const words = readWhole(file)?.trim();
+    if (!words) return left;
+    return left.replaceAll(`<custom_instruction>\n${words}\n</custom_instruction>`, "").replaceAll(words, (_, at: number, whole: string) => (isAlone(whole, at, words.length) ? "" : words));
+  }, found);
+}
+
+const isAlone = (text: string, at: number, length: number): boolean => (at === 0 || text[at - 1] === "\n") && (at + length === text.length || text[at + length] === "\n");
+
+function readWhole(file: string): string | undefined {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
 }

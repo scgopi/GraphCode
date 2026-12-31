@@ -6,7 +6,9 @@ import { ConversationLost, type Approvals, type Authorization, type Engine, type
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
+import { beganNow, changedSince, chatWith, readBegan, writeBegan, type Began } from "./carriedWords";
 import { homeWords, readByCopilot, type HomePlace } from "./homeWords";
+import { isLoaded } from "./instructionChoice";
 import {
   createGraphcodeTools,
   daemonClient,
@@ -137,6 +139,7 @@ interface Kept {
   isCopy?: boolean;
   beginning?: string;
   instructions?: NodInstructions[];
+  began?: Began;
   putAwayServers?: string[];
 }
 
@@ -179,6 +182,8 @@ export class NodRuntime {
   /** What this conversation has, and what a new one would get. */
   private instructions?: NodInstructions[];
   private instructionsNow?: NodInstructions[];
+  private began?: Began;
+  private beganNow?: Began;
   private queue: Pending[] = [];
   private steerBuffer: Steer[] = [];
   private lastSentAt = 0;
@@ -387,30 +392,46 @@ export class NodRuntime {
   }
 
   /** `isGone`: the provider has lost the conversation. What was said is in the log, and is told to the next one. */
-  private async open(firstPrompt: string | undefined, isGone: boolean): Promise<void> {
-    const { engine, log, presence, nodeID, cwd } = this.options;
+  private async open(firstPrompt: string | undefined, isGone: boolean, mayBeginAnew = true): Promise<void> {
+    const { engine, log, presence, nodeID, cwd, homePlace } = this.options;
     const { sideChat } = this.options;
     const past = readPast(log.path);
     this.turn = past.lastTurn;
     // A conversation belongs to the engine it was had with. Another one is told what was said.
     const isForeign = isGone || (Boolean(this.options.resume) && this.keptEngine() !== undefined && this.keptEngine() !== engine.kind);
-    const resume = isForeign ? undefined : this.options.resume;
     const inherit = this.options.resume ? undefined : this.options.inherit;
     const kept: Kept = this.options.resume ? this.kept() : {};
+    const choice = this.options.settings.instructions;
+    const own = homePlace && homeWords(homePlace, engine.kind === "copilot" && isLoaded(choice, "copilot") ? readByCopilot(homePlace) : [], choice, engine.kind);
+    engine.leftOut = own?.leftOut ?? { files: [], project: !isLoaded(choice, "project"), copilot: false };
+    this.beganNow = beganNow(choice, own, cwd);
+    const copied = this.options.resume ? undefined : (inherit?.fork ?? (engine.canFork ? sideChat?.fork : undefined))?.conversationID;
+    const main = copied && engine.keepsInstructions ? chatWith(copied, this.options.stateDir) : undefined;
+    const began = kept.began ?? (main && readBegan(main.saved, homePlace, cwd));
+    const changed = engine.keepsInstructions && began && !isForeign ? changedSince(began, this.beganNow) : { off: [], on: [] };
+    const readsAnew = engine.canReadAnew === true && changed.off.length + changed.on.length > 0;
+    // Its old conversation would go on sending what was switched off. What a restart cut has to be taken up there first.
+    const isHalfWay = this.isSameRun || this.current !== undefined || this.checking || this.steerBuffer.length > 0 || past.openPlan !== undefined;
+    const beginsAnew = changed.off.length > 0 && !engine.canReadAnew && mayBeginAnew && !(this.options.resume && isHalfWay);
+    const resume = isForeign || beginsAnew ? undefined : this.options.resume;
     if (isForeign && !isGone) kept.model = undefined;
     if (resume) this.marks = past.marks;
     const said = isForeign ? readWords(log.path) : inherit?.fork?.history;
-    this.note = said ? `[graphcode] ${isGone ? "The conversation of this chat was lost" : "This chat was had with another model provider until now"}. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
+    // What is switched off now may stand in a note that was not sent yet, and a new conversation has the others anyway.
+    if (changed.off.length > 0) kept.note = kept.note?.replace(SWITCHED_ON, "").trim() || undefined;
+    if (beginsAnew) {
+      const words = this.options.resume ? readWords(log.path) : inherit ? (said ?? (main && readWords(join(main.folder, "events.jsonl")))) : undefined;
+      const told = words && `[graphcode] This chat goes on in a new conversation, because the person changed which instruction files it loads. What was said, oldest first:\n\n<earlier>\n${words}\n</earlier>`;
+      this.note = [told, told ? kept.note?.replace(TOLD, "").trim() : kept.note].filter(Boolean).join("\n\n") || undefined;
+    } else this.note = said ? `[graphcode] ${isGone ? "The conversation of this chat was lost" : "This chat was had with another model provider until now"}. What was said, oldest first:\n\n<earlier>\n${said}\n</earlier>` : kept.note;
     for (const id of kept.putAwayServers ?? []) this.putAwayServers.add(id);
     this.chosenModel = kept.model;
     this.pickedLevel = kept.pickedLevel ?? inherit?.fork?.effort ?? (resume ? undefined : this.options.level);
-    this.level = resume ? kept.level : inherit?.fork?.effort;
+    this.level = this.options.resume && !isForeign ? kept.level : inherit?.fork?.effort;
     if (!this.unattended) this.mode = kept.mode ?? this.mode;
-    const fork = this.options.resume ? undefined : inherit ? inherit.fork : engine.canFork ? sideChat?.fork : undefined;
+    const fork = this.options.resume || beginsAnew ? undefined : inherit ? inherit.fork : engine.canFork ? sideChat?.fork : undefined;
     const model = kept.model ?? kept.startedOn ?? this.options.model;
     this.isModelOpen = model === undefined || model === "default";
-    const { homePlace } = this.options;
-    const own = homePlace && homeWords(homePlace, engine.kind === "copilot" ? readByCopilot(homePlace) : []);
     this.instructionsNow = own?.files.length ? own.files : undefined;
     this.wordsInUse = own ? [...own.read, ...own.files.filter(({ isUnused }) => !isUnused).map(({ path }) => path)] : [];
     const open = (copies: boolean) => {
@@ -433,6 +454,7 @@ export class NodRuntime {
         systemAppend: notes(own?.text),
         ...(own?.text ? { appendBeside: (found: string) => notes(own.textBeside(found)) } : {}),
         ...(own?.read.length ? { alreadyRead: own.read } : {}),
+        ...(readsAnew && (resume || copies) ? { readsAnew } : {}),
         mcp: { graphcode: createGraphcodeTools(this.graph), servers: this.options.mcpServers ?? {} },
         temporaryFolder: () => openTemporaryFolder(this.options.stateDir),
         isUnattended: this.unattended,
@@ -441,10 +463,21 @@ export class NodRuntime {
       });
     };
     const opened = this.isSameRun ? () => {} : this.sayIfLong(`Starting ${engine.kind === "claude" ? "Claude" : engine.kind === "copilot" ? "GitHub Copilot" : engineNames[engine.kind]}`);
-    const session = await (fork?.conversationID ? open(true).catch(() => open(false)) : open(false)).finally(() => void opened());
+    const session = await (fork?.conversationID ? open(true).catch(() => open(false)) : open(false))
+      .catch((error) => {
+        if (!beginsAnew || !this.options.resume) throw error;
+        return undefined;
+      })
+      .finally(() => void opened());
+    if (!session || (beginsAnew && this.options.resume && engine.isReady === false)) {
+      await engine.close().catch(() => {});
+      return this.open(firstPrompt, isGone, false);
+    }
     this.beginning = resume ? kept.beginning : engine.endMark;
     // Such an engine goes on with what the conversation began with, whatever the files say now.
-    this.instructions = !engine.keepsInstructions || session.isNew || (!resume && !this.isCopy) ? this.instructionsNow : kept.instructions;
+    const isAsNow = !engine.keepsInstructions || session.isNew || (!resume && !this.isCopy);
+    this.instructions = isAsNow || readsAnew || (changed.on.length > 0 && changed.off.length === 0) ? this.instructionsNow : kept.instructions;
+    this.began = isAsNow ? this.beganNow : (began ?? this.beganNow);
     this.options.times?.mark("programUp");
     this.conversationID = session.conversationID;
     // It was not lost after all, so what was to be told of it is known there.
@@ -452,6 +485,11 @@ export class NodRuntime {
     this.model = session.model;
     if (!this.options.resume) this.tellSideChat();
     this.takeUpCutTurn(past, resume !== undefined);
+    if (!isAsNow && !engine.canReadAnew && changed.on.length > 0) {
+      const words = own?.textOf(changed.on);
+      if (words) this.note = [this.note, `[graphcode] The person switched on more instruction files for this chat.\n\n<instruction_files>\n${words}\n</instruction_files>`].filter(Boolean).join("\n\n");
+      this.began = { choice: { ...this.began.choice, ...Object.fromEntries(changed.on.map((source) => [source, true])) }, carries: [...this.began.carries, ...changed.on] };
+    }
     this.openPlan = past.openPlan;
     const first = this.options.resume ? [] : this.firstMessages(firstPrompt);
     this.queue.push(...first);
@@ -874,6 +912,7 @@ export class NodRuntime {
           : `[graphcode] This chat was started fresh. Your summary of what came before:\n\n${summary}`;
         this.note = [fresh, this.fromLog(), this.note].filter(Boolean).join("\n\n");
         this.instructions = this.instructionsNow;
+        this.began = this.beganNow;
         this.adopt(session, false);
         this.marks.clear();
         this.undoable = undefined;
@@ -913,7 +952,10 @@ export class NodRuntime {
     this.conversationID = session.conversationID;
     this.costSoFar = 0;
     this.beginning = engine.endMark;
-    if (session.isNew) this.instructions = this.instructionsNow;
+    if (session.isNew) {
+      this.instructions = this.instructionsNow;
+      this.began = this.beganNow;
+    }
     log.append({ type: "sessionStarted", engine: engine.kind, model: session.model, conversationID: session.conversationID, resumed, sameRun: true, program, ...(this.options.successor ? { renews: true } : {}), instructions: this.instructions });
     this.sayOptions();
     this.writeConversation();
@@ -2124,6 +2166,7 @@ export class NodRuntime {
         ...(typeof saved.isCopy === "boolean" ? { isCopy: saved.isCopy } : {}),
         ...(typeof saved.beginning === "string" ? { beginning: saved.beginning } : {}),
         ...(Array.isArray(saved.instructions) ? { instructions: saved.instructions as NodInstructions[] } : {}),
+        began: readBegan(saved, this.options.homePlace, this.options.cwd),
         ...(Array.isArray(saved.putAwayServers) ? { putAwayServers: saved.putAwayServers.filter((id): id is string => typeof id === "string") } : {}),
       };
     } catch {
@@ -2171,6 +2214,7 @@ export class NodRuntime {
       ...(this.options.sideChat ? { isCopy: this.isCopy } : {}),
       ...(this.beginning ? { beginning: this.beginning } : {}),
       ...(this.instructions ? { instructions: this.instructions } : {}),
+      ...(this.began ? { began: writeBegan(this.began) } : {}),
       ...(Object.keys(waiting).length > 0 ? { waiting } : {}),
     };
     saveConversation(this.options.stateDir, conversation);
@@ -2311,6 +2355,9 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
   }
 }
 
+/** What was said, as an earlier start told it. */
+const TOLD = /\[graphcode\] [^\n]*What was said, oldest first:\n\n<earlier>\n[\s\S]*\n<\/earlier>/;
+const SWITCHED_ON = /\[graphcode\] The person switched on more instruction files for this chat\.\n\n<instruction_files>\n[\s\S]*\n<\/instruction_files>/;
 const TOLD_AS_LOST = /\[graphcode\] The conversation of this chat was lost\. What was said, oldest first:\n\n<earlier>\n[\s\S]*\n<\/earlier>/;
 
 function isUnknownConversation(error: unknown, conversationID: string): boolean {

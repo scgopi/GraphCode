@@ -16,6 +16,7 @@ import {
 import { claudeEnvironment } from "./credentials";
 import type { Engine, EngineFailure, EngineSession, EngineStart, HelperUpdate, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
 import { claudeMcpServers, type McpMount } from "./mcpServers";
+import type { LeftOut } from "./instructionChoice";
 import { projectWords } from "./projectWords";
 import { efforts, type NodAttachment, type NodEffort, type NodQuestion } from "./protocol";
 import { comingLine } from "./serverStart";
@@ -136,6 +137,8 @@ export class ClaudeEngine implements Engine {
   readonly kind = "claude" as const;
   readonly canFork = true;
   readonly keepsInstructions = true;
+  readonly canReadAnew = true;
+  leftOut?: LeftOut;
   readonly reportsHelpers = true;
   private q?: Query;
   private inbox?: Inbox<SDKUserMessage>;
@@ -230,7 +233,7 @@ export class ClaudeEngine implements Engine {
     const start = this.start_!;
     this.settle();
     if (conversation.resume) this.totalsAtOpen = undefined;
-    this.words = projectWords(start.cwd, undefined, start.alreadyRead);
+    this.words = this.leftOut?.project ? "" : projectWords(start.cwd, undefined, start.alreadyRead);
     this.inbox = new Inbox();
     const options: Options = {
       cwd: start.cwd,
@@ -247,7 +250,7 @@ export class ClaudeEngine implements Engine {
       forwardSubagentText: true,
       // A project's settings can run commands and send the key elsewhere before anyone is asked.
       settingSources: [],
-      systemPrompt: { type: "preset", preset: "claude_code", append: [start.systemAppend, this.words].filter(Boolean).join("\n\n") },
+      systemPrompt: { type: "preset", preset: "claude_code", append: [start.systemAppend, this.words].filter(Boolean).join("\n\n"), ...(start.readsAnew ? { snapshot: false } : {}) },
       // Only what Nod mounts: the project's .mcp.json minus disabledMCPServers, read by the runtime.
       mcpServers: start.mcp ? claudeMcpServers(start.mcp) : {},
       strictMcpConfig: true,

@@ -101,6 +101,9 @@ public struct NodSettings: Codable, Equatable, Sendable {
   /// MCP servers from the project's `.mcp.json` switched off for Nod, by name. The
   /// built-in graphcode server is always on and never listed here.
   public var disabledMCPServers: [String]
+  /// Which instruction files go along with a chat, by `NodInstructionSource.rawValue`: `off`
+  /// where the person switched one off.
+  public internal(set) var instructions: [String: String] = [:]
 
   private enum CodingKeys: String, CodingKey {
     case engine, modelsByLoopType, compositeChildModel, goalEvaluatorModel, shell, network
@@ -114,6 +117,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
   }
 
   private static let startKey = "start"
+  private static let instructionsKey = "instructions"
   private static let compositeChildKey = "compositeChild"
   private static let goalEvaluatorKey = "goalEvaluator"
 
@@ -204,7 +208,8 @@ public struct NodSettings: Codable, Equatable, Sendable {
   /// `modelsByLoopType` also holds the other engines' choices, as `copilot/goalBased`. Releases
   /// up to 0.1.94-beta2 skip such keys and write them back, where they would drop a field of its
   /// own. Those releases change only the plain ones, so these win. `start/goalBased` is one of
-  /// `savedStarts`, which releases up to beta4 keep in the same way.
+  /// `savedStarts`, which releases up to beta4 keep in the same way, and `instructions/claude` one
+  /// of `instructions`, which those up to beta10 keep so.
   private mutating func readChoices(
     _ stored: [String: String], compositeChild: String?, goalEvaluator: String?
   ) {
@@ -212,6 +217,10 @@ public struct NodSettings: Codable, Equatable, Sendable {
       guard let slash = key.firstIndex(of: "/") else { continue }
       if key[..<slash] == Self.startKey {
         savedStarts[String(key[key.index(after: slash)...])] = model
+        continue
+      }
+      if key[..<slash] == Self.instructionsKey {
+        instructions[String(key[key.index(after: slash)...])] = model
         continue
       }
       var choices = choicesByEngine[String(key[..<slash])] ?? NodModelChoices()
@@ -236,6 +245,7 @@ public struct NodSettings: Codable, Equatable, Sendable {
       stored["\(engine)/\(Self.compositeChildKey)"] = choices.compositeChild
       stored["\(engine)/\(Self.goalEvaluatorKey)"] = choices.goalEvaluator
     }
+    for (source, word) in instructions { stored["\(Self.instructionsKey)/\(source)"] = word }
     for (loopType, start) in savedStarts { stored["\(Self.startKey)/\(loopType)"] = start }
     return stored
   }
