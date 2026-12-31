@@ -483,6 +483,7 @@ private actor AppDaemonConnection {
           continuation.resume(throwing: OrchestratorClientError.connectFailed(errno: errno))
           return
         }
+        UnixSocketByteStream.armAgainstSIGPIPE(fd)
 
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
