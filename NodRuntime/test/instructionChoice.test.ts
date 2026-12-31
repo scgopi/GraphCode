@@ -479,6 +479,24 @@ describe("an engine that goes on with its old conversation", () => {
     expect(c.of("activity").map(({ line }) => line).join()).not.toMatch(/instruction/i);
   });
 
+  test("keeps the size that was picked, and leaves what the old conversation waited for", async () => {
+    const { stateDir, again } = await begun();
+    const file = join(stateDir, "conversation.json");
+    const before = saved(stateDir);
+    const sized = (engine: FakeEngine) => void Object.assign(engine, { setContext: async () => {} });
+    const open = async (more: object, choice: InstructionChoice) => {
+      writeFileSync(file, JSON.stringify({ ...before, ...more }));
+      return (await again(choice, sized, { context: "short", level: "low" })).engine;
+    };
+    const waiting = { chosenModel: "picked", pickedContext: "short", context: "long", modelBefore: { model: "old", isOpen: false } };
+    const anew = await open(waiting, { claude: false });
+    expect([anew.starts, anew.started]).toMatchObject([[undefined], { model: "picked", context: "short" }]);
+    const old = await open(waiting, {});
+    expect([old.starts, old.started]).toMatchObject([[before.conversationID], { model: "old", context: "long" }]);
+    await open({}, { claude: false });
+    expect([saved(stateDir).pickedLevel, saved(stateDir).pickedContext]).toEqual([undefined, undefined]);
+  });
+
   test("a Codex chat of an earlier release is told of the Codex file once, in its old conversation", async () => {
     const { id, stateDir, again } = await begun({}, "codex");
     const file = join(stateDir, "conversation.json");
