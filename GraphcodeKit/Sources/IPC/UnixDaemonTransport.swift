@@ -364,10 +364,12 @@ import Foundation
         }
         isClosed = true
         stateLock.unlock()
-        if let outbound, !closesDescriptorOnClose {
-          outbound.closeAndWait()
-        } else if buffersWrites {
-          OutboundChannels.close(stream.fileDescriptor)
+        if let outbound {
+          if closesDescriptorOnClose {
+            OutboundChannels.close(outbound)
+          } else {
+            outbound.closeAndWait()
+          }
         } else {
           stream.closeSync()
         }
