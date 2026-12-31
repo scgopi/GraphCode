@@ -53,6 +53,13 @@ interface ActiveTurn {
   waitsSince?: number;
   out: ReturnType<typeof Promise.withResolvers<void>>;
   stopped: AbortController;
+  /** Those of them that Copilot has not even answered for. */
+  onTheWay: Set<string>;
+  /** Copilot had ended its turn before it got what is on the way. It begins one of its own with that. */
+  isIdle: boolean;
+  idleLimit?: ReturnType<typeof setTimeout>;
+  /** What Copilot heard since then, until it begins. */
+  heardIdle: string[];
   resolve: (result: TurnResult) => void;
 }
 
@@ -86,6 +93,8 @@ export interface CopilotEngineOptions {
   hungServers?: string;
   /** A folder of Nod's own for the hooks in the person's Copilot settings. Without it only their hook files run. */
   settingsHooks?: string;
+  /** How long Copilot has, after its turn, to get a message that is on its way. To begin with it, it has twelve times that. */
+  beginsWithinMs?: number;
   /** Opens a sign-in page. */
   openPage?: (address: string) => void;
   signInWaits?: ToolServersOptions["waits"];
@@ -416,7 +425,7 @@ export class CopilotEngine implements Engine {
     this.mark = undefined;
     this.answered = [];
     return new Promise<TurnResult>((resolve) => {
-      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], isOut: false, waitsSince: Date.now(), out: Promise.withResolvers(), stopped: new AbortController(), resolve };
+      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], isOut: false, waitsSince: Date.now(), out: Promise.withResolvers(), stopped: new AbortController(), onTheWay: new Set(), isIdle: false, heardIdle: [], resolve };
       this.turn = turn;
       const send = () =>
         void session
@@ -437,7 +446,12 @@ export class CopilotEngine implements Engine {
       return;
     }
     if (!this.turn) return;
-    await this.session?.abort().catch(() => {});
+    const { turn } = this;
+    const aborted = this.session?.abort().catch(() => {});
+    if (!turn.isIdle) return void (await aborted);
+    // The end of the turn sends what comes next, and an abort after it would hit that.
+    await Promise.race([aborted, new Promise((resolve) => setTimeout(resolve, 2000))]);
+    if (this.turn === turn && turn.isIdle) this.finishTurn();
   }
 
   async setModel(model: string): Promise<void> {
@@ -560,18 +574,44 @@ export class CopilotEngine implements Engine {
     const prompt = turn?.interrupted ? undefined : turn?.callbacks.takeSteer("person");
     if (!turn || !session || !prompt) return;
     turn.unheard.push(prompt);
-    await session.send({ prompt, mode: "immediate" }).catch(() => {
-      if (heard(turn, prompt)) turn.callbacks.notTaken?.(prompt, false);
-    });
+    turn.onTheWay.add(prompt);
+    await session.send({ prompt, mode: "immediate" }).then(
+      () => {
+        turn.onTheWay.delete(prompt);
+        // Nothing follows when Copilot let it fall with the turn.
+        if (turn.isIdle) this.limitIdle(turn);
+      },
+      () => {
+        turn.onTheWay.delete(prompt);
+        if (heard(turn, prompt)) turn.callbacks.notTaken?.(prompt, false);
+        if (this.turn === turn && turn.isIdle && turn.unheard.length + turn.heardIdle.length === 0) this.finishTurn();
+      },
+    );
+  }
+
+  private begins(turn: ActiveTurn | undefined): void {
+    if (!turn?.heardIdle.length) return;
+    clearTimeout(turn.idleLimit);
+    turn.isIdle = false;
+    turn.heardIdle = [];
+  }
+
+  private limitIdle(turn: ActiveTurn): void {
+    clearTimeout(turn.idleLimit);
+    // It can hold a message it has got while a tool server starts.
+    const limit = (this.options.beginsWithinMs ?? 5000) * (turn.heardIdle.length > 0 ? 12 : 1);
+    turn.idleLimit = setTimeout(() => this.turn === turn && turn.isIdle && this.finishTurn(), limit);
   }
 
   private finishTurn(failure?: EngineFailure): void {
     const turn = this.turn;
     if (!turn) return;
+    clearTimeout(turn.idleLimit);
     this.turn = undefined;
     turn.stopped.abort();
     turn.out.resolve();
-    for (const prompt of turn.unheard.splice(0).reverse()) turn.callbacks.notTaken?.(prompt, failure === undefined);
+    for (const prompt of turn.unheard.splice(0).reverse()) turn.callbacks.notTaken?.(prompt, failure === undefined && !turn.onTheWay.has(prompt));
+    if (!turn.interrupted) for (const prompt of turn.heardIdle.reverse()) turn.callbacks.notTaken?.(prompt, false);
     turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted });
   }
 
@@ -654,6 +694,7 @@ export class CopilotEngine implements Engine {
         return;
       }
       case "assistant.turn_start":
+        this.begins(turn);
         if (turn) {
           turn.isOut = true;
           turn.waitsSince = undefined;
@@ -665,15 +706,20 @@ export class CopilotEngine implements Engine {
         return;
       case "user.message":
         if (turn) this.mark ??= event.id;
-        if (turn) heard(turn, event.data.content);
+        if (turn && heard(turn, event.data.content) && turn.isIdle) {
+          turn.heardIdle.push(event.data.content);
+          this.limitIdle(turn);
+        }
         return;
       case "assistant.message_delta": {
+        this.begins(turn);
         const id = String(data.messageId);
         turn?.streamed.add(id);
         turn?.callbacks.text(id, String(data.deltaContent ?? ""), false);
         return;
       }
       case "assistant.reasoning_delta": {
+        this.begins(turn);
         const id = String(data.reasoningId);
         turn?.streamed.add(id);
         turn?.callbacks.thinking(id, String(data.deltaContent ?? ""), false);
@@ -687,6 +733,7 @@ export class CopilotEngine implements Engine {
       }
       case "assistant.message": {
         if (!turn) return;
+        this.begins(turn);
         const id = String(data.messageId);
         const content = String(data.content ?? "");
         if (!turn.streamed.has(id) && content) turn.callbacks.text(id, content, false);
@@ -695,6 +742,7 @@ export class CopilotEngine implements Engine {
         return;
       }
       case "tool.execution_start": {
+        this.begins(turn);
         const id = String(data.toolCallId);
         const name = String(data.toolName ?? "tool");
         this.tools.set(id, { name, at: Date.now() });
@@ -759,6 +807,12 @@ export class CopilotEngine implements Engine {
       }
       case "session.idle":
         if (turn && data.aborted === true) turn.interrupted = true;
+        if (turn && !turn.interrupted && !turn.failure && turn.unheard.length > 0) {
+          turn.isIdle = true;
+          turn.waitsSince = Date.now();
+          this.limitIdle(turn);
+          return;
+        }
         this.finishTurn();
         return;
     }
