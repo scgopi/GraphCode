@@ -62,7 +62,7 @@ function setUp(calls: (Call | string)[], options: Partial<CopilotEngineOptions> 
 test("no server is switched on before the session can take it", async () => {
   const ready = Promise.withResolvers<void>();
   const switchedOn: string[] = [];
-  const engine = new CopilotEngine({}) as any;
+  const engine = new CopilotEngine({ serverWaits: { first: 50 } }) as any;
   engine.config = { mcp: { disabledServers: ["mine"] } };
   engine.use({
     on: () => {},
