@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { ConversationLost, type Engine, type EngineFailure, type EngineSession, type EngineStart, type ModelListing, type TurnCallbacks, type TurnResult } from "./engine";
 import type { NodAttachment, NodEffort, NodEngineKind } from "./protocol";
+import type { LeftOut } from "./instructionChoice";
 import type { McpMount } from "./mcpServers";
 import { supportDirectory } from "./settings";
 import { withDefaultLevel } from "./level";
@@ -182,6 +183,7 @@ export abstract class InstalledEngine implements Engine {
   abstract readonly canFork: boolean;
   readonly reportsHelpers: boolean = false;
   readonly countsTokens = true;
+  leftOut?: LeftOut;
   mark?: string;
   endMark?: string;
   protected model = "default";

@@ -69,6 +69,13 @@ graphcode-nod --node <uuid> [--cwd <dir>] --engine claude|copilot|codex|opencode
   is told that they are not available.
 - `graphcode-nod --engines` prints `{"engines":[{engine, isInstalled, isSignedIn, version?,
   fit?, problem?, models[]}]}` for these programs.
+- `graphcode-nod --instructions` prints `{"instructions":[{source, path, isThere, problems[], note?,
+  others?}]}`: the person's instruction files in the order they are loaded, and what is wrong with
+  one, for Settings. Which of them a chat loads is `instructions/<source>` in
+  `nod.modelsByLoopType`, where `off` means not; `project` stands for the project's own. It counts from
+  the next start of a chat. Claude is then told to read its prompt anew. A Codex conversation keeps
+  its words, so when one of them was switched off the chat goes on in a new one, which is told
+  what was said.
 - `graphcode-nod --program` prints which Nod this is: a name made from its sources, the same for
   the Mac and Linux builds of one release. When a newer one has taken its
   place on the disk, a chat goes over to it between two turns, in the same process.
@@ -91,7 +98,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 
 | type | fields | notes |
 |---|---|---|
-| `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode` `antigravity`), `model`, `conversationID`, `resumed`, `sameRun?`, `program?`, `renews?`, `instructions?` (`path`, `problem?`, `isUnused?`) | first line of every run. `program` is what `graphcode-nod --program` prints: chats of releases up to 0.1.94-beta5 have none. With `renews` this Nod lets the installed one take over its own process between two turns; graphcoded ends and restarts an earlier one while it is idle, and the app does before a message. With `sameRun` the process goes on, with another conversation (`startFresh`, `editMessage`) or another Nod, and what was always allowed still holds. `instructions` are the person's own files that go along with this chat, from their home folder (`AGENTS.md` of GraphCode's folder, `~/.claude/CLAUDE.md` with its imports, `~/.copilot/copilot-instructions.md`); one with a `problem` is not all used, or not at all (`isUnused`). A chat of Claude or Codex goes on with those it began with, and a copy of one names none |
+| `sessionStarted` | `engine` (`claude` `copilot` `codex` `opencode` `antigravity`), `model`, `conversationID`, `resumed`, `sameRun?`, `program?`, `renews?`, `instructions?` (`path`, `problem?`, `isUnused?`) | first line of every run. `program` is what `graphcode-nod --program` prints: chats of releases up to 0.1.94-beta5 have none. With `renews` this Nod lets the installed one take over its own process between two turns; graphcoded ends and restarts an earlier one while it is idle, and the app does before a message. With `sameRun` the process goes on, with another conversation (`startFresh`, `editMessage`) or another Nod, and what was always allowed still holds. `instructions` are the person's own files that go along with this chat, from their home folder (`AGENTS.md` of GraphCode's folder, `~/.claude/CLAUDE.md` with its imports, `~/.copilot/copilot-instructions.md`, and in chats of Codex and Antigravity `~/.codex/AGENTS.md` or `~/.gemini/GEMINI.md`); the app does not show them. One with a `problem` is not all used, or not at all (`isUnused`). A chat of Claude or Codex goes on with those it began with, and a copy of one names none |
 | `turnStarted` | `turn`, `origin` (`user` `queue` `steer` `handoff` `mail` `timer` `goalCheck`), `messageID?` | `messageID` is the first `userMessage` it answers; absent up to 0.1.94-beta5 and when Nod itself began the turn |
 | `userMessage` | `id`, `text`, `delivery` (`queue`/`steer`), `attachments[]`, `fromNodeID?` | echoed when the runtime accepts it. One with `steer` outside a turn was sent and goes along with the next |
 | `assistantText` | `turn`, `messageID`, `delta`, `final` | deltas with one `messageID` concatenate |

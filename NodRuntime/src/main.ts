@@ -13,7 +13,8 @@ import { anthropicAPIKey, githubToken, hostCopilotEnvironment } from "./credenti
 import type { Engine } from "./engine";
 import { readBrief } from "./brief";
 import { EventLog } from "./eventLog";
-import { homePlace } from "./homeWords";
+import { homedir } from "node:os";
+import { homePlace, instructionRows } from "./homeWords";
 import { engineState, isInstalledKind, programs, type InstalledEngine, type InstalledEngineOptions, type InstalledKind } from "./installedEngine";
 import { listed } from "./level";
 import { ALONE_MS, applyWhole, FIRST_MS, keep, readLoginVariables, takeVariables } from "./loginVariables";
@@ -36,7 +37,8 @@ graphcode-nod -p <prompt> [--engine claude|copilot|codex|opencode|antigravity] [
 graphcode-nod --list-models [--engine claude|copilot]     # JSON: the models this account may use, their levels, and what is left of its plan
 graphcode-nod --program     # which Nod this is, as in the sessionStarted of its chats
 graphcode-nod --login-variables     # JSON: what the login shell sets, for the launcher to hand on; keeps a copy without secrets
-graphcode-nod --engines     # JSON: the installed programs Nod can run, whether they are signed in, and their models`;
+graphcode-nod --engines     # JSON: the installed programs Nod can run, whether they are signed in, and their models
+graphcode-nod --instructions  # JSON: the person's instruction files, whether they are there, and what is wrong with one`;
 
 const loopTypes = new Set(["main", "goal", "timed", "turn", "composite"]);
 
@@ -150,6 +152,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
       print: { type: "string", short: "p" },
       "list-models": { type: "boolean" },
       engines: { type: "boolean" },
+      instructions: { type: "boolean" },
       "login-variables": { type: "boolean" },
       program: { type: "boolean" },
       check: { type: "boolean" },
@@ -181,6 +184,12 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const request = asked({ engine: values.engine ?? (needsPerson && values.print !== undefined ? settings.loopEngine : undefined), model: values.model, level: values.level }, settings);
   const engineKind = request.engine;
   if (!isEngineKind(engineKind)) throw new Error(`unknown engine ${engineKind}`);
+
+  if (values.instructions) {
+    const support = supportDirectory();
+    process.stdout.write(JSON.stringify({ instructions: instructionRows({ home: homedir(), support }, settings.instructions) }) + "\n");
+    return 0;
+  }
 
   if (values.engines) {
     const states = Object.entries(isHost() ? {} : installed).map(async ([kind, make]) => {

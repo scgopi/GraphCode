@@ -272,13 +272,6 @@ final class NodRowBuilder {
     if let notice = notice, !transcript.turns.isEmpty {
       header.append(NodRow(id: "notice", turn: 0, gap: NodTokens.Space.l, content: .note(notice)))
     }
-    let instructions = NodInstructionWords.lines(transcript.session?.instructions ?? [])
-    if !instructions.isEmpty, !transcript.turns.isEmpty {
-      header.append(
-        NodRow(
-          id: "instructions", turn: 0, gap: NodTokens.Space.l,
-          content: .note(instructions.joined(separator: "\n"))))
-    }
     return header
   }
 

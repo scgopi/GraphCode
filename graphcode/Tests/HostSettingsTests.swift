@@ -18,7 +18,7 @@ struct HostSettingsTests {
   ]
   private static let nodSent: Set<String> = Set(nodModels).union([
     "shell", "network", "editsInWorktree", "editsOutsideWorktree", "messagesOtherLoops",
-    "spendCapUSD", "levelsByLoopType",
+    "spendCapUSD", "levelsByLoopType", "instructions",
   ])
   /// Those of GitHub Copilot, out of `choicesByEngine`.
   private static let nodModels = ["modelsByLoopType", "compositeChildModel", "goalEvaluatorModel"]
