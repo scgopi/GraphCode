@@ -353,17 +353,26 @@ extension NodTranscript.Turn {
     }
   }
 
-  /// Nod reads what the person sent at its next step, and edits under review hold that back.
-  func waitsForReview(_ message: NodEvent.UserMessage) -> Bool {
-    guard isRunning, !message.isFromOthers else { return false }
-    for item in items {
+  /// Every provider hands a message over after a tool's result, and asks its model again only
+  /// when none of the tools it runs together is left.
+  mutating func readIfStepIsOver() {
+    guard !unread.isEmpty else { return }
+    let isInStep = items.contains { item in
       switch item {
-      case .hunk(let card) where card.decision == nil: return true
-      case .steer(let steer) where steer.id == message.id: return false
-      default: continue
+      case .tool(let card): return card.result == nil
+      case .hunk(let card): return card.decision == nil
+      default: return false
       }
     }
-    return false
+    if !isInStep { unread = [] }
+  }
+
+  /// Edits under review hold back what the person sent.
+  func waitsForReview(_ message: NodEvent.UserMessage) -> Bool {
+    guard isRunning, !message.isFromOthers, unread.contains(message.id) else { return false }
+    return items.contains { item in
+      if case .hunk(let card) = item { return card.decision == nil } else { return false }
+    }
   }
 
   /// Nobody waits for an answer once the turn is over. A stop denies what was open just

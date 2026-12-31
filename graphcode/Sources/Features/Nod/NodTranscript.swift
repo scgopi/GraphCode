@@ -27,6 +27,8 @@ struct NodTranscript: Equatable {
     var startedAt: Date
     var prompt: NodEvent.UserMessage?
     var items: [Item] = []
+    /// Sent into this turn, and not read by Nod yet.
+    var unread: Set<String> = []
     var ended: NodEvent.TurnEnded?
     var endedAt: Date?
     /// Closed by the next turn starting without ever writing `turnEnded` — the runtime was
@@ -393,6 +395,7 @@ extension NodTranscript {
       item = .tool(card)
       return true
     }
+    if let index = turns.indices.last { turns[index].readIfStepIsOver() }
   }
 
   private mutating func resolveHunk(_ resolved: NodEvent.HunkResolved) {
@@ -414,6 +417,7 @@ extension NodTranscript {
   private mutating func receive(_ message: NodEvent.UserMessage) {
     if message.delivery == .steer, let index = runningTurnIndex {
       turns[index].items.append(.steer(message))
+      turns[index].unread.insert(message.id)
       return
     }
     if let index = runningTurnIndex, turns[index].prompt == nil,

@@ -239,10 +239,23 @@ struct NodPromptOfTurnTests {
   @Test
   func whatIsSentDuringAReviewSaysThatItWaits() {
     var log = NodLog(startingAt: Date())
+    func waiting() -> [String] {
+      NodRowBuilder().allRows(
+        NodRowInput(transcript: log.transcript, hasAfterTurn: false, style: NodMarkdownStyle())
+      ).compactMap { row in
+        guard case .sent(let message, _, true) = row.content else { return nil }
+        return message.id
+      }
+    }
     log.session()
     log.user("go", id: "me1")
     log.turn(1)
-    log.user("before", id: "me2", delivery: "steer")
+    log.user("read", id: "me2", delivery: "steer")
+    log.tool("t1", turn: 1, tool: "Read", title: "Read a.swift")
+    log.user("before the edit is there", id: "me2b", delivery: "steer")
+    log.tool("t2", turn: 1, tool: "Edit", title: "Edit a.swift", status: nil)
+    log.tool("t3", turn: 1, tool: "Read", title: "Read, in the same step")
+    #expect(waiting() == [])
     for id in ["h1", "h2"] {
       log.hunk(id, turn: 1, file: "a.swift", header: "", diff: "+x", added: 1, removed: 0)
     }
@@ -253,19 +266,12 @@ struct NodPromptOfTurnTests {
         "id": "loop1", "text": "[mail] hi", "delivery": "steer", "attachments": [],
         "fromNodeID": UUID().uuidString,
       ])
-    func waiting() -> [String] {
-      NodRowBuilder().allRows(
-        NodRowInput(transcript: log.transcript, hasAfterTurn: false, style: NodMarkdownStyle())
-      ).compactMap { row in
-        guard case .sent(let message, _, true) = row.content else { return nil }
-        return message.id
-      }
-    }
-    #expect(waiting() == ["me3"])
+    #expect(waiting() == ["me2b", "me3"])
     log.add("hunkResolved", ["hunkID": "h1", "decision": "accept"])
-    #expect(waiting() == ["me3"])
+    #expect(waiting() == ["me2b", "me3"])
     log.add("hunkResolved", ["hunkID": "h2", "decision": "accept"])
     #expect(waiting() == [])
+    log.add("toolResult", ["callID": "t2", "status": "ok", "summary": ""])
     log.hunk("h3", turn: 1, file: "b.swift", header: "", diff: "+y", added: 1, removed: 0)
     #expect(waiting() == [])
     log.user("again", id: "me4", delivery: "steer")
