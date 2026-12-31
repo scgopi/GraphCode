@@ -165,7 +165,7 @@ extension CLISessionBackend {
       },
       sendInput: { node, text, projectPath in
         if kind == .nod, let delivered = await NodSessionLog.deliver(text, to: node) {
-          return delivered ? .typed : .notTyped
+          return delivered
         }
         return await ZmxSessionLauncher.send(text, to: node, projectPath: projectPath)
       },
@@ -397,10 +397,9 @@ extension CLISessionBackend {
   /// waiting at most. `nil` leaves the heartbeat to `deliverMessage`.
   public static let deliverHeartbeat:
     @Sendable (LoopNode, String, String?) async -> MessageDelivery? = { node, text, path in
-      guard node.backend == .nod, RemoteProjectLocation.parse(projectPath: path ?? "") == nil,
-        let delivered = await NodSessionLog.deliver(text, to: node, origin: .timer)
+      guard node.backend == .nod, RemoteProjectLocation.parse(projectPath: path ?? "") == nil
       else { return nil }
-      return delivered ? .typed : .notTyped
+      return await NodSessionLog.deliver(text, to: node, origin: .timer)
     }
 
   /// The usage-reading hook `GraphStore` is wired with.

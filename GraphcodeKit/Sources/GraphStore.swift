@@ -124,6 +124,16 @@ public actor GraphStore {
   private let onAttachedClients: (@Sendable (LoopNode, String?) async -> Int?)?
   private let onRestsAtPrompt: (@Sendable (LoopNode, String?) async -> Bool)?
   private let onResumeSession: (@Sendable (LoopNode, String?) async -> Bool)?
+
+  public enum Revival: Sendable {
+    case resumed
+    case nothingToResume
+    case failed
+  }
+  /// Resumes the earlier conversation of a loop that a human attends, or starts nothing.
+  private let onReviveSession: (@Sendable (LoopNode, String?) async -> Revival)?
+  /// Whether the session's screen asks something that Enter would answer.
+  private let onShowsDialog: (@Sendable (LoopNode, String?) async -> Bool)?
   private let onResolvedSessionGrace: (@Sendable () -> Duration?)?
   private let onReadActivity: (@Sendable (LoopNode, String?) async -> String?)?
   /// What a working session has narrated, folded into `LoopNode.summary`. `nil` when
@@ -306,12 +316,27 @@ public actor GraphStore {
     /// had it been gone: if the session turns out to be definitely absent by the time the
     /// drain reaches it, the drain resumes it (once) and keeps the message for it.
     var resumesIfAbsent: Bool = false
+    /// Addressed to this loop alone by a person or a peer.
+    var isDirect: Bool = false
   }
 
   private var pendingFollowUps: [PendingFollowUp]
   /// Messages from other machines on their way into a session, and which of them have a task.
   private var savedSends: [SavedMail.Send]
   private var startedSends: Set<UUID> = []
+  /// The `savedSends` that found no session. They wait for one, in order (`typeHeld`).
+  private var heldSends: Set<UUID> = []
+  private var heldSenders: [UUID: UUID] = [:]
+  private var heldTries: [UUID: (count: Int, next: Task<Void, Never>?)] = [:]
+  private var hasHeldMail = false
+  /// Accepted and not yet typed. Once one has to wait, those behind it join it on the disk.
+  private var acceptedSends: [(send: SavedMail.Send, sender: UUID?)] = []
+  /// The same for finished loops, whose sessions are woken for a message.
+  private var acceptedForFinished: [SavedMail.Send] = []
+  /// What is being typed at this moment, by loop. Whether it arrived is not known yet.
+  private var beingTyped: [UUID: String] = [:]
+  private enum Ending { case typesNoMore, isSaved }
+  private var ending: Ending?
   private var unrecordedRelayed: [SavedMail.Relayed]
   /// The mail in the newest save asked for, of either kind.
   private var writtenMail: SavedMail
@@ -535,6 +560,8 @@ public actor GraphStore {
     onAttachedClients: (@Sendable (LoopNode, String?) async -> Int?)? = nil,
     onRestsAtPrompt: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onResumeSession: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
+    onReviveSession: (@Sendable (LoopNode, String?) async -> Revival)? = nil,
+    onShowsDialog: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onSpawnIntoProject: (@Sendable (String, NodeDraft) -> Void)? = nil,
     onAppendMemory: (@Sendable (UUID, String) -> Void)? = nil,
     onRemoveMemory: (@Sendable (UUID) -> Void)? = nil,
@@ -620,6 +647,8 @@ public actor GraphStore {
     self.onAttachedClients = onAttachedClients
     self.onRestsAtPrompt = onRestsAtPrompt
     self.onResumeSession = onResumeSession
+    self.onReviveSession = onReviveSession
+    self.onShowsDialog = onShowsDialog
     self.onResolvedSessionGrace = onResolvedSessionGrace
     self.onSessionAlive = onSessionAlive
     self.onSessionLiveness = onSessionLiveness
@@ -772,7 +801,11 @@ public actor GraphStore {
       if let liveness { known = liveness } else { known = await sessionLiveness(of: target) }
       if known == .unknown { return .deferredUnknown }
     }
-    switch await onDeliverMessage(target, message, effectPath) {
+    if ending == .isSaved { return .failed }
+    beingTyped[target.id] = message
+    let delivery = await onDeliverMessage(target, message, effectPath)
+    beingTyped.removeValue(forKey: target.id)
+    switch delivery {
     case .typed: return .delivered
     case .maybeTyped: return .maybe
     case .notTyped: break
@@ -1528,6 +1561,53 @@ public actor GraphStore {
       onGraphChanged?(final)
     }
     isDone = true
+  }
+
+  /// The daemon was told to end, as at every update. What is being typed may arrive, nothing
+  /// else is begun, and all that was accepted is saved for the next daemon.
+  func prepareToEnd(within limit: Duration) async {
+    guard !isRetired, ending == nil else { return }
+    let deadline = ContinuousClock.now + limit
+    ending = .typesNoMore
+    work.close()
+    while !(sessionTyping.isEmpty && drainOwner == nil && beingTyped.isEmpty),
+      ContinuousClock.now < deadline
+    {
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+    ending = .isSaved
+    for (nodeID, text) in beingTyped { noteCutOff(text, to: nodeID) }
+    let rest = acceptedSends.map(\.send) + acceptedForFinished
+    acceptedSends = []
+    acceptedForFinished = []
+    await saveForNextStart(rest)
+  }
+
+  /// Typing it again could say it twice, so the loop reads it in its memory instead.
+  private func noteCutOff(_ text: String, to nodeID: UUID) {
+    if let followUp = drainInFlight, followUp.nodeID == nodeID, followUp.text == text {
+      drainInFlight = nil
+      return keepMaybeTyped(followUp)
+    }
+    let isIt: (SavedMail.Send) -> Bool = { $0.nodeID == nodeID && $0.text == text }
+    if let index = acceptedSends.firstIndex(where: { isIt($0.send) }) {
+      acceptedSends.remove(at: index)
+    } else if let index = acceptedForFinished.firstIndex(where: isIt) {
+      acceptedForFinished.remove(at: index)
+    } else if let send = savedSends.first(where: isIt) {
+      forgetHeld(send)
+    } else {
+      return
+    }
+    recordMemory(nodeID, "\(Self.mayBeThereTwice): \(text)")
+  }
+
+  private func saveForNextStart(_ sends: [SavedMail.Send]) async {
+    for send in sends where !savedSends.contains(where: { $0.id == send.id }) {
+      savedSends.append(send)
+    }
+    if !queuedMail.isEmpty { hasHeldMail = true }
+    await secureQueuedMail()
   }
 
   private var unsettled: [String] {
@@ -2615,6 +2695,10 @@ public actor GraphStore {
     // The poll that just learned a target went idle is the natural moment to hand it
     // what was waiting on exactly that.
     await drainPendingFollowUps()
+    for id in Set(savedSends.map(\.nodeID))
+    where hasHeld(id) && sessionTyping[id] == nil && Self.isLive(graph.nodes[id: id]?.presence) {
+      typeInTurn(id) { await $0.typeHeld(id) }
+    }
     guard changed else { return }
     if titlePersisted {
       await broadcast()
@@ -3370,6 +3454,7 @@ public actor GraphStore {
   private func resumeResolvedSession(_ nodeID: UUID) async {
     if let node = graph.nodes[id: nodeID], !node.isResolved {
       await ensureChatSession(node)
+      if hasHeld(nodeID) { typeInTurn(nodeID) { await $0.typeHeld(nodeID, isAsked: true) } }
       return
     }
     guard var node = graph.nodes[id: nodeID], node.isResolved, node.state != .stopped,
@@ -3436,6 +3521,10 @@ public actor GraphStore {
       nodeID,
       "zmx could not tell whether this loop's session is running — \(what) is held and will be retried"
     )
+  }
+
+  private var isRemoteProject: Bool {
+    RemoteProjectLocation.parse(projectPath: effectPath) != nil
   }
 
   private func launchesWhenOpened(_ node: LoopNode) -> Bool {
@@ -3917,6 +4006,8 @@ public actor GraphStore {
     let downstream = Set(graph.edges.filter { $0.from == node.id }.map(\.to))
     graph.edges.removeAll { $0.from == node.id || $0.to == node.id }
     graph.nodes.remove(id: node.id)
+    heldTries.removeValue(forKey: node.id)?.next?.cancel()
+    savedSends.filter { $0.nodeID == node.id && heldSends.contains($0.id) }.forEach(forgetHeld)
     cancelGoalPoller(node.id)
     cancelHeartbeat(node.id)
     cancelTitleLaunchHold(for: node.id)
@@ -4557,7 +4648,9 @@ public actor GraphStore {
         let target = graph.nodes[id: edge.to]
       else { continue }
 
-      if let refusal = MessageBus.deliverability(to: target) {
+      let refusal = MessageBus.deliverability(to: target)
+      let waitsForAnswer = refusal == .targetBusyWithACheck && waitsForSession(target.id)
+      if let refusal, !waitsForAnswer {
         undeliveredMessages.append((edgeID, refusal))
         continue
       }
@@ -4568,8 +4661,15 @@ public actor GraphStore {
         undeliveredMessages.append((edgeID, .emptyMessage))
         continue
       }
-      switch await deliverToSession(target, text) {
-      case .delivered: break
+      let outcome: DeliveryOutcome?
+      if waitsForAnswer {
+        queueUntilIdle(text, for: target.id)
+        outcome = nil
+      } else {
+        outcome = await deliverOrHold(text, to: target)
+      }
+      switch outcome {
+      case .delivered, nil: break
       case .maybe: recordMemory(target.id, "\(Self.mayBeThereTwice): \(text)")
       case .failed, .deferredUnknown:
         undeliveredMessages.append((edgeID, .transportFailed))
@@ -4701,12 +4801,17 @@ public actor GraphStore {
       }
       let message = "[graphcode] " + parts.joined(separator: " ")
 
-      var outcome = DeliveryOutcome.failed
-      if MessageBus.deliverability(to: target) == nil {
-        outcome = await deliverToSession(target, message)
+      var outcome: DeliveryOutcome? = .failed
+      let refusal = MessageBus.deliverability(to: target)
+      if refusal == nil {
+        outcome = await deliverOrHold(message, to: target)
+      } else if refusal == .targetBusyWithACheck, waitsForSession(target.id) {
+        queueUntilIdle(message, for: target.id)
+        outcome = nil
       }
       // Staged, not dropped: the wake digest carries it into the next session.
       switch outcome {
+      case nil: break
       case .delivered: recordMemory(target.id, "delivered: \(message)")
       case .maybe: recordMemory(target.id, "\(Self.mayBeThereTwice): \(message)")
       case .failed, .deferredUnknown:
@@ -4731,13 +4836,21 @@ public actor GraphStore {
     }
   }
 
+  private func queueUntilIdle(_ message: String, for nodeID: UUID) {
+    hasHeldMail = true
+    appendPendingFollowUp(
+      PendingFollowUp(id: UUID(), nodeID: nodeID, text: message, watchedPostID: nil))
+  }
+
   private func drainPendingNudges() async {
     while !pendingNudges.isEmpty {
       let (nodeID, text) = pendingNudges.removeFirst()
-      guard let target = graph.nodes[id: nodeID],
-        MessageBus.deliverability(to: target) == nil
-      else { continue }
-      _ = await deliverToSession(target, text)
+      guard let target = graph.nodes[id: nodeID] else { continue }
+      switch MessageBus.deliverability(to: target) {
+      case nil: _ = await deliverOrHold(text, to: target)
+      case .targetBusyWithACheck where waitsForSession(nodeID): queueUntilIdle(text, for: nodeID)
+      default: continue
+      }
     }
     while !pendingResolutionNudges.isEmpty {
       let (nodeID, text) = pendingResolutionNudges.removeFirst()
@@ -4792,7 +4905,8 @@ public actor GraphStore {
     if followUp, deliversLater(to: target) {
       appendPendingFollowUp(
         PendingFollowUp(
-          id: UUID(), nodeID: nodeID, text: message, watchedPostID: watchedPostID))
+          id: UUID(), nodeID: nodeID, text: message, watchedPostID: watchedPostID,
+          isDirect: watchedPostID == nil))
       markRelayed()
       return
     }
@@ -4840,7 +4954,7 @@ public actor GraphStore {
           + "it will read it when it next wakes")
       return
     }
-    await typeAfterAcknowledging(message, to: target, resolved: false)
+    await typeAfterAcknowledging(message, to: target, resolved: false, from: senderID)
   }
 
   /// A remote project's sessions are invisible to the local `zmx ls`, which answers absent
@@ -4876,7 +4990,8 @@ public actor GraphStore {
   /// order between them, and nothing the parent could wait on. Its parent does not
   /// acknowledge early either, so inline costs nothing that was ever saved.
   private func typeAfterAcknowledging(
-    _ message: String, to target: LoopNode, resolved: Bool, mayWake: Bool = false
+    _ message: String, to target: LoopNode, resolved: Bool, mayWake: Bool = false,
+    from senderID: UUID? = nil
   ) async {
     let context = DaemonRequestContext.fields
     guard subGraphDepth == 0 else {
@@ -4884,28 +4999,68 @@ public actor GraphStore {
         message, to: target.id, resolved: resolved, mayWake: mayWake, context: context)
       return
     }
-    let previous = sessionTyping[target.id]?.task
+    let send = SavedMail.Send(message, to: target.id, isBroadcast: resolved && !mayWake)
+    guard ending != .isSaved else { return await saveForNextStart([send]) }
+    guard !resolved else {
+      acceptedForFinished.append(send)
+      typeInTurn(target.id) {
+        guard $0.ending == nil else { return }
+        await $0.typeLogged(
+          message, to: target.id, resolved: true, mayWake: mayWake, context: context, saved: send)
+        $0.acceptedForFinished.removeAll { $0.id == send.id }
+      }
+      return
+    }
+    if hasHeld(target.id), !acceptedSends.contains(where: { $0.send.nodeID == target.id }),
+      waitsForSession(target.id)
+    {
+      await hold(send, from: senderID)
+    } else {
+      acceptedSends.append((send, senderID))
+    }
+    typeInTurn(target.id) {
+      guard $0.ending == nil else { return }
+      guard $0.acceptedSends.contains(where: { $0.send.id == send.id }) else {
+        return await $0.typeHeld(target.id, isAsked: true)
+      }
+      await $0.typeLogged(
+        message, to: target.id, resolved: false, mayWake: mayWake, context: context,
+        from: senderID, saved: send)
+      $0.acceptedSends.removeAll { $0.send.id == send.id }
+    }
+  }
+
+  private func typeInTurn(
+    _ nodeID: UUID, _ body: @escaping @Sendable (isolated GraphStore) async -> Void
+  ) {
+    let previous = sessionTyping[nodeID]?.task
     let token = UUID()
     let task = Task { [self] in
       await previous?.value
-      await typeLogged(
-        message, to: target.id, resolved: resolved, mayWake: mayWake, context: context)
-      if sessionTyping[target.id]?.token == token {
-        sessionTyping.removeValue(forKey: target.id)
+      await body(self)
+      if sessionTyping[nodeID]?.token == token {
+        sessionTyping.removeValue(forKey: nodeID)
       }
-      if pendingFollowUps.contains(where: { $0.nodeID == target.id }) {
+      if pendingFollowUps.contains(where: { $0.nodeID == nodeID }) {
         await drainPendingFollowUps()
       }
     }
-    sessionTyping[target.id] = (token, task)
+    sessionTyping[nodeID] = (token, task)
   }
 
   private func typeLogged(
     _ message: String, to nodeID: UUID, resolved: Bool, mayWake: Bool = false,
-    context: [(String, String)]
+    context: [(String, String)], from senderID: UUID? = nil, saved: SavedMail.Send? = nil
   ) async {
     let started = Date()
+    if !resolved, waitsForSession(nodeID), hasHeld(nodeID) {
+      DaemonLog.shared.record(
+        "send-held", context + [("node", nodeID.uuidString), ("reason", "earlier-one-waits")])
+      await hold(saved ?? .init(message, to: nodeID), from: senderID)
+      return await typeHeld(nodeID, isAsked: true)
+    }
     if mayWake, await wakeClosedSession(nodeID) == .failed {
+      if ending != nil, let saved { return await saveForNextStart([saved]) }
       if let target = Self.locate(nodeID, in: graph)?.node { stageUntyped(message, to: target) }
       DaemonLog.shared.record(
         "send-staged",
@@ -4927,6 +5082,15 @@ public actor GraphStore {
       DaemonLog.shared.record("send-typed", fields)
     case .staged(let reason):
       DaemonLog.shared.record("send-staged", fields + [("reason", reason)])
+    case .untyped(let reason):
+      guard waitsForSession(nodeID) else {
+        if let target = Self.locate(nodeID, in: graph)?.node { stageUntyped(message, to: target) }
+        DaemonLog.shared.record("send-staged", fields + [("reason", reason)])
+        return
+      }
+      DaemonLog.shared.record("send-held", fields + [("reason", reason)])
+      await hold(saved ?? .init(message, to: nodeID), from: senderID)
+      await typeHeld(nodeID, isAsked: true)
     case .targetGone:
       DaemonLog.shared.record("send-dropped", fields + [("reason", "target-deleted")])
     case nil:
@@ -4937,6 +5101,215 @@ public actor GraphStore {
       }
       DaemonLog.shared.record("send-staged", fields + [("reason", "deadline")])
     }
+  }
+
+  // MARK: - Messages that wait for a session
+
+  /// When a loop with waiting messages is looked at again. It is started at most once per
+  /// entry, so one that ends at every start does not spin; after that it is only looked at.
+  static let heldRetries: [Duration] = [
+    .seconds(5), .seconds(30), .seconds(120), .seconds(600),
+  ]
+  private var heldRetryDelays = GraphStore.heldRetries
+
+  /// Test seam.
+  func setHeldRetries(_ delays: [Duration]) { heldRetryDelays = delays }
+
+  /// Whether a message that found no session waits for one. A stopped or finished loop is not
+  /// brought back for it, and a composite's child has a store that lives for one command.
+  private func waitsForSession(_ nodeID: UUID) -> Bool {
+    guard subGraphDepth == 0, onSessionLiveness != nil, !isRetired,
+      let node = graph.nodes[id: nodeID]
+    else { return false }
+    return !node.isResolved && node.state != .stopped && node.launchFailure == nil
+      && node.loopType != .composite && node.backend.capabilities.supportsMidSessionInput
+  }
+
+  private func hasHeld(_ nodeID: UUID) -> Bool { firstHeld(nodeID) != nil }
+
+  private func firstHeld(_ nodeID: UUID) -> SavedMail.Send? {
+    savedSends.first { $0.nodeID == nodeID && heldSends.contains($0.id) }
+  }
+
+  private func hold(_ send: SavedMail.Send, from senderID: UUID? = nil) async {
+    var batch = [(send: send, sender: senderID)]
+    let isInTurn =
+      startedSends.contains(send.id) || acceptedSends.contains { $0.send.id == send.id }
+    if isInTurn {
+      // Those the last daemon left come first, and what is sent from now on goes behind them.
+      heldSends.formUnion(savedSends.filter { $0.nodeID == send.nodeID }.map(\.id))
+      let behind = acceptedSends.filter { $0.send.nodeID == send.nodeID && $0.send.id != send.id }
+      batch += behind
+      acceptedSends.removeAll { $0.send.nodeID == send.nodeID }
+    }
+    for (send, sender) in batch {
+      if !savedSends.contains(where: { $0.id == send.id }) { savedSends.append(send) }
+      heldSends.insert(send.id)
+      if let sender { heldSenders[send.id] = sender }
+    }
+    hasHeldMail = true
+    await secureQueuedMail()
+  }
+
+  private func forgetHeld(_ send: SavedMail.Send) {
+    savedSends.removeAll { $0.id == send.id }
+    heldSends.remove(send.id)
+    heldSenders.removeValue(forKey: send.id)
+  }
+
+  /// For hand-offs and notices: typed now, or kept until something else brings the session
+  /// back. They start none themselves.
+  private func deliverOrHold(_ message: String, to target: LoopNode) async -> DeliveryOutcome? {
+    if hasHeld(target.id), waitsForSession(target.id) {
+      await hold(.init(message, to: target.id, isBroadcast: true))
+      return nil
+    }
+    let outcome = await deliverToSession(target, message)
+    guard outcome == .failed || outcome == .deferredUnknown, waitsForSession(target.id) else {
+      return outcome
+    }
+    await hold(.init(message, to: target.id, isBroadcast: true))
+    typeInTurn(target.id) { await $0.typeHeld(target.id) }
+    return nil
+  }
+
+  /// Types what waits for this loop, in order, once its session takes input. Runs in the
+  /// loop's typing turn, so nothing sent later overtakes it.
+  private func typeHeld(_ nodeID: UUID, isAsked: Bool = false) async {
+    guard hasHeld(nodeID) else { return }
+    heldTries[nodeID]?.next?.cancel()
+    if isAsked, let tries = heldTries[nodeID]?.count {
+      heldTries[nodeID]?.count = min(tries, heldRetryDelays.count - 1)
+    }
+    if waitsForSession(nodeID), await !bringBack(nodeID), waitsForSession(nodeID) {
+      return await typeHeldLater(nodeID)
+    }
+    while ending == nil, let send = firstHeld(nodeID) {
+      guard waitsForSession(nodeID), let node = graph.nodes[id: nodeID] else {
+        await handOverHeld(send)
+        continue
+      }
+      let outcome = await withDeadline(deliveryDeadline) {
+        await self.deliverToSession(node, send.text)
+      }
+      switch outcome {
+      case .delivered:
+        DaemonLog.shared.record(
+          "send-typed", [("node", nodeID.uuidString), ("held", send.id.uuidString)])
+      case .maybe, nil: stageMaybeTyped(send.text, to: node)
+      case .failed, .deferredUnknown: return await typeHeldLater(nodeID)
+      }
+      forgetHeld(send)
+      await secureQueuedMail()
+    }
+    heldTries.removeValue(forKey: nodeID)
+    if endStartTrouble(nodeID) { await broadcast() }
+  }
+
+  /// The loop was stopped, finished or deleted while the message waited.
+  private func handOverHeld(_ send: SavedMail.Send) async {
+    forgetHeld(send)
+    guard !isRetired, let node = graph.nodes[id: send.nodeID] else { return }
+    if await canReachByWaking(node) {
+      await typeLogged(send.text, to: node.id, resolved: true, mayWake: true, context: [])
+    } else {
+      stageUntyped(send.text, to: node)
+    }
+    await secureQueuedMail()
+  }
+
+  private func typeHeldLater(_ nodeID: UUID) async {
+    guard !isRetired, let last = heldRetryDelays.last else { return }
+    let tried = heldTries[nodeID]?.count ?? 0
+    let delay = heldRetryDelays.indices.contains(tried) ? heldRetryDelays[tried] : last
+    let next = once(after: delay, "a waiting message being tried again") {
+      if let location = RemoteProjectLocation.parse(projectPath: $0.graph.project.path),
+        location.isCodespace, await !$0.onCodespaceRunning(location.host)
+      {
+        return await $0.typeHeldLater(nodeID)
+      }
+      $0.typeInTurn(nodeID) { await $0.typeHeld(nodeID) }
+    }
+    heldTries[nodeID] = (tried + 1, next)
+    if tried + 1 == heldRetryDelays.count, mayStartForHeld(nodeID) {
+      await tellOfHeld(nodeID)
+    }
+  }
+
+  private func mayStartForHeld(_ nodeID: UUID) -> Bool {
+    savedSends.contains {
+      $0.nodeID == nodeID && heldSends.contains($0.id) && !$0.isBroadcast
+    }
+  }
+
+  /// The sender was told "accepted", and that is not what happened so far.
+  private func tellOfHeld(_ nodeID: UUID) async {
+    guard let node = graph.nodes[id: nodeID] else { return }
+    let waiting = savedSends.filter { $0.nodeID == nodeID && heldSends.contains($0.id) }
+    let text =
+      "message to \(node.title) has not arrived: its session does not start or does not take it. "
+      + "It is kept and typed as soon as \(node.title) can take it"
+    onAnnounceError?(text)
+    if node.startTrouble == nil {
+      graph.nodes[id: nodeID]?.startTrouble = KeptConversation.failure(of: node, exitCode: nil)
+      await broadcast()
+    }
+    for sender in Set(waiting.compactMap { heldSenders.removeValue(forKey: $0.id) })
+    where graph.nodes[id: sender]?.isResolved == false {
+      appendPendingFollowUp(
+        PendingFollowUp(
+          id: UUID(), nodeID: sender, text: "[graphcode] Your \(text).", watchedPostID: nil))
+    }
+    track("a sender being told") { await self.drainPendingFollowUps() }
+  }
+
+  /// Whether this loop's session takes input, after bringing it back if it is gone.
+  private func bringBack(_ nodeID: UUID) async -> Bool {
+    let clock = ContinuousClock()
+    let limit = clock.now + wakeTiming.unknownDeadline
+    while let node = graph.nodes[id: nodeID], waitsForSession(nodeID), !work.isClosed {
+      switch await closedSessionLiveness(of: node) {
+      case .live: return await resumedSessionTakesInput(node)
+      case .unknown:
+        // zmx says this for a moment about a session that has just crashed.
+        guard clock.now < limit else { return false }
+        try? await Task.sleep(for: wakeTiming.poll)
+      case .absent:
+        guard mayStartForHeld(nodeID),
+          (heldTries[nodeID]?.count ?? 0) < heldRetryDelays.count, !node.isAwaitingInitialTitle(),
+          await startForHeld(node)
+        else { return false }
+        return await resumedSessionTakesInput(node)
+      }
+    }
+    return false
+  }
+
+  private func startForHeld(_ node: LoopNode) async -> Bool {
+    let id = work.begin("a session being brought back for a message")
+    let started = await withDeadline(wakeTiming.resumeDeadline) { [work] in
+      defer { work.end(id) }
+      return await self.revive(node)
+    }
+    return started ?? false
+  }
+
+  /// An attended loop's opening prompt waits for a human, so it is never replayed from here.
+  private func revive(_ node: LoopNode) async -> Bool {
+    let path = graph.project.path
+    if !node.runsUnattended {
+      switch await onReviveSession?(node, path) ?? .failed {
+      case .resumed: return true
+      case .failed: return false
+      case .nothingToResume:
+        guard launchesWhenOpened(node),
+          node.sessionPrompt(forProjectPath: path)?.isEmpty != false
+        else { return false }
+      }
+    }
+    guard let onResumeSession else { return false }
+    _ = await onResumeSession(resolvedForLaunch(node), path)
+    return true
   }
 
   /// Whether a message addressed to this loop alone reaches a session, bringing a closed one
@@ -5008,13 +5381,14 @@ public actor GraphStore {
     let settle =
       wakeTiming.settle
       + (isRemote ? .seconds(ZmxSessionLauncher.resumeSettleSeconds) : .zero)
-    while clock.now - started < wakeTiming.readyDeadline {
+    while clock.now - started < wakeTiming.readyDeadline, !work.isClosed {
       guard let reading = await presenceReading(of: node) else {
         try? await Task.sleep(for: settle)
         return true
       }
       if Self.takesInput(
-        reading, backend: node.backend, hasSettled: clock.now - started >= settle)
+        reading, backend: node.backend, hasSettled: clock.now - started >= settle),
+        await onShowsDialog?(node, graph.project.path) != true
       {
         return true
       }
@@ -5056,6 +5430,7 @@ public actor GraphStore {
     /// Claude Code was seen to take 40 s to open two long conversations at once.
     var readyDeadline: Duration = .seconds(120)
     var settle: Duration = .seconds(3)
+    var unknownDeadline: Duration = .seconds(10)
     var poll: Duration = .milliseconds(500)
 
     public init() {}
@@ -5064,6 +5439,8 @@ public actor GraphStore {
   private enum TypingOutcome: Sendable {
     case typed
     case staged(reason: String)
+    /// Not typed and not kept yet.
+    case untyped(reason: String)
     case targetGone
   }
 
@@ -5095,8 +5472,7 @@ public actor GraphStore {
     if first == .maybe { return stageMaybeTyped(message, to: target) }
     if first == .deferredUnknown {
       // Not relaunched: a second agent beside one that may be running is the harm.
-      stageUntyped(message, to: target)
-      return .staged(reason: "session-unknown")
+      return .untyped(reason: "session-unknown")
     }
     // The transport can also fail because the session died after the graph last
     // looked — a goal loop whose agent exited on its very first turn had no session
@@ -5106,9 +5482,8 @@ public actor GraphStore {
     // moment to do exactly that: the ensure is create-only and husk-aware, so it
     // relaunches precisely the dead case, the settle is the fresh session's boot
     // beat, and the retry lands the message that would otherwise have sat staged
-    // until a wake that a dead loop has no way to know about. Attended loops stay
-    // human-timed — a turn-based session is respawned by a human opening it, not by
-    // a message arriving.
+    // until a wake that a dead loop has no way to know about. An attended loop only gets
+    // its conversation back, for a message that waits for it (`typeHeld`).
     if target.runsUnattended, !target.isResolved, graph.nodes[id: nodeID] != nil {
       ensureSession(target)
       try? await Task.sleep(for: Self.respawnedSessionSettle)
@@ -5118,8 +5493,7 @@ public actor GraphStore {
       if Task.isCancelled { return .staged(reason: "deadline") }
       if second == .maybe { return stageMaybeTyped(message, to: target) }
     }
-    stageUntyped(message, to: target)
-    return .staged(reason: "delivery-failed")
+    return .untyped(reason: "delivery-failed")
   }
 
   private func stageUntyped(_ message: String, to target: LoopNode) {
@@ -5279,7 +5653,7 @@ public actor GraphStore {
   }
 
   private var savesQueuedMail: Bool {
-    subGraphDepth == 0 && !isClosed && (RemoteDaemons.isServing || loadedSavedMail)
+    subGraphDepth == 0 && !isClosed && (RemoteDaemons.isServing || loadedSavedMail || hasHeldMail)
   }
 
   /// Everything still owed, in order, wherever a drain in progress is holding it.
@@ -5411,13 +5785,22 @@ public actor GraphStore {
   /// Types what `typeAfterAcknowledging` types for a local sender, in the same per-session
   /// order, except that each message stays on the disk until it has been typed or staged.
   private func startSavedSends() {
-    for send in savedSends where startedSends.insert(send.id).inserted {
+    for send in savedSends
+    where !heldSends.contains(send.id) && startedSends.insert(send.id).inserted {
       let previous = sessionTyping[send.nodeID]?.task
       let token = UUID()
       let task = Task { [self] in
         await previous?.value
-        await type(send)
-        savedSends.removeAll { $0.id == send.id }
+        guard ending == nil else {
+          sessionTyping.removeValue(forKey: send.nodeID)
+          return
+        }
+        if heldSends.contains(send.id) {
+          await typeHeld(send.nodeID, isAsked: true)
+        } else if savedSends.contains(where: { $0.id == send.id }) {
+          await type(send)
+        }
+        if !heldSends.contains(send.id) { savedSends.removeAll { $0.id == send.id } }
         startedSends.remove(send.id)
         await secureQueuedMail()
         if sessionTyping[send.nodeID]?.token == token {
@@ -5435,7 +5818,8 @@ public actor GraphStore {
     guard let target = Self.locate(send.nodeID, in: graph)?.node else { return }
     guard MessageBus.deliverability(to: target) != nil else {
       await typeLogged(
-        send.text, to: target.id, resolved: false, context: [("relayed", send.id.uuidString)])
+        send.text, to: target.id, resolved: false, context: [("relayed", send.id.uuidString)],
+        saved: send)
       return
     }
     // As `broadcastMessage` has it: a paused session is not typed into by a broadcast.
@@ -5721,6 +6105,16 @@ public actor GraphStore {
           drainInFlight = nil
           continue
         }
+      }
+      if liveness == .absent, pending.isDirect, !isRemoteProject,
+        waitsForSession(node.id)
+      {
+        // Before the save in `hold`, or a crash after it finds the message in both lists.
+        drainInFlight = nil
+        await hold(.init(pending.text, to: node.id))
+        typeInTurn(node.id) { await $0.typeHeld(node.id, isAsked: true) }
+        guard drainOwner == owner else { return }
+        continue
       }
       let presence: Presence
       if let known = readings[pending.nodeID] {
@@ -7084,5 +7478,11 @@ extension LoopGraph {
     var copy = self
     copy.savedMail = mail.isEmpty ? nil : mail
     return copy
+  }
+}
+
+extension SavedMail.Send {
+  fileprivate init(_ text: String, to nodeID: UUID, isBroadcast: Bool = false) {
+    self.init(id: UUID(), nodeID: nodeID, text: text, isBroadcast: isBroadcast)
   }
 }

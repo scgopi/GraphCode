@@ -557,6 +557,20 @@ struct NodControlClientTests {
       let command = try NodProtocol.makeDecoder().decode(NodCommand.self, from: Data(line.utf8))
       #expect(command == .send(.init(text: "ship it", delivery: .queue)))
     }
+
+    /// A chat that took the message and ended before it answered already has it.
+    @Test(arguments: [
+      ("", MessageDelivery.maybeTyped), (#"{"ok":false,"error":"full"}"# + "\n", .notTyped),
+    ])
+    func aLostAnswerIsNoRefusal(reply: String, delivery: MessageDelivery) async throws {
+      let path = "/tmp/nod-\(UUID().uuidString.prefix(8)).sock"
+      let node = LoopNode(title: "Chat", loopType: .sketch, backend: .nod)
+      #expect(await NodSessionLog.deliver("ship it", to: node, socketPath: path) == nil)
+      let server = try OneShotUnixServer(path: path, reply: reply)
+      defer { server.close() }
+      #expect(await NodSessionLog.deliver("ship it", to: node, socketPath: path) == delivery)
+      #expect(server.received()?.contains("ship it") == true)
+    }
   #endif
 }
 

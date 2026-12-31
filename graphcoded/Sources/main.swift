@@ -454,13 +454,26 @@ import GraphcodeKit
   signal(SIGTERM, SIG_IGN)
   signal(SIGINT, SIG_IGN)
 
-  func makeShutdownSource(for signalNumber: Int32) -> DispatchSourceSignal {
-    let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
-    source.setEventHandler {
+  /// launchd kills this agent 5 seconds after SIGTERM (`exit timeout` in `launchctl print`), a
+  /// host after 15. The whole end has to fit, also when a message being typed hangs.
+  let isLeaving = DispatchSemaphore(value: 1)
+  @Sendable func endDaemon() {
+    guard isLeaving.wait(timeout: .now()) == .success else { return }
+    let leave: @Sendable () -> Void = {
       registry.flushPersistence()
       removeSocketPath()
       exit(0)
     }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: leave)
+    Task.detached {
+      await registry.prepareToEnd(within: .seconds(2))
+      DispatchQueue.main.async(execute: leave)
+    }
+  }
+
+  func makeShutdownSource(for signalNumber: Int32) -> DispatchSourceSignal {
+    let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
+    source.setEventHandler { endDaemon() }
     source.resume()
     return source
   }
@@ -490,9 +503,7 @@ import GraphcodeKit
       guard let current = ExecutableIdentity.of(path: executablePath), current != launchIdentity
       else { return }
       DaemonLog.shared.record("shutdown", [("reason", "binary-replaced")])
-      registry.flushPersistence()
-      removeSocketPath()
-      exit(0)
+      endDaemon()
     }
     timer.resume()
     return timer

@@ -131,15 +131,22 @@ extension NodSessionLog {
   /// default, because a message from elsewhere in the graph must never redirect a turn
   /// already running. `nil` when the socket is not there to ask, which leaves the caller
   /// to type the line into the PTY instead: the runtime reads a plain line as the same
-  /// queued send, so a runtime still starting up loses nothing.
+  /// queued send, so a runtime still starting up loses nothing. A command that was written
+  /// and got no answer may have been taken, so it is not sent a second time.
   static func deliver(
-    _ text: String, to node: LoopNode, origin: NodTurnOrigin? = nil
-  ) async -> Bool? {
-    switch await NodControlClient.send(.send(.init(text: text, origin: origin)), toNodeID: node.id)
+    _ text: String, to node: LoopNode, origin: NodTurnOrigin? = nil, socketPath: String? = nil
+  ) async -> MessageDelivery? {
+    let socket = socketPath ?? NodRuntimeLocator.controlSocket(forNodeID: node.id).path
+    switch await NodControlClient.send(
+      .send(.init(text: text, origin: origin)), socketPath: socket)
     {
-    case .success: return true
+    case .success:
+      // With no window open nothing reads presence, and a crash would lose the conversation.
+      bankConversation(of: fold(forNodeID: node.id), forNodeID: node.id)
+      return .typed
     case .failure(.unreachable): return nil
-    case .failure: return false
+    case .failure(.malformedReply): return .maybeTyped
+    case .failure(.refused): return .notTyped
     }
   }
 }

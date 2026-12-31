@@ -62,6 +62,36 @@ struct AbandonedCommandTests {
   }
 
   @Test
+  func aDaemonThatEndsTellsTheSenderAloneThatItDoesNotAccept() async throws {
+    let rig = try Rig()
+    let gone = await rig.goneClient()
+    let pairs = [makePair(), makePair()]
+    defer { for pair in pairs { close(pair.client) } }
+    let ids = [UUID(), UUID()]
+    for (id, pair) in zip(ids, pairs) {
+      await rig.registry.addConnection(id: id, fileDescriptor: pair.daemon)
+      await rig.registry.handle(.openProject(path: rig.project), connectionID: id)
+    }
+    await rig.registry.prepareToEnd(within: .seconds(5))
+    await rig.registry.handle(rig.post("too late"), connectionID: ids[0])
+    await rig.registry.handle(rig.post("nobody would hear a no"), connectionID: gone)
+    for (id, pair) in zip(ids, pairs) {
+      await rig.registry.handle(.listRecentProjects, connectionID: id)
+      var errors: [String] = []
+      while true {
+        let event = try JSONDecoder().decode(
+          DaemonEvent.self, from: FramedMessageIO.readFrame(from: pair.client))
+        if case .errorOccurred(let message) = event { errors.append(message) }
+        if case .recentProjectsListed = event { break }
+      }
+      #expect(errors.count { $0.hasPrefix("not accepted") } == (id == ids[0] ? 1 : 0))
+      #expect(errors.count == (id == ids[0] ? 1 : 0))
+    }
+    #expect(try await rig.posts() == ["nobody would hear a no"])
+    for id in ids { await rig.registry.removeConnection(id) }
+  }
+
+  @Test
   func aRefusalNobodyHearsIsLoggedAndToldToNobodyElse() async throws {
     let rig = try Rig()
     let gone = await rig.goneClient()
