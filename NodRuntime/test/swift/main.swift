@@ -45,6 +45,7 @@ let commands: [NodCommand] = [
   .stopHelpers,
   .setMode(.init(mode: .plan)),
   .setEffort(.init(effort: .high)),
+  .setContext(.init(context: .long)),
   .holdQueued(.init(id: "u")),
   .editQueued(
     .init(id: "u", text: "hello", attachments: [.init(kind: .file, reference: "A.swift")])),
@@ -60,6 +61,9 @@ let commands: [NodCommand] = [
       planID: "p", steps: [.init(id: "1", text: "do")], mode: .composite, loops: 3,
       nodeID: UUID(uuidString: "9B3408F9-9B16-447F-A439-FC2AA8C02D06"))),
   .forgetPermission(.init(kind: .shell, subject: "a \"b\"\nc")),
+  .send(.init(text: "beat", origin: .timer)),
+  .send(.init(text: "not a beat", origin: .user)),
+  .renew,
 ]
 for command in commands {
   print("CMD " + String(decoding: try encoder.encode(command), as: UTF8.self))

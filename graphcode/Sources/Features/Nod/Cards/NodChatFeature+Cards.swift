@@ -47,6 +47,8 @@ extension NodChatFeature {
       return setMode(state, modes[(index + 1) % modes.count])
     case .effortChosen(let effort):
       return command(.setEffort(.init(effort: effort)), state)
+    case .signInServer(let id, let step):
+      return command(.signInServer(.init(id: id, step: step)), state)
     }
   }
 
@@ -286,7 +288,7 @@ extension NodChatFeature {
       guard !text.isEmpty else { return .none }
       state.card.changes = nil
       state.expectMessage()
-      return command(.send(.init(text: text, delivery: .queue)), state)
+      return command(.send(.init(text: text, delivery: .steer)), state)
     case .planRan(let planID, let nodeID, let loops):
       state.startingPlans.remove(planID)
       // An older runtime has no record for it, and would answer with an error.

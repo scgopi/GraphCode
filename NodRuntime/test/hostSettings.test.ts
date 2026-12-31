@@ -77,6 +77,7 @@ test("a host uses Copilot only, and no token from its environment", async () => 
     for (const flag of ["codex-plan.on", "opencode.on", "antigravity.on"]) writeFileSync(join(directory, "nod", flag), "");
     for (const kind of engineKinds.filter((kind) => kind !== "copilot")) {
       expect(engineFor(kind)).toBeInstanceOf(CopilotEngine);
+      expect((engineFor(kind) as any).options.keepsSignIns).toBeUndefined();
       writeFileSync(join(directory, "engine"), kind);
       expect(chosenEngine(directory)).toBeUndefined();
       writeFileSync(join(directory, "conversation.json"), JSON.stringify({ engine: kind }));
@@ -103,4 +104,25 @@ test("a host's own choices of models give way to the Mac's", () => {
   const settings = loadSettings(machine({ own: { engine: "claude", modelsByLoopType: { goalBased: "opus", "copilot/goalBased": "own" } }, sent: { nod: { modelsByLoopType: { goalBased: "m" } } } }));
   expect(settings.modelsByLoopType).toEqual({ goalBased: "m" });
   expect(settings.choicesByEngine).toBeUndefined();
+});
+
+test("Copilot asks nothing in Auto where GraphCode's own setting for it is YOLO, which it is until somebody changes it", () => {
+  const own = (text?: string) => {
+    const directory = mkdtempSync(join(tmpdir(), "nod-own-"));
+    if (text !== undefined) writeFileSync(join(directory, "settings.json"), text);
+    return loadSettings(join(directory, "settings.json")).copilotAsksNothing;
+  };
+  expect([own(), own("{}"), own('{"copilotPermissions":null}'), own('{"copilotPermissions":"allowEverything"}'), own('{"copilotPermissions":"yoloAutopilot"}')]).toEqual([true, true, true, true, true]);
+  expect(["ask", "allowTools", "fromTheFuture", 7].map((copilotPermissions) => own(JSON.stringify({ copilotPermissions })))).toEqual([false, false, false, false]);
+  expect(own("{")).toBe(false);
+  const running = { ...defaultSettings, copilotAsksNothing: true };
+  const broken = machine({ isHost: false });
+  writeFileSync(broken, "{");
+  expect(loadSettings(broken, running).copilotAsksNothing).toBe(true);
+});
+
+test("on a host the Mac's word counts for that, and without one Copilot asks", () => {
+  const sent = (copilotPermissions?: unknown) => loadSettings(machine({ own: {}, sent: { nod: { editsInWorktree: "auto" }, copilotPermissions } })).copilotAsksNothing;
+  expect([sent("allowEverything"), sent("yoloAutopilot"), sent("ask"), sent("new"), sent()]).toEqual([true, true, false, false, false]);
+  expect(loadSettings(machine({})).copilotAsksNothing).toBe(false);
 });

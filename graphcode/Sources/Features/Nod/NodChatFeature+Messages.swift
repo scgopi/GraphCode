@@ -24,7 +24,8 @@ enum NodMessageAction: Equatable {
   case stopCommandTapped(callID: String)
   case startFreshTapped
   /// This chat goes on with the other service. The others keep theirs.
-  case engineChosen(NodEngine, model: String? = nil, level: NodEffort? = nil)
+  case engineChosen(
+    NodEngine, model: String? = nil, level: NodEffort? = nil, context: NodContext? = nil)
   case engineChecked(NodEngine, isSignedIn: Bool)
   case pullRequestsRead([String: String])
 }
@@ -77,7 +78,6 @@ extension NodChatFeature {
 
     case .startFreshTapped:
       state.dismissedFailure = state.transcript.failure
-      state.isContextNoticeDismissed = true
       return command(.startFresh, state)
 
     case .engineChosen, .engineChecked:
@@ -92,11 +92,11 @@ extension NodChatFeature {
 
   private func engineAction(_ state: inout State, _ action: NodMessageAction) -> Effect<Action> {
     switch action {
-    case .engineChosen(let engine, let model, let level):
-      guard state.allows(engine) else { return .none }
+    case .engineChosen(let engine, let model, let level, let context):
       state.signInModel = model
       // The level a person picked goes along, and the next provider takes the nearest it has.
       state.signInLevel = level ?? state.pickedLevel
+      state.signInContext = context
       return .run { send in
         let isSignedIn = await nodSettings.isSignedIn(engine)
         await send(.message(.engineChecked(engine, isSignedIn: isSignedIn)))
@@ -130,10 +130,13 @@ extension NodChatFeature {
     state.chosenModel = nil
     let level = state.signInLevel
     state.signInLevel = nil
+    let pick = NodPick(
+      engine: engine, model: model, level: level, context: state.signInContext)
+    state.signInContext = nil
     let directory = state.stateDirectory
     return .run { send in
-      try await nodSettings.chooseEngine(engine, model, level, directory)
-      await nodSettings.rememberPick(NodPick(engine: engine, model: model, level: level))
+      try await nodSettings.chooseEngine(pick, directory)
+      await nodSettings.rememberPick(pick)
       await send(.delegate(.restartNeeded))
     } catch: { error, send in
       await send(.startFailed(error.localizedDescription))
@@ -162,7 +165,7 @@ extension NodChatFeature {
     state.draft = ""
     guard !words.isEmpty else { return plan }
     let whole = (state.quotes.map(\.markdown) + [words]).joined(separator: "\n\n")
-    let send = NodCommand.Send(text: whole, delivery: .queue, attachments: state.attachments)
+    let send = NodCommand.Send(text: whole, delivery: .steer, attachments: state.attachments)
     state.attachments = []
     state.quotes = []
     state.shownVersions = [:]
@@ -211,16 +214,13 @@ extension NodChatFeature.State {
   var level: NodEffort? { transcript.options?.level }
   var pickedLevel: NodEffort? { transcript.options?.pickedLevel }
 
-  /// An engine that needs a person present is only for a Main chat.
-  func allows(_ engine: NodEngine) -> Bool { loopType == .sketch || !engine.isOnlyForChats }
-
   /// Only a message the engine can go back to, while nothing else is under way.
   func canEdit(_ number: Int) -> Bool {
     guard offers("editMessage"), !transcript.isRunning, transcript.queued.isEmpty, !isSending,
       let turn = transcript.turns.last(where: { $0.number == number })
     else { return false }
-    return turn.ended?.mark != nil && !turn.isCompacted && turn.prompt != nil
-      && turn.prompt?.fromNodeID == nil && (turn.origin == .user || turn.origin == .queue)
+    return turn.ended?.mark != nil && !transcript.isCompacted(turn) && turn.prompt != nil
+      && turn.prompt?.isFromOthers == false && (turn.origin == .user || turn.origin == .queue)
   }
 
   /// The box closes once the message is in the log again.

@@ -55,7 +55,6 @@ struct NodChatFeature {
 
     /// What a person opened or folded by hand, which then stays that way.
     var folds: [String: Bool] = [:]
-    var isCompactedExpanded = false
     var isGoalExpanded = false
     var forkMenuMessageID: String?
     var commentingHunkID: String?
@@ -87,6 +86,7 @@ struct NodChatFeature {
     /// The model picked together with it.
     var signInModel: String?
     var signInLevel: NodEffort?
+    var signInContext: NodContext?
     /// Another provider's model, picked in the menu that is still open.
     var pendingPick: NodPick?
     var favorites: [NodModelChoice] = []
@@ -97,7 +97,7 @@ struct NodChatFeature {
     var messagesExpected = 0
     /// A command is waiting for the runtime the daemon was asked to start or resume.
     var isStartingRuntime = false
-    var restartOffer = NodRestartOffer()
+    var restart = NodRestart()
     /// The loop is over, as far as the graph said when the chat was shown.
     var isFinished = false
     /// `NodCommand.type`s this runtime has refused — their actions show disabled.
@@ -107,7 +107,6 @@ struct NodChatFeature {
     var isMenuDismissed = false
     /// A failure's card that was put away; the next failure shows again.
     var dismissedFailure: NodEvent.Failure?
-    var isContextNoticeDismissed = false
     /// Whether the engine has something to sign in with. Asked once, for a new chat.
     var isSignedIn = true
     /// The sign-in screen covers the chat until it is done or put off.
@@ -147,9 +146,9 @@ struct NodChatFeature {
     case hostNews(NodHostNews)
 
     case draftChanged(String)
-    /// ⏎ — waits for the running turn to end.
+    /// ⏎ — sent at once, into the running turn if there is one.
     case returnPressed
-    /// ⌘⏎ — lands at the next tool boundary without interrupting.
+    /// ⌘⏎ — a row in the queue, with a turn of its own once Nod is done.
     case commandReturnPressed
     /// esc — closes an open menu first, and only then stops Nod.
     case escapePressed
@@ -173,7 +172,6 @@ struct NodChatFeature {
     case modelMenu(NodModelMenuAction)
 
     case foldChanged(id: String, isOpen: Bool)
-    case compactedToggled
     case goalHeaderToggled
     case openInShellTabTapped(command: String)
     case hunkDecided(hunkID: String, NodHunkDecision)
@@ -189,7 +187,6 @@ struct NodChatFeature {
     /// `steps` are the plan as the human left it; nil runs it as Nod proposed it.
     case runPlanTapped(planID: String, mode: NodCommand.RunPlan.Mode, steps: [NodPlanStep]? = nil)
     case sendDraftTapped(draftID: String, text: String)
-    case compactNowTapped
     case signInTapped
     case settingsTapped
     case raiseCapTapped
@@ -207,7 +204,7 @@ struct NodChatFeature {
     case delegate(Delegate)
   }
 
-  enum CancelID { case events, program, restart }
+  enum CancelID { case events, program }
 
   @Dependency(\.nodClient) var nodClient
   @Dependency(\.nodHostClient) var nodHostClient
@@ -220,6 +217,7 @@ struct NodChatFeature {
 
   /// How long a command waits for a runtime that is being started or resumed.
   static let runtimeWaitAttempts = 30
+  static let longestWait: Duration = .seconds(180)
 
   var body: some ReducerOf<Self> {
     Reduce { state, action in
@@ -241,6 +239,7 @@ struct NodChatFeature {
         let engine = state.engine
         let isNew = state.side == nil && !state.transcript.hasTurns
         return .merge(
+          tellWriting(state),
           .run { send in
             for await batch in nodClient.events(directory) {
               await send(.eventsReceived(batch))
@@ -263,15 +262,12 @@ struct NodChatFeature {
           ? []
           : NodAnnouncer.announcements(
             before: state.transcript, after: transcript, records: records)
-        if transcript.turns.contains(where: \.isCompacted) != state.transcript.hasCompacted {
-          state.isContextNoticeDismissed = false
-        }
         // An older Nod numbers its asks from the start in each run: nothing chosen may meet another.
         let isNewRun = transcript.runs != state.transcript.runs
         if isNewRun {
           state.card = NodCardDraft()
           state.rulesToKeep = [:]
-          state.restartOffer = NodRestartOffer()
+          state.restart = NodRestart()
         }
         state.transcript = transcript
         state.followQueue()
@@ -297,13 +293,13 @@ struct NodChatFeature {
         if let item = state.menu?.selected, !state.isWholeCommand {
           return .send(.menuItemChosen(item, alternate: false))
         }
-        return submit(&state, delivery: .queue)
+        return submit(&state, delivery: .steer)
 
       case .menuMoved, .menuItemChosen, .mentionsWanted, .mentionsSupplied, .filesRead:
         return menuAction(&state, action)
 
       case .commandReturnPressed:
-        return submit(&state, delivery: .steer)
+        return submit(&state, delivery: .queue)
 
       case .escapePressed:
         if state.forkMenuMessageID != nil {
@@ -328,7 +324,7 @@ struct NodChatFeature {
       case .messageSent(let text):
         state.shownVersions = [:]
         state.expectMessage()
-        return command(.send(.init(text: text, delivery: .queue)), state)
+        return command(.send(.init(text: text, delivery: .steer)), state)
 
       case .startFailed(let message):
         state.sendError = message
@@ -371,10 +367,6 @@ struct NodChatFeature {
 
       case .foldChanged(let id, let isOpen):
         state.folds[id] = isOpen
-        return .none
-
-      case .compactedToggled:
-        state.isCompactedExpanded.toggle()
         return .none
 
       case .goalHeaderToggled:
@@ -422,9 +414,6 @@ struct NodChatFeature {
       case .sendDraftTapped(let draftID, let text):
         return sendDraft(&state, draftID, text)
 
-      case .compactNowTapped:
-        return command(.compact, state)
-
       case .continueTapped, .noticeDismissed, .signInChecked, .signInDeferred, .signedIn,
         .signInTapped, .settingsTapped:
         return noticeAction(&state, action)
@@ -452,6 +441,7 @@ struct NodChatFeature {
 
       case .commandFinished(.sent(let command)):
         state.isStartingRuntime = false
+        state.restart.isUnderWay = false
         state.sendError = nil
         return .merge(modelPicked(command, &state), persistAlwaysAllow(command, &state))
 
@@ -461,6 +451,9 @@ struct NodChatFeature {
       case .delegate:
         return .none
       }
+    }
+    .onChange(of: \.isWriting) { _, _ in
+      Reduce { state, _ in tellWriting(state) }
     }
   }
 }
@@ -510,7 +503,9 @@ extension NodChatFeature.Action {
 
 extension NodChatFeature.State {
   var model: String? {
-    chosenModel ?? transcript.options?.model ?? transcript.session?.model ?? defaultModel
+    let options = transcript.options
+    return chosenModel ?? options?.pickedModel ?? options?.model ?? transcript.session?.model
+      ?? defaultModel
   }
   var engine: NodEngine { transcript.session?.engine ?? defaultEngine }
 
@@ -541,13 +536,11 @@ extension NodChatFeature {
       state.shownVersions = [:]
       state.dismissedFailure = state.transcript.failure
       state.expectMessage()
-      return command(.send(.init(text: Self.continueText, delivery: .queue)), state)
+      return command(.send(.init(text: Self.continueText, delivery: .steer)), state)
 
     case .noticeDismissed:
       if let failure = state.transcript.failure {
         state.dismissedFailure = failure
-      } else {
-        state.isContextNoticeDismissed = true
       }
       return .none
 
@@ -625,9 +618,11 @@ extension NodChatFeature {
   }
 
   func command(_ command: NodCommand, _ state: State) -> Effect<Action> {
+    let command = command.sent(seeing: state.transcript.openAskIDs)
     let directory = state.stateDirectory
     let (hosted, added) = (state.hosted, state.filesAddedHere)
     let keep = hosted == nil ? [] : rulesToKeep(after: command, state)
+    let isKnownAgain = state.offers(NodCommand.onceByID)
     return .run { [clock] send in
       var delivered = command
       if let hosted {
@@ -640,19 +635,31 @@ extension NodChatFeature {
         }
       }
       var lastError = NodControlError.unreachable("no reply")
-      for attempt in 0..<Self.runtimeWaitAttempts {
+      let id = UUID()
+      let end = ContinuousClock.now.advanced(by: Self.longestWait)
+      for attempt in 0..<Self.runtimeWaitAttempts
+      where attempt == 0 || ContinuousClock.now < end {
         do {
           if let hosted {
             try await nodHostClient.send(hosted, delivered, keep)
           } else {
-            try await nodClient.send(directory, command)
+            try await NodControlSocket.$commandID.withValue(id) {
+              try await nodClient.send(directory, command)
+            }
           }
           await send(.commandFinished(.sent(command)))
           return
         } catch let error as NodControlError {
           // A finished loop's session may have been ended to free the machine, and a chat
           // loop has no terminal whose attach would start one: ask for it, then retry.
-          guard case .unreachable = error else {
+          switch error {
+          case .unreachable: break
+          case .unanswered where isKnownAgain: break
+          // An earlier Nod says nothing before the chat is shortened, and would do it once more.
+          case .unanswered where command == .compact:
+            await send(.commandFinished(.sent(command)))
+            return
+          case .unanswered, .rejected:
             await send(.commandFinished(.failed(command, error)))
             return
           }
@@ -674,8 +681,6 @@ extension NodChatFeature {
 }
 
 extension NodTranscript {
-  fileprivate var hasCompacted: Bool { turns.contains(where: \.isCompacted) }
-
   func ask(id: String) -> NodEvent.PermissionAsked? { permission { $0.ask.askID == id }?.ask }
 
   /// The newest one.

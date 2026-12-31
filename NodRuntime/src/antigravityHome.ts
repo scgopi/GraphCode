@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { isInside, realPath } from "./permissions";
+import { isInOneOf } from "./ownFolders";
+import { realPath } from "./permissions";
 import { supportDirectory } from "./settings";
 
 export const nodAntigravityHome = (): string => join(supportDirectory(), "nod", "antigravity");
@@ -18,7 +19,7 @@ const settings = {
 };
 
 /** Holds Antigravity's own rules, for a start in Auto alone. Any other start finds the strict ones. */
-export const OWN_RULES = "auto";
+const OWN_RULES = "auto";
 
 /** Antigravity goes on without a hook that fails, so what stands in for Nod's answer is a refusal. */
 const GATE = `#!/bin/sh
@@ -34,7 +35,6 @@ const neverHere = [
   "antigravity-cli/mcp_config.json",
   "antigravity-cli/plugins",
   "antigravity-cli/skills",
-  ...["mcp_config.json", "plugins", "skills"].map((name) => `antigravity-cli/${OWN_RULES}/${name}`),
   "config/mcp_config.json",
   "config/hooks.json",
   "config/agents.json",
@@ -54,15 +54,23 @@ export class AntigravityHome {
   readonly agent = `nod-${randomUUID().replaceAll("-", "")}`;
   /** Where the program is started. It counts as part of the workspace, so it is not the folder above. */
   readonly empty: string;
+  /** The folder with the settings for a start in Auto. */
+  readonly ownRules = `${OWN_RULES}-${this.agent}`;
+  /** Links to what commands in the sandbox may read outside the project, and not change. */
+  private readonly links: string;
   private readonly files: Record<string, string>;
+  private readonly neverHere: string[];
 
   constructor(readonly path = nodAntigravityHome()) {
+    this.links = join(realPath(path), "nod", "links", this.agent);
+    const allow = isPlainPath(this.links) ? Array.from({ length: MOST_LINKS }, (_, index) => `read_file(${join(this.links, String(index))})`) : [];
+    this.neverHere = [...neverHere, ...["mcp_config.json", "plugins", "skills"].map((name) => `antigravity-cli/${this.ownRules}/${name}`)];
     this.empty = join(path, "empty");
     const gate = join(path, "nod", "gate.sh");
     const hook = [{ type: "command", command: `'${gate.replaceAll("'", `'\\''`)}'`, timeout: 86_400 }];
     this.files = {
       "antigravity-cli/settings.json": JSON.stringify(settings, null, 2),
-      [`antigravity-cli/${OWN_RULES}/settings.json`]: JSON.stringify(common, null, 2),
+      [`antigravity-cli/${this.ownRules}/settings.json`]: JSON.stringify({ ...common, permissions: { allow } }, null, 2),
       "config/config.json": JSON.stringify({ plugins: { swarm: { enabled: false } } }, null, 2),
       "nod/gate.sh": GATE,
       "nod/hooks.json": JSON.stringify({ nod: { PreInvocation: hook, PreToolUse: [{ matcher: "", hooks: hook }] } }, null, 2),
@@ -86,7 +94,7 @@ You are the coding agent of a chat in GraphCode.
   prepare(): void {
     mkdirSync(this.path, { recursive: true });
     chmodSync(this.path, 0o700);
-    for (const name of neverHere) if (!isBlank(join(this.path, name))) rmSync(join(this.path, name), { recursive: true, force: true });
+    for (const name of this.neverHere) if (!isBlank(join(this.path, name))) rmSync(join(this.path, name), { recursive: true, force: true });
     if (!isBlank(this.empty)) rmSync(this.empty, { recursive: true, force: true });
     mkdirSync(this.empty, { recursive: true });
     this.sweep();
@@ -103,7 +111,7 @@ You are the coding agent of a chat in GraphCode.
   /** What stands in the way of a message, in words for the person. Antigravity reads all of this again at each one. */
   problem(): string | undefined {
     const changed = Object.entries(this.files).find(([name, content]) => !holds(join(this.path, name), content))?.[0];
-    const added = [...neverHere, "empty"].find((name) => !isBlank(join(this.path, name)));
+    const added = [...this.neverHere, "empty"].find((name) => !isBlank(join(this.path, name)));
     const file = changed ?? added;
     return file && `Nod’s own settings for Antigravity were changed (${join(this.path, file)}), so it might act without asking you. Nod did not send your message. Send it again to go on with Nod’s settings.`;
   }
@@ -115,17 +123,46 @@ You are the coding agent of a chat in GraphCode.
     for (const name of namesIn(folder)) if (name.startsWith(conversation)) rmSync(join(folder, name), { force: true });
   }
 
+  /**
+   * Opens these places to commands in the sandbox, and shuts all others. Antigravity reads its
+   * settings only at its start, but follows the links in them anew for each command.
+   */
+  show(places: string[]): void {
+    const names = namesIn(this.links);
+    if (names.length === places.length && places.every((place, index) => leadsTo(join(this.links, String(index)), place))) return;
+    rmSync(this.links, { recursive: true, force: true });
+    if (places.length === 0) return;
+    mkdirSync(this.links, { recursive: true });
+    for (const [index, place] of places.entries()) symlinkSync(place, join(this.links, String(index)));
+  }
+
   leave(): void {
+    this.show([]);
+    rmSync(join(this.path, "antigravity-cli", this.ownRules), { recursive: true, force: true });
     rmSync(join(this.path, "config", "agents", `${this.agent}.md`), { force: true });
   }
 
   private sweep(): void {
-    const folder = join(this.path, "config", "agents");
-    for (const name of namesIn(folder)) {
-      const file = join(folder, name);
-      const isOfAnotherChat = /^nod-[0-9a-f]{32}\.md$/.test(name) && Date.now() - lstatSync(file).mtimeMs < 7 * 86_400_000;
-      if (!isOfAnotherChat) rmSync(file, { recursive: true, force: true });
-    }
+    const agents = join(this.path, "config", "agents");
+    for (const name of namesIn(agents)) if (!/^nod-[0-9a-f]{32}\.md$/.test(name) || isLeft(join(agents, name))) rmSync(join(agents, name), { recursive: true, force: true });
+    const cli = join(this.path, "antigravity-cli");
+    for (const name of namesIn(cli)) if (/^auto-nod-[0-9a-f]{32}$/.test(name) && isLeft(join(cli, name))) rmSync(join(cli, name), { recursive: true, force: true });
+    const links = join(this.path, "nod", "links");
+    for (const name of namesIn(links)) if (isLeft(join(links, name))) rmSync(join(links, name), { recursive: true, force: true });
+  }
+}
+
+const MOST_LINKS = 10;
+/** In Antigravity's rules other letters could mean more than the one place. */
+export const isPlainPath = (path: string): boolean => /^[\w./+-]+$/.test(path);
+/** Whether it is so old that no chat can still use it. */
+const isLeft = (path: string): boolean => Date.now() - lstatSync(path).mtimeMs > 7 * 86_400_000;
+
+function leadsTo(link: string, place: string): boolean {
+  try {
+    return readlinkSync(link) === place;
+  } catch {
+    return false;
   }
 }
 
@@ -178,8 +215,16 @@ function hasNoServers(file: string): boolean {
   }
 }
 
+/** The folder Antigravity gives the agent of this conversation for its notes. */
+export const notesFolder = (home: string, conversation: string): string => join(realPath(home), "antigravity-cli", "brain", conversation, "scratch");
+
+export function isNote(path: string, home: string, conversation: string): boolean {
+  // Where the folder or something in it is a link, only the place it leads to counts.
+  return /^[\w-]+$/.test(conversation) && realPath(path).startsWith(`${notesFolder(home, conversation)}/`);
+}
+
 /** Whether a change to this file would change what Antigravity may do. */
-export function isGuarded(path: string, home: string): boolean {
+export function isGuarded(path: string, home: string, conversation: string): boolean {
   const real = realPath(path).toLowerCase();
-  return isInside(home, path) || serverFolders.some((name) => real.endsWith(`/${name}/${SERVERS}`));
+  return (isInOneOf([home], path) && !isNote(path, home, conversation)) || serverFolders.some((name) => real.endsWith(`/${name}/${SERVERS}`));
 }

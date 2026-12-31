@@ -68,6 +68,41 @@ struct ProjectHubTests: ProjectHubTesting {
     }
   }
 
+  private enum Runs: CaseIterable { case mac, host, nobodyCanTell }
+
+  /// The store is still open when the list names the host, so nothing has settled it.
+  @Test(arguments: Runs.allCases)
+  private func aFailedSaveIsWrittenOnlyWhileTheMacRunsTheProject(_ runs: Runs) async throws {
+    try await withMac(handedOver: false, kept: waiting) { mac in
+      let window = await mac.window(restoring: true)
+      #expect(await window.nodes(mac.remote) == [waiting.id])
+      let projects = mac.rig.directory.appendingPathComponent("projects").path
+      let files = FileManager.default
+      try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: projects)
+      defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: projects) }
+      let made = UUID()
+      _ = await mac.registry.apply(create(made, in: mac.remote), connectionID: window.id)
+      #expect(await window.nodes(mac.remote) == [waiting.id, made])
+      mac.registry.flushPersistence()
+      let persistence = ProjectPersistence(baseDirectory: mac.rig.directory)
+      func inFile() -> [UUID]? { persistence.loadGraph(path: mac.remote)?.nodes.map(\.id) }
+      #expect(inFile() == [waiting.id], "the save did not fail")
+
+      switch runs {
+      case .mac: break
+      case .host: try mac.rig.list.add(macName: mac.remote)
+      case .nobodyCanTell: try Data("{".utf8).write(to: mac.rig.list.fileURL)
+      }
+      try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: projects)
+      mac.registry.flushPersistence()
+      #expect(inFile() == (runs == .mac ? [waiting.id, made] : [waiting.id]))
+
+      try? files.removeItem(at: mac.rig.list.fileURL)
+      mac.registry.flushPersistence()
+      #expect(inFile() == (runs == .host ? [waiting.id] : [waiting.id, made]))
+    }
+  }
+
   @Test
   func aWindowIsToldHowTheHostIsAndWhatWaitsForIt() async throws {
     try await RemoteDaemons.$servingOverride.withValue(true) {

@@ -205,6 +205,8 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
   /// Set when the daemon stopped this loop because its backend's CLI is not on the
   /// launch shell's PATH; cleared by the restart that follows the fix.
   public var launchFailure: LaunchFailure?
+  /// Set while the daemon still tries to bring back a session that ends right after each start.
+  public var startTrouble: LaunchFailure?
   /// How the loop resolved; `nil` while it is unresolved, and for loops resolved before
   /// the field existed.
   public var resolution: LoopResolution?
@@ -610,6 +612,7 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
     case summary, sessionTitle, awaitingTitleUntil, board, heartbeatIntervalSeconds, stallReason
     case attachments
     case createdFromTemplateID, templateFollow, sessionRestarts, launchFailure, resolution
+    case startTrouble
     case pendingCompletion, goalSetAt, lineage, nodPick
   }
 
@@ -673,6 +676,7 @@ public struct LoopNode: Identifiable, Codable, Equatable, Sendable {
       ?? decoder.legacyMailroomValue(MailroomWatch.self, "artifactoryWatch")
     stallReason = try container.decodeIfPresent(String.self, forKey: .stallReason)
     launchFailure = try container.decodeIfPresent(LaunchFailure.self, forKey: .launchFailure)
+    startTrouble = try? container.decodeIfPresent(LaunchFailure.self, forKey: .startTrouble)
     // `try?`: a basis added by a newer daemon must cost an older app the label, not the
     // whole graph — a client cannot skip a frame it fails to decode.
     resolution = try? container.decodeIfPresent(LoopResolution.self, forKey: .resolution)

@@ -52,22 +52,28 @@ struct ZmxUnknownLivenessDeliveryTests {
   }
 
   @Test
-  func anAdHocSendToAnUnknownSessionStagesAndNeverRelaunches() async {
+  func anAdHocSendToAnUnknownSessionWaitsAndNeverRelaunches() async {
     let ensured = LockIsolated(0)
-    let memos = LockIsolated<[String]>([])
+    let kept = LockIsolated<[String]>([])
+    var timing = GraphStore.WakeTiming()
+    timing.unknownDeadline = .milliseconds(50)
     let store = GraphStore(
+      wakeTiming: timing,
+      onSaveDurably: { graph, done in
+        kept.setValue(graph.savedMail?.sends.map(\.text) ?? [])
+        done(true)
+      },
       onEnsureSession: { _, _ in ensured.withValue { $0 += 1 } },
       onDeliverMessage: { _, _, _ in false },
       onSessionAlive: { _, _ in true },
-      onSessionLiveness: { _, _ in .unknown },
-      onAppendMemory: { _, entry in memos.withValue { $0.append(entry) } })
+      onSessionLiveness: { _, _ in .unknown })
     await store.handle(.createNode(goalDraft()))
     let id = await store.graph.nodes[0].id
     let before = ensured.value
     await store.handle(.messageNode(id, text: "ping", from: nil, followUp: false))
     await store.finishSessionTyping()
     #expect(ensured.value == before, "no second agent is launched beside an unknown one")
-    #expect(memos.value.contains { $0.contains("ping") }, "\(memos.value)")
+    #expect(kept.value == ["[graphcode] ping"])
   }
 
   private final class Session: @unchecked Sendable {

@@ -96,7 +96,7 @@ struct NodChatFeatureTests {
   }
 
   @Test
-  func returnQueuesAndCommandReturnSteersWithTheAttachments() async {
+  func returnSendsAndCommandReturnQueuesWithTheAttachments() async {
     let sink = CommandSink()
     let store = makeStore(log: .monetization, sink: sink)
     let file = NodAttachment(kind: .file, reference: "/repo/UsageGate.swift")
@@ -114,9 +114,21 @@ struct NodChatFeatureTests {
 
     #expect(
       await sink.commands == [
-        .send(.init(text: "also log blocks", delivery: .queue, attachments: [file])),
-        .send(.init(text: "use the fixture clock", delivery: .steer)),
+        .send(
+          .init(text: "also log blocks", delivery: .steer, attachments: [file], openCards: ["a1"])),
+        .send(.init(text: "use the fixture clock", delivery: .queue, openCards: ["a1"])),
       ])
+  }
+
+  @Test
+  func aCommandWithASlashIsNotSentIntoTheTurn() async {
+    let sink = CommandSink()
+    let store = makeStore(log: .monetization, sink: sink)
+    await store.send(.draftChanged("/review the cap"))
+    await store.send(.returnPressed)
+    await store.receive(\.commandFinished)
+    let sent = NodCommand.Send(text: "/review the cap", delivery: .queue, openCards: ["a1"])
+    #expect(await sink.commands == [.send(sent)])
   }
 
   @Test
@@ -196,8 +208,6 @@ struct NodChatFeatureTests {
     await store.receive(\.commandFinished)
     await store.send(.markGoalDoneTapped)
     await store.receive(\.commandFinished)
-    await store.send(.compactNowTapped)
-    await store.receive(\.commandFinished)
     await store.send(.forkChosen(messageID: "m1", asSibling: false))
     await store.receive(\.commandFinished)
 
@@ -206,7 +216,6 @@ struct NodChatFeatureTests {
         .resolveHunk(.init(hunkID: "h1", decision: .accept)),
         .resolvePermission(.init(askID: "a1", decision: .alwaysAllow)),
         .markGoalDone,
-        .compact,
         .fork(.init(messageID: "m1")),
       ])
   }

@@ -169,8 +169,8 @@ struct NodTranscriptTests {
     log.usage(cost: 0.1, context: 0.5)
     #expect(notice(log) == nil)
 
-    log.usage(cost: 0.1, context: 0.82)
-    #expect(notice(log) == .nearlyFull(percent: 82))
+    log.usage(cost: 0.1, context: 0.99)
+    #expect(notice(log) == nil, "Nod makes room by itself")
 
     log.failure("spendCap", "Nightly deps hit its $2.00 cap this run.")
     #expect(notice(log) == .spendCap("$2.00"))
@@ -178,13 +178,15 @@ struct NodTranscriptTests {
     #expect(notice(log) == .spendCap("20,000 tokens"))
     #expect(notice(log)?.title == "This run reached your limit of 20,000 tokens")
     log.turn(2)
-    #expect(notice(log) == .nearlyFull(percent: 82))
+    #expect(notice(log) == nil)
 
-    log.failure("contextFull", "full")
+    log.failure("contextFull", "It was full again.")
+    #expect(notice(log) == .full("It was full again."))
+    #expect(notice(log)?.needsPerson == true)
     log.add("compacted", ["fromTurn": 1, "throughTurn": 1])
     log.usage(cost: 0.1, context: 0.3)
     #expect(notice(log) == nil)
-    #expect(log.transcript.turns.map(\.isCompacted) == [true, false])
+    #expect(log.transcript.turns.map(log.transcript.isCompacted) == [true, false])
 
     log.failure("signInExpired", "Copilot sign-in expired.")
     #expect(notice(log) == .signInRejected(.claudeAgentSDK))

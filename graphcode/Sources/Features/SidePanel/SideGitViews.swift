@@ -152,7 +152,7 @@ struct SideGitCard: View {
       .frame(maxWidth: 600, alignment: .leading)
       .background(
         RoundedRectangle(cornerRadius: NodTokens.Radius.card)
-          .fill(NodTokens.Palette.surfaceRaised)
+          .fill(NodTokens.Palette.surfaceBox)
       )
       .overlay(
         RoundedRectangle(cornerRadius: NodTokens.Radius.card)

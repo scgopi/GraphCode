@@ -9,8 +9,6 @@ struct NodSignInView: View {
   let isEngineFixed: Bool
   /// Whether new chats begin with what is chosen here.
   let setsDefault: Bool
-  /// Whether the person is there for every turn, which some engines need.
-  let isMainChat: Bool
   let onSignedIn: () -> Void
   let onLater: () -> Void
 
@@ -19,14 +17,13 @@ struct NodSignInView: View {
 
   init(
     model: @autoclosure @escaping () -> NodSetupModel, engine: NodEngine,
-    isEngineFixed: Bool = false, setsDefault: Bool = true, isMainChat: Bool = true,
+    isEngineFixed: Bool = false, setsDefault: Bool = true,
     onSignedIn: @escaping () -> Void, onLater: @escaping () -> Void
   ) {
     _model = State(wrappedValue: model())
     _engine = State(wrappedValue: engine)
     self.isEngineFixed = isEngineFixed
     self.setsDefault = setsDefault
-    self.isMainChat = isMainChat
     self.onSignedIn = onSignedIn
     self.onLater = onLater
   }
@@ -86,7 +83,7 @@ struct NodSignInView: View {
 
   private var offered: [NodEngine] {
     isEngineFixed
-      ? [engine] : NodEngine.offered.filter { isMainChat || !$0.isOnlyForChats }
+      ? [engine] : NodEngine.offered
   }
 
   @ViewBuilder
@@ -132,7 +129,7 @@ struct NodSignInView: View {
       .frame(maxHeight: .infinity, alignment: .top)
       .background(
         RoundedRectangle(cornerRadius: NodTokens.Radius.card)
-          .fill(NodTokens.Palette.surfaceRaised)
+          .fill(NodTokens.Palette.surfaceBox)
       )
       .overlay(
         RoundedRectangle(cornerRadius: NodTokens.Radius.card)
@@ -163,11 +160,11 @@ struct NodSignInView: View {
           .onSubmit(check)
           .padding(.horizontal, 12)
           .frame(minHeight: 36)
-          .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Palette.surfaceRaised))
+          .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Palette.surfaceBox))
           .overlay(
             RoundedRectangle(cornerRadius: 8)
               .stroke(
-                isKeyFocused ? NodStyle.typing : NodTokens.Palette.lineStrong, lineWidth: 1))
+                isKeyFocused ? NodStyle.boxTyping : NodTokens.Palette.lineStrong, lineWidth: 1))
         Button(model.isCheckingKey ? "Checking" : "Check and save", action: check)
           .buttonStyle(NodButtonStyle(weight: .primary))
           .disabled(model.isCheckingKey)

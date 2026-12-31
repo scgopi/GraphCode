@@ -42,12 +42,34 @@ extension NodChatFeature {
     let whole = (state.quotes.map(\.markdown) + [text]).filter { !$0.isEmpty }
       .joined(separator: "\n\n")
     state.quotes = []
-    let send = NodCommand.Send(text: whole, delivery: delivery, attachments: state.attachments)
+    // A command has to stand at the beginning of a turn.
+    let send = NodCommand.Send(
+      text: whole, delivery: NodSlashCommand.begins(whole) ? .queue : delivery,
+      attachments: state.attachments)
     state.draft = ""
     state.attachments = []
     state.shownVersions = [:]
+    let isOnEarlierNod = state.canRestartNow && !state.isLoopOver && state.hosted == nil
     state.expectMessage()
-    return command(.send(send), state)
+    guard isOnEarlierNod else { return command(.send(send), state) }
+    state.restart.isUnderWay = true
+    return sendOnInstalledNod(send, state)
+  }
+
+  /// An earlier Nod is refused the person's plan once the installed one has taken its place, so
+  /// the chat is started again first and the message goes to the new process only.
+  private func sendOnInstalledNod(_ message: NodCommand.Send, _ state: State) -> Effect<Action> {
+    let directory = state.stateDirectory
+    return .concatenate(
+      .run { [clock] send in
+        guard let earlier = await nodClient.processToRenew(directory) else { return }
+        await send(.delegate(.newerNodWanted))
+        for _ in 0..<Self.runtimeWaitAttempts {
+          guard await nodClient.process(directory) == earlier else { return }
+          try await clock.sleep(for: .seconds(1))
+        }
+      },
+      command(.send(message), state))
   }
 
   /// The runtime keeps "Always" for the session only; the list of allowed commands is what
@@ -77,10 +99,13 @@ extension NodChatFeature {
     -> Effect<Action>
   {
     state.isStartingRuntime = false
+    state.restart.isUnderWay = false
     if case .rejected = error, Self.gatedCommands.contains(command.type) {
       state.unavailableCommands.insert(command.type)
       return .none
     }
+    // The list of servers says how it is by now.
+    if case .rejected = error, case .signInServer = command { return .none }
     if case .send(let unsent) = command {
       state.messagesExpected -= 1
       restore(unsent, in: &state)
@@ -180,6 +205,21 @@ extension NodChatFeature {
 
     default:
       return .none
+    }
+  }
+}
+
+extension NodCommand {
+  /// A card that opens while the message is on its way was not answered by it.
+  func sent(seeing openCards: [String]) -> NodCommand {
+    switch self {
+    case .send(var message):
+      message.openCards = openCards
+      return .send(message)
+    case .sendQueuedNow(var queued):
+      queued.openCards = openCards
+      return .sendQueuedNow(queued)
+    default: return self
     }
   }
 }

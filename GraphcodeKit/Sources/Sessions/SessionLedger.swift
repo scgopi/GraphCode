@@ -133,10 +133,27 @@ actor LaunchesInFlight {
 
   private var running: Set<UUID> = []
   private var waiting: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+  private var endings: [UUID: Int] = [:]
+  private var failures: [UUID: (failure: LaunchFailure, untold: Int)] = [:]
 
   func begin(_ id: UUID) async {
     guard !running.insert(id).inserted else { return }
     await withCheckedContinuation { waiting[id, default: []].append($0) }
+  }
+
+  /// `begin`, or how the start this one waited for has failed: it tried long enough for both.
+  func beginUnlessFailed(_ id: UUID) async -> LaunchFailure? {
+    await begin(id)
+    guard let (failure, untold) = failures[id] else { return nil }
+    failures[id] = untold > 1 ? (failure, untold - 1) : nil
+    end(id)
+    return failure
+  }
+
+  func fail(_ id: UUID, _ failure: LaunchFailure) {
+    let untold = waiting[id]?.count ?? 0
+    failures[id] = untold > 0 ? (failure, untold) : nil
+    end(id)
   }
 
   func end(_ id: UUID) {
@@ -149,5 +166,12 @@ actor LaunchesInFlight {
     next.resume()
   }
 
+  func waiters(of id: UUID) -> Int { waiting[id]?.count ?? 0 }
+
   func contains(_ id: UUID) -> Bool { running.contains(id) }
+
+  /// Someone ends the session, so a start that waits between two tries has to let go.
+  func noteEnding(_ id: UUID) { endings[id, default: 0] += 1 }
+
+  func endings(of id: UUID) -> Int { endings[id, default: 0] }
 }

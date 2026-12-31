@@ -35,6 +35,7 @@ extension NodEvent: Codable {
     case .compacted: return "compacted"
     case .rewound: return "rewound"
     case .activity: return "activity"
+    case .toolServers: return "toolServers"
     case .failure: return "failure"
     case .unknown(let type): return type
     }
@@ -76,6 +77,7 @@ extension NodEvent: Codable {
     case "compacted": self = .compacted(try .init(from: decoder))
     case "rewound": self = .rewound(try .init(from: decoder))
     case "activity": self = .activity(try .init(from: decoder))
+    case "toolServers": self = .toolServers(try .init(from: decoder))
     case "failure": self = .failure(try .init(from: decoder))
     default: self = .unknown(type)
     }
@@ -118,6 +120,7 @@ extension NodEvent: Codable {
     case .compacted(let payload): try payload.encode(to: encoder)
     case .rewound(let payload): try payload.encode(to: encoder)
     case .activity(let payload): try payload.encode(to: encoder)
+    case .toolServers(let payload): try payload.encode(to: encoder)
     case .failure(let payload): try payload.encode(to: encoder)
     case .unknown: break
     }
@@ -161,6 +164,7 @@ extension NodCommand: Codable {
     case .resolveConflict: return "resolveConflict"
     case .setMode: return "setMode"
     case .setEffort: return "setEffort"
+    case .setContext: return "setContext"
     case .editQueued: return "editQueued"
     case .holdQueued: return "holdQueued"
     case .removeQueued: return "removeQueued"
@@ -169,6 +173,8 @@ extension NodCommand: Codable {
     case .undoEdits: return "undoEdits"
     case .stopCommand: return "stopCommand"
     case .startFresh: return "startFresh"
+    case .renew: return "renew"
+    case .signInServer: return "signInServer"
     }
   }
 
@@ -193,6 +199,7 @@ extension NodCommand: Codable {
     case "resolveConflict": self = .resolveConflict(try .init(from: decoder))
     case "setMode": self = .setMode(try .init(from: decoder))
     case "setEffort": self = .setEffort(try .init(from: decoder))
+    case "setContext": self = .setContext(try .init(from: decoder))
     case "editQueued": self = .editQueued(try .init(from: decoder))
     case "holdQueued": self = .holdQueued(try .init(from: decoder))
     case "removeQueued": self = .removeQueued(try .init(from: decoder))
@@ -201,6 +208,8 @@ extension NodCommand: Codable {
     case "undoEdits": self = .undoEdits(try .init(from: decoder))
     case "stopCommand": self = .stopCommand(try .init(from: decoder))
     case "startFresh": self = .startFresh
+    case "renew": self = .renew
+    case "signInServer": self = .signInServer(try .init(from: decoder))
     default:
       throw DecodingError.dataCorruptedError(
         forKey: NodTypeKey.type, in: try decoder.container(keyedBy: NodTypeKey.self),
@@ -225,6 +234,7 @@ extension NodCommand: Codable {
     case .resolveConflict(let payload): try payload.encode(to: encoder)
     case .setMode(let payload): try payload.encode(to: encoder)
     case .setEffort(let payload): try payload.encode(to: encoder)
+    case .setContext(let payload): try payload.encode(to: encoder)
     case .editQueued(let payload): try payload.encode(to: encoder)
     case .holdQueued(let payload): try payload.encode(to: encoder)
     case .removeQueued(let payload): try payload.encode(to: encoder)
@@ -232,7 +242,34 @@ extension NodCommand: Codable {
     case .editMessage(let payload): try payload.encode(to: encoder)
     case .undoEdits(let payload): try payload.encode(to: encoder)
     case .stopCommand(let payload): try payload.encode(to: encoder)
-    case .stop, .compact, .markGoalDone, .checkGoal, .stopHelpers, .startFresh: break
+    case .signInServer(let payload): try payload.encode(to: encoder)
+    case .stop, .compact, .markGoalDone, .checkGoal, .stopHelpers, .startFresh, .renew: break
+    }
+  }
+}
+
+extension NodCommand {
+  /// What a runtime names in `options.commands` that carries out a command once, however often
+  /// it is sent under the same id.
+  public static let onceByID = "commandID"
+
+  /// The command as it goes over `control.sock`.
+  public func line(id: UUID? = nil) throws -> Data {
+    var line = try NodProtocol.makeEncoder().encode(Named(command: self, id: id))
+    line.append(UInt8(ascii: "\n"))
+    return line
+  }
+
+  private struct Named: Encodable {
+    enum Key: String, CodingKey { case commandID }
+
+    let command: NodCommand
+    let id: UUID?
+
+    func encode(to encoder: Encoder) throws {
+      try command.encode(to: encoder)
+      var container = encoder.container(keyedBy: Key.self)
+      try container.encodeIfPresent(id, forKey: .commandID)
     }
   }
 }

@@ -42,6 +42,7 @@ jobs:
         shell: bash
         run: |
           bash Tools/ci/tests/run-macos-tests.test.sh
+          bash Tools/ci/tests/keep-red-macos-results.test.sh
           bash Tools/ci/tests/background.test.sh
       - name: Test the Linux artifact scripts and workflow contract
         shell: bash
@@ -410,6 +411,12 @@ jobs:
         run: |
           bin_dir="$(swift build --show-bin-path)"
           python3 scripts/host-socket-probe.py "$bin_dir/graphcoded"
+
+      - name: Ask a daemon that has many quiet clients
+        shell: bash
+        run: |
+          bin_dir="$(swift build --show-bin-path)"
+          python3 scripts/many-clients-probe.py "$bin_dir/graphcoded" "$bin_dir/graphcode"
 
       - name: Run a Nod loop on a host daemon and its chat over the link
         shell: bash

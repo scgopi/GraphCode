@@ -1,5 +1,5 @@
 /** What a scripted model does next: talk, call tools by name, refuse, or break off in the middle. */
-export type Step = ({ say: string } | { call: [tool: string, input: object][] } | { fail: number } | { cut: string }) & { tokens?: Partial<Tokens> };
+export type Step = ({ say: string } | { call: [tool: string, input: object][] } | { fail: number; because?: string } | { cut: string }) & { tokens?: Partial<Tokens>; /** The model that answers in place of the one asked for. */ as?: string };
 
 interface Tokens {
   input: number;
@@ -8,12 +8,13 @@ interface Tokens {
   output: number;
 }
 
-/** Dollars for a million tokens, from Anthropic's list. */
+/** Dollars for a million tokens, from Anthropic's list; Haiku 5.5 costs five times as much for a prompt over 100,000 tokens. */
 const prices: [RegExp, Tokens][] = [
   [/haiku-4-5/, { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5 }],
   // For a prompt of at most 100,000 tokens.
   [/haiku-5-5/, { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 }],
   [/sonnet-5-[56]/, { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 }],
+  [/fable-5-2/, { input: 8, cacheRead: 0.2, cacheWrite: 10, output: 40 }],
   // The judge of Claude Code.
   [/sonnet-5$/, { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10 }],
   [/opus-5-[56]/, { input: 4, cacheRead: 0.2, cacheWrite: 5, output: 20 }],
@@ -33,14 +34,17 @@ export function scriptedClaude(script: (request: any, index: number) => Step | P
       keys.add(request.headers.get("x-api-key") ?? request.headers.get("authorization") ?? "none");
       if (pathname !== "/v1/messages") return Response.json({});
       const body: any = await request.json();
+      // Claude Code tries a model it does not list with one token before it changes to it.
+      if (body.max_tokens === 1) return Response.json({ id: "msg_check", type: "message", role: "assistant", model: body.model, content: [], stop_reason: "max_tokens", usage: { input_tokens: 1, output_tokens: 1 } });
       const index = requests.push(body) - 1;
       const step = await script(body, index);
-      if ("fail" in step) return Response.json({ type: "error", error: { type: step.fail === 401 ? "authentication_error" : "api_error", message: `refused with ${step.fail}` } }, { status: step.fail });
+      if ("fail" in step) return Response.json({ type: "error", error: { type: step.fail === 401 ? "authentication_error" : step.fail === 400 ? "invalid_request_error" : "api_error", message: step.because ?? `refused with ${step.fail}` } }, { status: step.fail });
       const isCut = "cut" in step;
       const tokens: Tokens = { input: 100, cacheRead: 0, cacheWrite: 0, output: 10, ...step.tokens };
       const price = prices.find(([model]) => model.test(body.model))?.[1];
       if (!price) throw new Error(`no price for ${body.model}`);
-      for (const kind of Object.keys(price) as (keyof Tokens)[]) billed += (tokens[kind] * price[kind]) / 1_000_000;
+      const rate = /haiku-5-5/.test(body.model) && tokens.input + tokens.cacheRead + tokens.cacheWrite > 100_000 ? 5 : 1;
+      for (const kind of Object.keys(price) as (keyof Tokens)[]) billed += (tokens[kind] * price[kind] * rate) / 1_000_000;
       // Claude Code's own judge asks for its answer in one piece.
       if (!body.stream) {
         const said = "say" in step ? step.say : "";
@@ -53,7 +57,7 @@ export function scriptedClaude(script: (request: any, index: number) => Step | P
           ? [[{ type: "text", text: "" }, (step.say.match(/.{1,12}/gs) ?? []).map((text) => ({ type: "text_delta", text }))]]
           : step.call.map(([name, input], i) => [{ type: "tool_use", id: `toolu_${index}_${i}`, name, input: {} }, [{ type: "input_json_delta", partial_json: JSON.stringify(input) }]]);
       const events: any[] = [
-        { type: "message_start", message: { id: `msg_${crypto.randomUUID()}`, type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, usage: { input_tokens: tokens.input, cache_read_input_tokens: tokens.cacheRead, cache_creation_input_tokens: tokens.cacheWrite, output_tokens: 1 } } },
+        { type: "message_start", message: { id: `msg_${crypto.randomUUID()}`, type: "message", role: "assistant", model: step.as ?? body.model, content: [], stop_reason: null, usage: { input_tokens: tokens.input, cache_read_input_tokens: tokens.cacheRead, cache_creation_input_tokens: tokens.cacheWrite, output_tokens: 1 } } },
         ...blocks.flatMap(([content_block, deltas], i) => [
           { type: "content_block_start", index: i, content_block },
           ...deltas.map((delta) => ({ type: "content_block_delta", index: i, delta })),

@@ -255,13 +255,14 @@ struct ProjectRegistryTests {
     let pairResult = socketpair(AF_UNIX, SOCK_STREAM, 0, &fds)
     #expect(pairResult == 0)
     let (daemonEnd, testEnd) = (fds[0], fds[1])
+    let connectionID = UUID()
+    let held = HeldConnection(id: connectionID, descriptor: daemonEnd)
     defer {
-      close(daemonEnd)
+      held.end()
       close(testEnd)
     }
 
     let (registry, _) = makeRegistryAndPersistence()
-    let connectionID = UUID()
 
     async let driver: Void = {
       await registry.addConnection(id: connectionID, fileDescriptor: daemonEnd)
@@ -295,6 +296,7 @@ struct ProjectRegistryTests {
     #expect(graph.nodes.count == 1)
 
     await driver
+    await registry.removeConnection(connectionID)
   }
 
   @Test
@@ -623,13 +625,14 @@ struct ProjectRegistryTests {
     var fds: [Int32] = [0, 0]
     #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
     let (daemonEnd, sidebarEnd) = (fds[0], fds[1])
+    let sidebar = UUID()
+    let held = HeldConnection(id: sidebar, descriptor: daemonEnd)
     defer {
-      close(daemonEnd)
+      held.end()
       close(sidebarEnd)
     }
 
     let (registry, _) = makeRegistryAndPersistence()
-    let sidebar = UUID()
     let cli = UUID()
 
     async let driver: Void = {
@@ -651,6 +654,7 @@ struct ProjectRegistryTests {
     #expect(URL(fileURLWithPath: graph.project.path).lastPathComponent == "project-h")
 
     await driver
+    await registry.removeConnection(sidebar)
   }
 
   /// The other half of the same rule, and the reason it isn't simply "tell everyone":
@@ -662,13 +666,14 @@ struct ProjectRegistryTests {
     var fds: [Int32] = [0, 0]
     #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
     let (daemonEnd, cliEnd) = (fds[0], fds[1])
+    let firstCLI = UUID()
+    let held = HeldConnection(id: firstCLI, descriptor: daemonEnd)
     defer {
-      close(daemonEnd)
+      held.end()
       close(cliEnd)
     }
 
     let (registry, _) = makeRegistryAndPersistence()
-    let firstCLI = UUID()
     let secondCLI = UUID()
 
     async let driver: Void = {
@@ -688,6 +693,7 @@ struct ProjectRegistryTests {
 
     await driver
     #expect(!hasPendingBytes(cliEnd))
+    await registry.removeConnection(firstCLI)
   }
 
   /// Paths round-trip through `resolvingSymlinksInPath()`, so compare the leaf rather

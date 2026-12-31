@@ -9,23 +9,20 @@ import Foundation
 /// Local only. A remote project's state directory is on the other machine; its readings
 /// are `nil` or `.unknown` until Nod runs remotely at all.
 public enum NodSessionLog {
-  /// Big enough to hold the current run of a long session: the fold needs the
-  /// `sessionStarted` that opened it, and hunks and tool output make records large.
+  /// How much of a log's end a summary is made from.
   static let tailBytes = 1024 * 1024
 
-  public static func records(forNodeID nodeID: UUID) -> [NodEventRecord] {
-    records(inLogAt: NodRuntimeLocator.eventsFile(forNodeID: nodeID))
-  }
-
-  static func records(inLogAt url: URL) -> [NodEventRecord] {
-    let decoder = NodProtocol.makeDecoder()
-    return SummaryBeatBuilder.tailLines(of: url, bytes: tailBytes).compactMap {
-      try? decoder.decode(NodEventRecord.self, from: $0)
-    }
-  }
-
   public static func fold(forNodeID nodeID: UUID) -> NodSessionFold {
-    NodSessionFold(records: records(forNodeID: nodeID))
+    fold(ofLogAt: NodRuntimeLocator.eventsFile(forNodeID: nodeID))
+  }
+
+  static func fold(ofLogAt log: URL) -> NodSessionFold {
+    NodLogReadings.shared.fold(of: log)
+  }
+
+  /// Forgets a loop that was deleted.
+  static func forget(_ nodeID: UUID) {
+    NodLogReadings.shared.forget(NodRuntimeLocator.eventsFile(forNodeID: nodeID))
   }
 
   static func isRemote(_ projectPath: String?) -> Bool {
@@ -86,8 +83,17 @@ public enum NodSessionLog {
     guard !isRemote(projectPath) else { return nil }
     let log = NodRuntimeLocator.eventsFile(forNodeID: node.id)
     guard await TranscriptFreshness.shared.hasChanged(log, forNode: node.id) else { return nil }
-    let reading = reading(of: records(inLogAt: log), metricSamples: node.metricHistory)
+    let records = NodLogReadings.shared.narration(of: log, last: tailBytes)
+    let reading = reading(of: records, metricSamples: node.metricHistory)
     return reading.isEmpty ? nil : reading
+  }
+
+  /// Whether `reading(of:metricSamples:)` makes anything of it.
+  static func isNarration(_ event: NodEvent) -> Bool {
+    switch event {
+    case .turnStarted, .assistantText, .toolCall, .turnEnded: true
+    default: false
+    }
   }
 
   /// Turns open passes, the finished assistant messages are the narration, tool calls
@@ -125,12 +131,22 @@ extension NodSessionLog {
   /// default, because a message from elsewhere in the graph must never redirect a turn
   /// already running. `nil` when the socket is not there to ask, which leaves the caller
   /// to type the line into the PTY instead: the runtime reads a plain line as the same
-  /// queued send, so a runtime still starting up loses nothing.
-  static func deliver(_ text: String, to node: LoopNode) async -> Bool? {
-    switch await NodControlClient.send(.send(.init(text: text)), toNodeID: node.id) {
-    case .success: return true
+  /// queued send, so a runtime still starting up loses nothing. A command that was written
+  /// and got no answer may have been taken, so it is not sent a second time.
+  static func deliver(
+    _ text: String, to node: LoopNode, origin: NodTurnOrigin? = nil, socketPath: String? = nil
+  ) async -> MessageDelivery? {
+    let socket = socketPath ?? NodRuntimeLocator.controlSocket(forNodeID: node.id).path
+    switch await NodControlClient.send(
+      .send(.init(text: text, origin: origin)), socketPath: socket)
+    {
+    case .success:
+      // With no window open nothing reads presence, and a crash would lose the conversation.
+      bankConversation(of: fold(forNodeID: node.id), forNodeID: node.id)
+      return .typed
     case .failure(.unreachable): return nil
-    case .failure: return false
+    case .failure(.malformedReply): return .maybeTyped
+    case .failure(.refused): return .notTyped
     }
   }
 }

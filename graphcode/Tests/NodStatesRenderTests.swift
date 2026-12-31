@@ -201,12 +201,15 @@ struct NodStatesRenderTests {
     var signedOut = log()
     signedOut.failure("signInExpired", "Invalid API key")
     var full = log()
-    full.usage(cost: 0.2, context: 0.92)
+    full.offers("startFresh")
+    full.failure("contextFull", "Nod could not make room in this chat.")
     var cap = log()
     cap.failure("spendCap", "This run reached its $5.00 limit.")
     var lost = log()
     lost.failure("engineError", "API Error: Connection error (ECONNRESET)")
-    for (name, log) in [("signed-out", signedOut), ("full", full), ("cap", cap), ("error", lost)] {
+    for (name, log) in [
+      ("signed-out", signedOut), ("full", full), ("cap", cap), ("error", lost),
+    ] {
       try await render("state-\(name)", width: 900, height: 600, pane(store(log)))
     }
   }
@@ -327,8 +330,6 @@ struct NodStatesRenderTests {
           tableState: { _ in .constant(NodTableState()) }, onAddToMain: {}, onAskOnSide: {},
           onFork: {})
       }
-      NodWordsDivider(
-        text: "Turns 1 to 38 shortened, 09:20 to 10:31", action: ("Show originals", {}))
       NodWordsDivider(text: "Yesterday")
       NodWordsDivider(text: "New since you left, 14:02", isStrong: true)
     }
@@ -341,6 +342,37 @@ struct NodStatesRenderTests {
 }
 
 extension NodStatesRenderTests {
+  @Test
+  func aMessageDuringAReview() async throws {
+    var log = NodLog(startingAt: Date().addingTimeInterval(-60))
+    log.session()
+    log.user("Cap the export at 50 rows.", id: "u1")
+    log.turn(1)
+    log.hunk(
+      "h1", turn: 1, file: "Export.swift", header: "@@ -1 +1 @@",
+      diff: "-let cap = 100\n+let cap = 50",
+      added: 1, removed: 1)
+    log.user("And say so in the docs.", id: "u2", delivery: "steer")
+    try await render("state-sent-during-review", width: 900, height: 600, pane(store(log)))
+  }
+
+  @Test
+  func aShortenedChat() async throws {
+    var shortened = NodLog(startingAt: Date().addingTimeInterval(-740))
+    shortened.session()
+    for (turn, words) in ["Is `Option-Command-B` free?", "Then bind it.", "And the docs?"]
+      .enumerated()
+    {
+      shortened.user(words, id: "u\(turn + 1)")
+      shortened.turn(turn + 1)
+      shortened.say("Answer \(turn + 1).", turn: turn + 1, id: "m\(turn + 1)")
+      shortened.endTurn(turn + 1)
+      if turn == 1 { shortened.add("compacted", ["fromTurn": 1, "throughTurn": 2]) }
+    }
+    shortened.usage(cost: 0.2, context: 0.92)
+    try await render("state-shortened", width: 900, height: 600, pane(store(shortened)))
+  }
+
   @Test
   func aSearchMarksWhatItFinds() async throws {
     let search = NodSearch()
@@ -356,7 +388,7 @@ extension NodStatesRenderTests {
         + "```swift\nlet works = true\n```", turn: 1, id: "m1")
     chat.endTurn(1)
     let input = NodRowInput(
-      transcript: chat.transcript, showsCompacted: false, hasAfterTurn: false,
+      transcript: chat.transcript, hasAfterTurn: false,
       style: NodMarkdownStyle())
     search.open(input)
     search.query = "works"
@@ -372,7 +404,7 @@ extension NodStatesRenderTests {
       NodSearchBar(search: search, isNarrow: false, onClose: {})
       NodMessageList(
         input: NodRowInput(
-          transcript: chat.transcript, showsCompacted: false, folds: store.folds,
+          transcript: chat.transcript, folds: store.folds,
           hasAfterTurn: false, style: NodMarkdownStyle()),
         slots: NodGraphSlots(), model: list, width: 940, links: NodLinkHandler()
       ) {
@@ -440,7 +472,7 @@ extension NodStatesRenderTests {
     list.hovered = part
     let view = NodMessageList(
       input: NodRowInput(
-        transcript: chat.transcript, showsCompacted: false, hasAfterTurn: false,
+        transcript: chat.transcript, hasAfterTurn: false,
         style: NodMarkdownStyle()),
       slots: NodGraphSlots(), model: list, width: 940, links: NodLinkHandler()
     ) {

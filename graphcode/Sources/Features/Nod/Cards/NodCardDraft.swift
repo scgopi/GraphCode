@@ -83,6 +83,7 @@ enum NodCardAction: Equatable {
   case modeChosen(NodChatMode)
   case modeStepped
   case effortChosen(NodEffort)
+  case signInServer(id: String, NodCommand.SignInServer.Step)
 }
 
 /// What Nod may do in this chat, in the order ⌥⌘P steps through.
@@ -94,11 +95,17 @@ enum NodChatMode: String, CaseIterable, Identifiable {
   var id: String { rawValue }
 
   static let costOfClaudesChecks =
-    "Claude checks commands with Sonnet, which costs a little extra on your key."
+    "Most checks are part of Claude's own requests. Any others cost a little extra on your key."
 
-  func detail(on engine: NodEngine) -> String {
+  func detail(
+    on engine: NodEngine, copilotAsksNothing: Bool = false, holdsOwnFolder: Bool = false
+  ) -> String {
     switch self {
     case .ask: return "Shows every edit and command first"
+    case .auto where [.copilotSDK, .codex, .antigravity].contains(engine) && holdsOwnFolder:
+      return "Asks you in this folder, because GraphCode's own settings are in it"
+    case .auto where engine == .copilotSDK && copilotAsksNothing:
+      return "Runs everything without asking. Change that in Settings › Agents › Copilot CLI."
     case .auto where [.copilotSDK, .codex, .antigravity].contains(engine):
       return "Works on its own, \(engine.shortName) decides when to ask"
     case .auto where engine == .claudeAgentSDK:
@@ -106,6 +113,15 @@ enum NodChatMode: String, CaseIterable, Identifiable {
     case .auto: return "Works on its own, asks only when a step is risky"
     case .plan: return "Reads only, and proposes steps to approve"
     }
+  }
+}
+
+extension GraphcodeSettings {
+  /// The same rule as `asksNothing` in NodRuntime: without one of these, Copilot looks at each
+  /// step or the chat stays on Ask.
+  var copilotAsksNothingInNod: Bool {
+    [.allowEverything, .yoloAutopilot].contains(copilotPermissions)
+      && nod.messagesOtherLoops == .send && nod.shell != .never && nod.network != .never
   }
 }
 

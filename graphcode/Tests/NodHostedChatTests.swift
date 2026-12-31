@@ -186,12 +186,11 @@ struct NodHostedChatTests {
     state.defaultModel = "gpt-5.5"
     let store = store(state, client: .testValue)
     store.dependencies.nodSettings.rememberPick = { _ in Issue.record("remembered the pick") }
-    store.dependencies.nodSettings.setDefault = { _, _, _, _ in Issue.record("changed the default")
-    }
+    store.dependencies.nodSettings.setDefault = { _, _ in Issue.record("changed the default") }
     await store.send(.commandFinished(.sent(.setModel(.init(model: "gpt-5.5")))))
     await store.send(.commandFinished(.sent(.setEffort(.init(effort: .low)))))
     let choice = NodModelChoice(engine: .copilotSDK, model: "gpt-5.5")
-    await store.send(.modelMenu(.useForNewLoops(choice, .low)))
+    await store.send(.modelMenu(.useForNewLoops(choice, .low, nil)))
     await store.finish()
     #expect(store.state.chosenModel == "gpt-5.5")
   }

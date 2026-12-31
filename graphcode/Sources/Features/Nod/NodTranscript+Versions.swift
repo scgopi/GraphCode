@@ -84,11 +84,11 @@ extension NodTranscript {
       let index = turns.lastIndex(where: { $0.number == turn.number })
     else { return nil }
     if turn.prompt?.id == messageID {
-      guard let mark = turn.ended?.mark, !turn.isCompacted else { return nil }
+      guard let mark = turn.ended?.mark, !isCompacted(turn) else { return nil }
       return NodForkPlace(messageID: messageID, mark: mark, asked: turn.prompt?.text)
     }
     guard index < turns.count - 1 else { return NodForkPlace(messageID: messageID) }
-    guard let mark = turns[index + 1].ended?.mark, !turns[index + 1].isCompacted else {
+    guard let mark = turns[index + 1].ended?.mark, !isCompacted(turns[index + 1]) else {
       return nil
     }
     return NodForkPlace(messageID: messageID, mark: mark)
@@ -102,6 +102,12 @@ extension NodTranscript {
     var result = self
     result.turns = Array(place.asked == nil ? turns[...index] : turns[..<index])
     return result
+  }
+
+  /// Messages in this turn besides the one it answers.
+  func otherMessages(inTurn number: Int) -> Int {
+    guard let turn = turns.last(where: { $0.number == number }) else { return 0 }
+    return turn.items.count { if case .steer = $0 { return true } else { return false } }
   }
 
   /// How many answers sending this turn's message again would replace.

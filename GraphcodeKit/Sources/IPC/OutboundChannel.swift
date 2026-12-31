@@ -72,6 +72,7 @@ final class OutboundChannel: @unchecked Sendable {
   private var isClosing = false
   private var isFinished = false
   private var isWriting = false
+  private var isReleased = false
 
   /// `backlogBudget` is injectable so tests can exercise the valve without moving
   /// megabytes through a socket to reach it.
@@ -159,10 +160,11 @@ final class OutboundChannel: @unchecked Sendable {
     guard !isClosing, !isFinished else { return false }
 
     if let supersedingKey {
-      pending.removeAll { existing in
-        guard existing.supersedingKey == supersedingKey else { return false }
-        pendingBytes -= existing.data.count
-        return true
+      // An answer speaks of the snapshot before it, so what waits ahead of one stays.
+      let start = pending.lastIndex { $0.supersedingKey == nil }.map { $0 + 1 } ?? 0
+      for index in pending.indices.reversed()
+      where index >= start && pending[index].supersedingKey == supersedingKey {
+        pendingBytes -= pending.remove(at: index).data.count
       }
     }
 
@@ -256,7 +258,21 @@ final class OutboundChannel: @unchecked Sendable {
     // return, which is how a client this daemon gives up on is actually let go.
     // `Int32(…)` because Glibc imports `SHUT_RDWR` as `Int` where Darwin gives `Int32`;
     // without the conversion this compiles on macOS and fails the Linux build.
-    shutdown(fileDescriptor, Int32(SHUT_RDWR))
+    if ownsDescriptor { shutdown(fileDescriptor, Int32(SHUT_RDWR)) }
+  }
+
+  /// False once the number was closed behind this channel's back: it is another file's by
+  /// now, which gets neither a frame nor a shutdown nor a close.
+  private var ownsDescriptor: Bool { FileIdentity(of: fileDescriptor) == identity }
+
+  /// Only after `closeAndWait`. Once: two openings of `/dev/null` look the same, so a second
+  /// close could take the number from its next owner.
+  fileprivate func closeDescriptor() {
+    let isFirst = condition.withLock {
+      defer { isReleased = true }
+      return !isReleased
+    }
+    if isFirst, ownsDescriptor { posixClose(fileDescriptor) }
   }
 
   /// Never closes the descriptor: `closeAndWait`'s caller owns that, and only once this
@@ -275,6 +291,9 @@ final class OutboundChannel: @unchecked Sendable {
       pendingBytes -= frame.data.count
       isWriting = true
       condition.unlock()
+
+      // Another file's socket may not be armed against SIGPIPE.
+      guard ownsDescriptor else { break }
 
       let started = Date()
       blockedSeconds = 0
@@ -528,10 +547,12 @@ public enum OutboundChannels {
     channel.closeAndWait()
   }
 
-  public static func close(connectionID: UUID) {
-    guard let channel = unregister(connectionID: connectionID) else { return }
+  @discardableResult
+  public static func close(connectionID: UUID) -> Bool {
+    guard let channel = unregister(connectionID: connectionID) else { return false }
     channel.closeAndWait()
-    posixClose(channel.fileDescriptor)
+    channel.closeDescriptor()
+    return true
   }
 
   /// Ensures the descriptor has a live channel — called wherever a connection is
@@ -619,7 +640,19 @@ public enum OutboundChannels {
     // Stop the writer before closing, never after: the wait is what guarantees nothing is
     // inside a `write` on a descriptor number about to be handed to the next `accept`.
     channel.closeAndWait()
-    posixClose(fileDescriptor)
+    channel.closeDescriptor()
+  }
+
+  /// For the connection that opened `channel`. Its number may have been closed since, and
+  /// be registered by another connection by now.
+  static func close(_ channel: OutboundChannel) {
+    lock.lock()
+    if channels[channel.fileDescriptor] === channel {
+      channels.removeValue(forKey: channel.fileDescriptor)
+    }
+    lock.unlock()
+    channel.closeAndWait()
+    channel.closeDescriptor()
   }
 }
 
@@ -697,29 +730,17 @@ struct FileIdentity: Equatable {
 
     public func receiveFrame() async throws -> Data {
       guard isReadable else { throw FramedMessageIO.IOError.connectionClosed }
-      let descriptor = fileDescriptor
-      return try await withCheckedThrowingContinuation { continuation in
-        DispatchQueue.global().async {
-          do {
-            continuation.resume(returning: try FramedMessageIO.readFrame(from: descriptor))
-          } catch {
-            continuation.resume(throwing: error)
-          }
-        }
-      }
+      return try await FramedMessageIO.nextFrame(from: fileDescriptor)
     }
 
     /// Reads one frame. The wait for its first byte is unbounded unless
     /// `firstByteTimeout` is given; after that, any `stallTimeout` without progress ends
     /// it. Progress rather than a total, because a large frame over a slow link is healthy.
-    ///
-    /// On a thread of its own: an idle client parks here for as long as it is connected,
-    /// and a few dozen of those would use up the shared dispatch pool.
     public func receiveFrame(
       firstByteTimeout: TimeInterval?, stallTimeout: TimeInterval,
       onFirstByte: @escaping @Sendable () -> Void = {}
     ) async throws -> Data {
-      try await onReaderThread {
+      try await ReaderThread.run {
         var header = try self.readBytes(1, timeout: firstByteTimeout)
         onFirstByte()
         header.append(
@@ -734,7 +755,7 @@ struct FileIdentity: Equatable {
 
     /// Reads past a payload without keeping it.
     public func discard(_ byteCount: Int, stallTimeout: TimeInterval) async throws {
-      try await onReaderThread {
+      try await ReaderThread.run {
         var remaining = byteCount
         while remaining > 0 {
           remaining -= try self.readBytes(min(remaining, 65_536), timeout: stallTimeout).count
@@ -747,16 +768,6 @@ struct FileIdentity: Equatable {
         DispatchQueue.global().async {
           self.channel?.flush(timeout: timeout)
           continuation.resume()
-        }
-      }
-    }
-
-    private func onReaderThread<T: Sendable>(
-      _ body: @escaping @Sendable () throws -> T
-    ) async throws -> T {
-      try await withCheckedThrowingContinuation { continuation in
-        Thread.detachNewThread {
-          continuation.resume(with: Result { try body() })
         }
       }
     }
@@ -792,8 +803,12 @@ struct FileIdentity: Equatable {
     }
 
     public func sendFrame(_ data: Data) async throws {
+      try await sendFrame(data, supersedingKey: nil)
+    }
+
+    public func sendFrame(_ data: Data, supersedingKey: String?) async throws {
       guard fileDescriptor >= 0 else { return }
-      guard OutboundChannels.send(data, toConnectionID: id) else {
+      guard OutboundChannels.send(data, toConnectionID: id, supersedingKey: supersedingKey) else {
         throw FramedMessageIO.IOError.connectionClosed
       }
     }
@@ -826,14 +841,11 @@ struct FileIdentity: Equatable {
     }
 
     private func closeDescriptorOnly() {
-      let descriptorToClose: Int32? = stateLock.withLock {
-        guard !isDescriptorClosed, fileDescriptor >= 0 else { return nil }
-        isDescriptorClosed = true
-        return fileDescriptor
+      let isFirst = stateLock.withLock {
+        defer { isDescriptorClosed = true }
+        return !isDescriptorClosed
       }
-      if let descriptorToClose {
-        posixClose(descriptorToClose)
-      }
+      if isFirst { channel?.closeDescriptor() }
     }
   }
 #endif

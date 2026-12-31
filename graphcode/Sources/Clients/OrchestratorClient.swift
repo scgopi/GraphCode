@@ -300,7 +300,7 @@ private actor AppDaemonConnection {
         try await sendJoin(command, on: connection)
       case .readProjectGraph, .projectSnapshot, .validateProjectTransfer, .importProjectChecked,
         .relayedCommand, .nameProjects, .hostHandover, .hostSettings, .followedTemplates,
-        .nod:
+        .nod, .nodModels:
         // This app socket is v1. Never turn a checked transfer into a legacy import.
         throw OrchestratorClientError.requiresV2TransferConnection
       case .announce, .handover, .listRecentProjects, .listQuickChats, .createQuickChat,
@@ -483,6 +483,7 @@ private actor AppDaemonConnection {
           continuation.resume(throwing: OrchestratorClientError.connectFailed(errno: errno))
           return
         }
+        UnixSocketByteStream.armAgainstSIGPIPE(fd)
 
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)

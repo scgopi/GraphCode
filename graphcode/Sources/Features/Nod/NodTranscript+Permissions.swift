@@ -8,6 +8,7 @@ extension NodTranscript {
         return false
       }
       card.decision = resolved.decision
+      card.isInChat = resolved.inChat == true
       card.decidedAt = decidedAt
       item = .permission(card)
       return true

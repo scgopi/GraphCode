@@ -375,3 +375,42 @@ struct OwnershipCheckTests: HostLinkTesting {
     #expect(ProjectOwnership.answer(in: "") == nil)
   }
 }
+
+extension OwnershipCheckTests {
+  @Test(arguments: ["damaged", "mac"])
+  func aHostKeepsAFailedSaveOnlyWhileItCannotTellWhoRunsTheProject(record: String) async throws {
+    let machine = try Machine(isHost: true, kept: unattended)
+    defer { machine.remove() }
+    try await RemoteDaemons.$servingOverride.withValue(true) {
+      try machine.record("host")
+      let registry = await machine.registry()
+      let client = await connect(registry, mode: .v2(version: 2))
+      let opened = await registry.apply(
+        .openProject(path: machine.project), connectionID: client.id)
+      try #require(opened?.succeeded == true)
+      registry.flushPersistence()
+      let projects = machine.support.appendingPathComponent("projects").path
+      func mayWrite(_ may: Bool) throws {
+        try FileManager.default.setAttributes(
+          [.posixPermissions: may ? 0o700 : 0o500], ofItemAtPath: projects)
+      }
+      try mayWrite(false)
+      defer { try? mayWrite(true) }
+      let made = UUID()
+      _ = await registry.apply(create(made, in: machine.project), connectionID: client.id)
+      registry.flushPersistence()
+      #expect(machine.nodes() == [unattended.id], "the save did not fail")
+
+      if record == "mac" { try machine.record("mac", 3) } else { try machine.write("{") }
+      await registry.recoverSessions()
+      try mayWrite(true)
+      registry.flushPersistence()
+      #expect(machine.nodes() == [unattended.id])
+
+      try machine.record("host", 4)
+      await registry.recoverSessions()
+      registry.flushPersistence()
+      #expect(machine.nodes() == (record == "mac" ? [unattended.id] : [unattended.id, made]))
+    }
+  }
+}

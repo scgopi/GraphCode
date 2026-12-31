@@ -167,7 +167,7 @@ struct CopilotSessionIndexTests {
 
     try sessions.touch(older, modified: 300)
 
-    #expect(await index.lookup("graphcode-LOOP") == .found(older))
+    #expect(await index.settled("graphcode-LOOP") == older)
     #expect(sessions.reads.value.count == 2)
   }
 
@@ -318,6 +318,31 @@ struct CopilotSessionIndexTests {
     #expect(await index.lookup("graphcode-LOOP") == .notReady)
     held.release()
     #expect(await index.settled("graphcode-LOOP") == relaunched)
+  }
+
+  @Test(arguments: [false, true])
+  func aFolderResumedBeforeItWasReadIsNotHiddenByANewerOne(statFails: Bool) async throws {
+    let sessions = try Sessions()
+    defer { sessions.remove() }
+    let held = HeldBatches()
+    let older = try sessions.add(name: "graphcode-LOOP", modified: 100)
+    try sessions.add(name: "graphcode-OTHER", modified: 150)
+    let newer = try sessions.add(name: "graphcode-LOOP", modified: 200)
+    try sessions.age()
+    let index = sessions.index(held.pace)
+    #expect(await index.lookup("graphcode-LOOP") == .found(newer))
+
+    if statFails {
+      sessions.failNextStat(of: older)
+    } else {
+      try sessions.touch(older, modified: 300)
+    }
+
+    #expect(await index.lookup("graphcode-LOOP") == .notReady)
+    let launch = Task { await index.settled("graphcode-LOOP") }
+    for _ in 0..<20 { _ = await index.lookup("graphcode-LOOP") }
+    held.release()
+    #expect(await launch.value == (statFails ? newer : older))
   }
 
   @Test

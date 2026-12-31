@@ -32,6 +32,7 @@ struct NodPromptBand: View {
   let text: NodMarkdown
   @Binding var isOpen: Bool
   var isActive = false
+  var hint: String?
   var version: NodVersion?
   var onVersion: (Int) -> Void = { _ in }
 
@@ -42,6 +43,9 @@ struct NodPromptBand: View {
   private var foldedHeight: CGFloat { style.body.lineHeight * CGFloat(Self.foldAbove) }
   private var isLong: Bool { height > foldedHeight + style.body.lineHeight }
   private var isFromLoop: Bool { origin == .handoff || origin == .mail }
+  private var sender: String {
+    origin == .handoff ? "Handed to this loop" : "Message from another loop"
+  }
 
   var body: some View {
     if isFromLoop {
@@ -57,8 +61,8 @@ struct NodPromptBand: View {
 
   private var bubble: some View {
     VStack(alignment: .leading, spacing: 6) {
-      if isFromLoop {
-        Text(origin == .handoff ? "Handed to this loop" : "Message from another loop")
+      if let hint = isFromLoop ? sender : hint {
+        Text(hint)
           .font(NodTokens.Typography.hint.scaledFont)
           .foregroundStyle(NodStyle.muted)
       }
@@ -132,6 +136,8 @@ struct NodPromptEditor: View {
   let edit: NodMessageEdit
   /// How many answers go when it is sent.
   let replaces: Int
+  /// Messages that went to Nod in the same turn, and are taken back with it.
+  var others = 0
   let onChange: (String) -> Void
   let onSend: () -> Void
   let onCancel: () -> Void
@@ -142,7 +148,8 @@ struct NodPromptEditor: View {
     VStack(alignment: .leading, spacing: 12) {
       NodComposerTextView(
         text: Binding(get: { edit.text }, set: onChange), placeholder: "Your message",
-        focus: NodPaneFocus(isActive: true, request: 1), onReturn: onSend, onSteer: onSend,
+        focus: NodPaneFocus(isActive: true, request: 1), onReturn: onSend,
+        onCommandReturn: onSend,
         onEscape: onCancel, onTab: { false }, style: style.body, maximumHeight: 320
       )
       .fixedSize(horizontal: false, vertical: true)
@@ -163,10 +170,11 @@ struct NodPromptEditor: View {
     .padding(.vertical, 12)
     .background(
       RoundedRectangle(cornerRadius: NodTokens.Radius.panel)
-        .fill(NodTokens.Palette.surfaceRaised)
+        .fill(NodTokens.Palette.surfaceBox)
     )
     .overlay(
-      RoundedRectangle(cornerRadius: NodTokens.Radius.panel).stroke(NodStyle.typing, lineWidth: 1)
+      RoundedRectangle(cornerRadius: NodTokens.Radius.panel).stroke(
+        NodStyle.boxTyping, lineWidth: 1)
     )
     .nodOwnSide(isNarrow: style.isNarrow)
     // The ring is drawn half outside of the box.
@@ -176,6 +184,11 @@ struct NodPromptEditor: View {
 
   private var note: String {
     let answers = "Replaces \(replaces) answer\(replaces == 1 ? "" : "s"). "
-    return (replaces > 0 ? answers : "") + "File edits stay as they are."
+    let messages =
+      others == 1
+      ? "Takes back 1 other message of this turn. "
+      : "Takes back \(others) other messages of this turn. "
+    return (replaces > 0 ? answers : "") + (others > 0 ? messages : "")
+      + "File edits stay as they are."
   }
 }

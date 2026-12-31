@@ -95,6 +95,7 @@ public actor ProjectRegistry {
   private var observeSessions: @Sendable (Set<UUID>) async -> [UUID: SessionLedger.Observation] =
     ZmxSessionLauncher.observeSessions
   private let persistenceDirectory: URL
+  private let startFailuresID = UUID()
   private let terminateSession: (@Sendable (LoopNode, String?) -> Void)?
   private let restartSession: (@Sendable (LoopNode, String?) async -> Bool)?
   private let startQuickChat:
@@ -106,6 +107,7 @@ public actor ProjectRegistry {
   private let evaluatePredicate: (@Sendable (ShellPredicate) async -> Bool)?
   private let checkPredicate: (@Sendable (ShellPredicate) async -> PredicateOutcome?)?
   private let deliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)?
+  private let deliverHeartbeat: (@Sendable (LoopNode, String, String?) async -> MessageDelivery?)?
   private let awaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)?
   private let captureScript: (@Sendable (ShellPredicate) async -> String?)?
   private let readUsage: (@Sendable (LoopNode, String?) async -> UsageSample?)?
@@ -123,6 +125,11 @@ public actor ProjectRegistry {
   private var presencePoller: Task<Void, Never>?
   /// Runs only while the sleep assertion is held — see `refreshAwakeAssertion`.
   private var awakeRecheck: Task<Void, Never>?
+
+  private var quickChatCare: Task<Void, Never>?
+  private var quickChatsCaredFor: ContinuousClock.Instant?
+  private var quickChatBeingStarted: (id: UUID, start: Task<Void, Never>)?
+  private var quickChatsBeingDeleted: Set<UUID> = []
 
   /// Quick Chats are session-backed records too. Reusing the GraphStore launcher
   /// closures keeps their zmx identity stable (the chat UUID is the LoopNode UUID)
@@ -173,6 +180,8 @@ public actor ProjectRegistry {
       ShellPredicateEvaluator.check,
     deliverMessage: (@Sendable (LoopNode, String, String?) async -> MessageDelivery)? =
       CLISessionBackend.deliverMessage,
+    deliverHeartbeat: (@Sendable (LoopNode, String, String?) async -> MessageDelivery?)? =
+      CLISessionBackend.deliverHeartbeat,
     awaitRenameWindow: (@Sendable (LoopNode, String?) async -> Bool)? =
       CLISessionBackend.awaitRenameWindow,
     captureScript: (@Sendable (ShellPredicate) async -> String?)? = ShellPredicateEvaluator.capture,
@@ -233,7 +242,14 @@ public actor ProjectRegistry {
       // macOS Foundation names are unverified, so macOS behavior is unchanged.
       persistence.sweepAbandonedTempFiles()
     #endif
-    writer = GraphWriter(persistence: persistence)
+    let delegated = DelegatedProjects(directory: persistenceDirectory)
+    writer = GraphWriter(persistence: persistence) { [ownership] path in
+      switch ProjectHub.owner(of: path, in: delegated) {
+      case .mac: return ownership.right(toWrite: path)
+      case .host: return .gone
+      case .unknown: return .unknown
+      }
+    }
     hostedGraphs = HostedGraphs(directory: persistenceDirectory)
     self.persistsSynchronously = persistsSynchronously
     quickChatStore = QuickChatStore(baseDirectory: persistenceDirectory)
@@ -245,6 +261,7 @@ public actor ProjectRegistry {
     self.evaluatePredicate = evaluatePredicate
     self.checkPredicate = checkPredicate
     self.deliverMessage = deliverMessage
+    self.deliverHeartbeat = deliverHeartbeat
     self.awaitRenameWindow = awaitRenameWindow
     self.captureScript = captureScript
     self.readUsage = readUsage
@@ -290,6 +307,45 @@ public actor ProjectRegistry {
           guard !Task.isCancelled else { return }
           await ZmxSessionLauncher.reapCondemnedSessions()
         }
+      }
+    }
+    StartFailures.shared.listen(startFailuresID) { [weak self] nodeID, report in
+      await self?.noteStart(nodeID, report)
+    }
+  }
+
+  private func noteStart(_ nodeID: UUID, _ report: StartReport) async {
+    for store in stores.values where await store.graph.nodes[id: nodeID] != nil {
+      await store.noteStart(nodeID, report)
+    }
+  }
+
+  /// One chat after another, so an update does not start them all at once.
+  static let chatRenewalInterval: Duration = .seconds(30)
+
+  private func startChatRenewal() {
+    guard chatRenewer == nil, restartSession != nil else { return }
+    chatRenewer = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: Self.chatRenewalInterval)
+        guard !Task.isCancelled else { return }
+        await self?.renewNextChat()
+      }
+    }
+  }
+
+  private func renewNextChat() async {
+    for store in stores.values where await store.renewNextChat() { return }
+  }
+
+  private var isEnding = false
+
+  /// Before `flushPersistence`, for a daemon that was told to end. See `GraphStore.prepareToEnd`.
+  public func prepareToEnd(within limit: Duration) async {
+    isEnding = true
+    await withTaskGroup(of: Void.self) { group in
+      for store in stores.values {
+        group.addTask { await store.prepareToEnd(within: limit) }
       }
     }
   }
@@ -398,19 +454,58 @@ public actor ProjectRegistry {
 
   public func addConnection(id: UUID, channel: DaemonConnectionChannel) async {
     connections[id] = channel
-    // Reattach every persisted chat on reconnect. zmx's stable node ID makes this
-    // idempotent when the previous daemon instance is still winding down.
-    if let chats = try? quickChatStore.loadResult(), case .loaded(let loaded) = chats {
-      for chat in loaded {
-        _ = await ensureQuickChatSession(chat)
-      }
-      let known = Set(loaded.map(\.id))
-      for orphan in await (enumerateQuickChatSessions?() ?? []) where !known.contains(orphan) {
-        _ = await terminateQuickChatSession(
-          QuickChat(id: orphan, title: "orphan", backend: .claudeCode))
-      }
-    }
+    careForQuickChats()
     startPresencePolling()
+  }
+
+  /// Reattaches every persisted chat and ends sessions no chat owns. Beside the connection:
+  /// each command of the CLI is one, and this asks `zmx`, which can take many seconds.
+  private func careForQuickChats() {
+    guard quickChatCare == nil, Self.isQuickChatCareDue(last: quickChatsCaredFor) else { return }
+    quickChatCare = Task {
+      await quickChatRound()
+      quickChatsCaredFor = .now
+      quickChatCare = nil
+    }
+  }
+
+  static func isQuickChatCareDue(
+    last: ContinuousClock.Instant?, now: ContinuousClock.Instant = .now
+  ) -> Bool {
+    last.map { now - $0 >= .seconds(300) } ?? true
+  }
+
+  private func quickChatRound() async {
+    for chat in savedQuickChats() ?? [] {
+      guard savedQuickChats()?.contains(where: { $0.id == chat.id }) == true,
+        !quickChatsBeingDeleted.contains(chat.id)
+      else { continue }
+      let start = Task { _ = await ensureQuickChatSession(chat) }
+      quickChatBeingStarted = (chat.id, start)
+      await start.value
+      quickChatBeingStarted = nil
+    }
+    guard savedQuickChats() != nil else { return }
+    for orphan in await enumerateQuickChatSessions?() ?? [] {
+      // Asked again for each: a chat may have been created since, and a file that cannot be
+      // read says nothing about who owns a session.
+      guard let saved = savedQuickChats() else { return }
+      if saved.contains(where: { $0.id == orphan }) { continue }
+      _ = await terminateQuickChatSession(
+        QuickChat(id: orphan, title: "orphan", backend: .claudeCode))
+    }
+  }
+
+  /// Waits for the round's start of this one chat, if it is under way.
+  private func quickChatStarted(_ id: UUID) async {
+    if let quickChatBeingStarted, quickChatBeingStarted.id == id {
+      await quickChatBeingStarted.start.value
+    }
+  }
+
+  private func savedQuickChats() -> [QuickChat]? {
+    guard case .loaded(let chats) = try? quickChatStore.loadResult() else { return nil }
+    return chats
   }
 
   #if canImport(Darwin) || canImport(Glibc)
@@ -545,6 +640,7 @@ public actor ProjectRegistry {
   private var remoteSweeper: Task<Void, Never>?
   private var remoteSweepTick = 0
   private var condemnedReaper: Task<Void, Never>?
+  private var chatRenewer: Task<Void, Never>?
 
   /// Started by the first remote project this daemon loads and left running: a store is
   /// never removed for being idle, and the sweep costs nothing on a tick where no project
@@ -564,8 +660,10 @@ public actor ProjectRegistry {
   /// `self` would otherwise keep waking every minute after the registry it sweeps for is
   /// gone — the same reason `GraphStore` cancels its goal pollers here.
   deinit {
+    StartFailures.shared.forget(startFailuresID)
     remoteSweeper?.cancel()
     condemnedReaper?.cancel()
+    chatRenewer?.cancel()
     recovery?.cancel()
     codespaceWatch?.cancel()
     awakeRecheck?.cancel()
@@ -805,6 +903,12 @@ public actor ProjectRegistry {
     case .settled, .notStarted: ledger?.noteLaunch(id)
     case .directoryMissing: break
     case .nothingToResume: ledger?.settle(id)
+    case .failing(let failure):
+      ledger?.noteLaunch(id)
+      if ledger?.pending[id.uuidString]?.attempts ?? 0 >= SessionLedger.maximumAttempts {
+        ledger?.settle(id)
+        await store.noteStart(id, .failed(failure))
+      }
     }
     // Deleted while its session was coming up: the delete found nothing to end.
     let survives = await stores[path]?.graph.nodesAtAnyDepth.contains { $0.id == id } ?? false
@@ -1315,6 +1419,7 @@ public actor ProjectRegistry {
         error = "quick chat not found"
         break
       }
+      await quickChatStarted(id)
       switch await ensureQuickChatSession(chat) {
       case .failure(let failure):
         error = "quick chat session unavailable: \(failure)"
@@ -1343,6 +1448,10 @@ public actor ProjectRegistry {
         error = "quick chat not found"
         break
       }
+      quickChatsBeingDeleted.insert(id)
+      defer { quickChatsBeingDeleted.remove(id) }
+      // A start under way would bring the session back after its end.
+      await quickChatStarted(id)
       // Stop and confirm first. The record remains durable on failure so reconnect
       // can retry rather than leaving an untracked live session.
       guard case .success = await terminateQuickChatSession(chat) else {
@@ -1419,6 +1528,13 @@ public actor ProjectRegistry {
       }
       return await answer(request, about: nodeID, in: path, for: channel)
 
+    case .nodModels(let path, let wish):
+      let result = await nodModels(wish, for: path, mode: channel.mode)
+      if case .v1 = channel.mode, let event = result.response {
+        await send(event, to: connectionID)
+      }
+      return result
+
     case .mailbox(let path, let query):
       // Routed and gated exactly as a `.graphCommand`: the room belongs to the project
       // the open landed on, and a query against a project this connection never
@@ -1492,7 +1608,7 @@ public actor ProjectRegistry {
       return .graphChanged(await store.graph)
     case .announce, .mailbox, .readProjectGraph, .projectSnapshot, .validateProjectTransfer,
       .importProjectChecked, .relayedCommand, .nameProjects, .hostHandover, .hostSettings,
-      .followedTemplates, .nod,
+      .followedTemplates, .nod, .nodModels,
       .handover:
       return nil
     }
@@ -2007,6 +2123,13 @@ public actor ProjectRegistry {
         guard let store = await self.stores[canonicalPath] else {
           return ProjectRegistryCommandResult(error: "\(path) isn't open — open it first.")
         }
+        if inner.maySaveForLater, !isAbandoned, await self.isEnding {
+          var refused = ProjectRegistryCommandResult(
+            error: "not accepted: graphcoded is ending, as it does at an update. "
+              + "Send it again in a few seconds.")
+          refused.isHeld = true
+          return refused
+        }
         let v2PayloadLimit: Int? =
           if case .v2 = mode { FramedMessageIO.v2MaxPayloadBytes } else { nil }
         let requester: UUID? = if case .v1 = mode, !isAbandoned { connectionID } else { nil }
@@ -2060,6 +2183,41 @@ public actor ProjectRegistry {
       graph?.waitsForHost = waitsForHost
     }
     return ProjectRegistryCommandResult(response: graph.map(DaemonEvent.graphChanged))
+  }
+
+  private func nodModels(
+    _ wish: NodWish?, for path: String?, mode: DaemonProtocolMode
+  ) async -> ProjectRegistryCommandResult {
+    if let path {
+      switch routing(for: path, isSidebar: false) {
+      case .refused(let reason): return ProjectRegistryCommandResult(error: reason)
+      case .project(let project):
+        switch await place(of: project) {
+        case .here: break
+        case .unknown(let reason): return ProjectRegistryCommandResult(error: reason)
+        case .held(let reason):
+          return ProjectRegistryCommandResult(
+            error: HandoverGate.Held(reason: reason).description)
+        case .hosted:
+          let answer = await hub.ask(
+            .nodModels(projectPath: project, wish: wish), about: project,
+            limit: Self.hostLimit(mode), catchesUp: false)
+          switch answer {
+          case .success(.nodModels(let told)?):
+            return ProjectRegistryCommandResult(response: .nodModels(told))
+          case .success: return ProjectRegistryCommandResult(error: "\(project) did not answer")
+          case .failure(let failure): return ProjectRegistryCommandResult(error: failure.reason)
+          }
+        }
+        if let refusal = NodAvailability.refusal(forProjectAt: project) {
+          return ProjectRegistryCommandResult(error: refusal.sentence)
+        }
+      }
+    } else if let refusal = NodAvailability.refusal(forProjectAt: nil) {
+      return ProjectRegistryCommandResult(error: refusal.sentence)
+    }
+    return ProjectRegistryCommandResult(
+      response: .nodModels(NodModelDesk.here(directory: persistenceDirectory).answer(wish)))
   }
 
   private lazy var nodDesk = NodHostDesk(directory: persistenceDirectory)
@@ -2273,6 +2431,8 @@ public actor ProjectRegistry {
     }
     await handoverDesk.bringNod()
     for path in now.returned {
+      // What the host left in the file is newer.
+      writer.dropFailed(path: path)
       // Loading a remote project dials its host.
       Task { await self.takeBack(path) }
     }
@@ -2294,6 +2454,7 @@ public actor ProjectRegistry {
   }
 
   private func move(_ path: String, from store: GraphStore, to project: HostedProject) async {
+    writer.dropFailed(path: path)
     for id in clients(of: path) {
       await store.removeConnection(id)
       await join(id, to: project)
@@ -2343,6 +2504,7 @@ public actor ProjectRegistry {
   private func letGo(_ path: String) async {
     guard let store = stores.removeValue(forKey: path) else { return }
     letGoPaths.insert(path)
+    if ownership.right(toWrite: path) == .gone { writer.dropFailed(path: path) }
     invalidateTransfer(path)
     for id in clients(of: path) { await store.removeConnection(id) }
     Task { await store.finishQueuedCommands() }
@@ -2520,10 +2682,11 @@ public actor ProjectRegistry {
   /// that is over, or there is nothing to wait for.
   @discardableResult
   private func holdBackMessages(_ path: String) async -> Bool {
-    guard let arrival = arrivals.owned(path), arrival.stage != .settled else { return false }
+    let arrivals = self.arrivals
+    let isArriving = { @Sendable in arrivals.owned(path).map { $0.stage != .settled } ?? false }
+    guard isArriving() else { return false }
     if heldSince[path] == nil { heldSince[path] = .now }
-    await gate.saveMessages(path)
-    return true
+    return await gate.saveMessages(path, if: isArriving)
   }
 
   func followArrivals(now: ContinuousClock.Instant = .now) async {
@@ -2592,8 +2755,7 @@ public actor ProjectRegistry {
     if !givingUpOnOlder, await gateway.isWaiting(for: arrival.macName) {
       throw HandoverFailure.unreachable("older messages could not be handed on yet")
     }
-    try await release(path)
-    try arrivals.reach(.settled, for: path)
+    try await release(path) { [arrivals] in try arrivals.reach(.settled, for: path) }
     heldSince[path] = nil
   }
 
@@ -2731,7 +2893,9 @@ public actor ProjectRegistry {
   }
 
   /// Gives the messages held on this machine to the project's store, then takes commands again.
-  func release(_ path: String) async throws {
+  func release(
+    _ path: String, onEmpty: @escaping @Sendable () throws -> Void = {}
+  ) async throws {
     guard releasing.insert(path).inserted else {
       throw HandoverFailure.unreachable("the messages are being handed on already")
     }
@@ -2747,6 +2911,8 @@ public actor ProjectRegistry {
       return .applied
     } onRefused: { [weak self] held, reason in
       await self?.tellSender(of: held.command, reason)
+    } onEmpty: {
+      try onEmpty()
     }
     try? appliedRecord(path).forgetApplied()
   }
@@ -3104,8 +3270,11 @@ public actor ProjectRegistry {
       return
     }
     do {
-      try await gate.work(on: canonicalPath) {
-        _ = await self.stores[canonicalPath]?.handle(.createNode(draft))
+      let answer = try await gate.work(on: canonicalPath) {
+        await self.stores[canonicalPath]?.handle(.createNode(draft))
+      }
+      if case .rejected(let reason, _) = answer {
+        await spawnFailed(draft, into: canonicalPath, from: source, reason)
       }
     } catch {
       await spawnFailed(draft, into: canonicalPath, from: source, "\(error)")
@@ -3189,6 +3358,7 @@ public actor ProjectRegistry {
       onEvaluatePredicate: evaluatePredicate,
       onCheckPredicate: checkPredicate,
       onDeliverMessage: deliverMessage,
+      onDeliverHeartbeat: deliverHeartbeat,
       onAwaitRenameWindow: awaitRenameWindow,
       onCaptureScript: captureScript,
       onReadUsage: readUsage,
@@ -3207,6 +3377,15 @@ public actor ProjectRegistry {
         guard ownership.refusal(path) == nil else { return false }
         return await CLISessionBackend.resumeSession(node, project)
       },
+      onReviveSession: { [weak self, ownership] node, project in
+        guard ownership.refusal(path) == nil, let self else { return .failed }
+        switch await self.recoverSession(node, project, true) {
+        case .settled: return .resumed
+        case .nothingToResume: return .nothingToResume
+        case .notStarted, .directoryMissing, .failing: return .failed
+        }
+      },
+      onShowsDialog: { await ZmxSessionLauncher.showsDialog($0, projectPath: $1) },
       onSpawnIntoProject: spawnIntoProject,
       // The node memory log (`NodeMemory`): episode records in, whole directory out
       // when the node is deleted. Keyed by this store's project path, captured here so
@@ -3267,6 +3446,7 @@ public actor ProjectRegistry {
     // but not a reboot, so something has to restart it, and this is the moment the
     // persisted graph is first seen. Already-running sessions are left untouched.
     await newStore.ensureUnattendedSessions()
+    startChatRenewal()
     if ledger != nil, RemoteProjectLocation.parse(projectPath: path) == nil {
       for id in await newStore.unattendedLoopIDs { ledger?.expect(id) }
     }

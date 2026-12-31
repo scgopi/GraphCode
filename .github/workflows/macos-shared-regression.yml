@@ -65,8 +65,21 @@ jobs:
         if: steps.swift-cache.outputs.cache-hit != 'true'
         run: mise exec -- tuist install
       - name: Validate macOS app, daemon, and CLI
+        id: tests
         timeout-minutes: 45
         run: mise exec -- make test-ci -o build-ghostty
+      - name: Keep the results of red tests
+        if: ${{ failure() && steps.tests.outcome == 'failure' }}
+        run: Tools/ci/keep-red-macos-results.sh .build/test-logs .build/red-macos-tests.tar.gz
+      - name: Upload the results of red tests
+        if: ${{ failure() && steps.tests.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: red-macos-tests-${{ github.run_attempt }}
+          path: .build/red-macos-tests.tar.gz
+          if-no-files-found: ignore
+          retention-days: 5
+          compression-level: 0
       - name: Validate macOS lint and formatting
         if: ${{ !cancelled() }}
         run: Tools/ci/background.sh finish lint

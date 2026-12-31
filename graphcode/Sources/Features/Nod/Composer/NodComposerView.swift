@@ -88,13 +88,13 @@ struct NodComposerView: View {
     )
     .background(
       RoundedRectangle(cornerRadius: radius)
-        .fill(isDocked ? NodTokens.Palette.surfaceGround : NodTokens.Palette.surfaceRaised)
+        .fill(isDocked ? NodTokens.Palette.surfaceGround : NodTokens.Palette.surfaceBox)
     )
     .overlay(
       RoundedRectangle(cornerRadius: radius)
         .stroke(
           hasRing
-            ? NodStyle.typing
+            ? NodStyle.boxTyping
             : isDocked ? NodTokens.Palette.lineQuiet : NodTokens.Palette.lineStrong,
           lineWidth: 1)
     )
@@ -117,7 +117,7 @@ struct NodComposerView: View {
         onEditing($0)
       },
       onReturn: { store.send(.returnPressed) },
-      onSteer: { store.send(.commandReturnPressed) },
+      onCommandReturn: { store.send(.commandReturnPressed) },
       onEscape: escape,
       onTab: chooseOtherAction,
       onMove: move,
@@ -231,6 +231,7 @@ struct NodComposerView: View {
         }
       }
       NodChoices(store: store, paneWidth: pane.width, panel: modelPanel, onDone: onMenuDone)
+        .layoutPriority(1)
       Spacer(minLength: 8)
       if let hint, !isNarrow {
         Text(hint)
@@ -239,14 +240,14 @@ struct NodComposerView: View {
           .lineLimit(1)
           .padding(.trailing, 8)
       }
-      if store.transcript.isRunning { stopButton.padding(.trailing, 8) }
+      if store.transcript.isRunning { stopButton.fixedSize().padding(.trailing, 8) }
       sendButton
     }
   }
 
   private var hint: String? {
     if store.editingQueued != nil { return "Return puts it back, Escape leaves it as it was" }
-    if store.transcript.isRunning { return "Return queues, ⌘Return sends now" }
+    if store.transcript.isRunning { return "Return sends now, ⌘Return queues" }
     if store.draft.isEmpty { return "@ files and loops, / commands" }
     return "Shift-Return for a new line"
   }

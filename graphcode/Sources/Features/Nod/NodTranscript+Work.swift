@@ -37,6 +37,7 @@ extension NodTranscript {
     var resolvedAt: Date?
     var isDropped = false
     var isOpen: Bool { resolved == nil && !isDropped }
+    var isUnasked: Bool { resolved?.unasked != nil }
   }
 
   struct ConflictCard: Equatable {
@@ -45,6 +46,8 @@ extension NodTranscript {
     var askedAt: Date?
     var resolvedAt: Date?
     var isDropped = false
+    /// The person sent a message instead.
+    var isInChat = false
     var isOpen: Bool { decision == nil && !isDropped }
   }
 
@@ -72,6 +75,18 @@ extension NodTranscript {
       case .conflict(let ask): return ask.askID
       case .review(let hunks): return hunks.first?.staged.hunkID ?? ""
       case .plan(let plan): return plan.planID
+      }
+    }
+  }
+
+  /// What a message sent now can answer.
+  var openAskIDs: [String] {
+    (turns.last?.items ?? []).compactMap {
+      switch $0 {
+      case .permission(let card) where card.isOpen: card.ask.askID
+      case .question(let card) where card.isOpen: card.asked.askID
+      case .conflict(let card) where card.isOpen: card.asked.askID
+      default: nil
       }
     }
   }
@@ -119,7 +134,9 @@ extension NodTranscript {
   /// Without a name, as in an older log, it is the first that waits.
   mutating func takePrompt(of started: NodEvent.TurnStarted) -> NodEvent.UserMessage? {
     guard let id = started.messageID else {
-      return started.origin.carriesPrompt && !queued.isEmpty ? queued.removeFirst() : nil
+      guard started.origin.carriesPrompt else { return nil }
+      if !queued.isEmpty { return queued.removeFirst() }
+      return forPerson.firstIndex { !$0.isFromOthers }.map { forPerson.remove(at: $0) }
     }
     if let index = queued.firstIndex(where: { $0.id == id }) { return queued.remove(at: index) }
     return forPerson.firstIndex { $0.id == id }.map { forPerson.remove(at: $0) }
@@ -128,6 +145,8 @@ extension NodTranscript {
   mutating func replaceQueue(_ changed: NodEvent.QueueChanged) {
     var known = Dictionary((queued + forPerson).map { ($0.id, $0) }, uniquingKeysWith: { $1 })
     heldMessage = changed.items.first(where: \.held)?.id
+    waitsBecause = changed.waitsBecause
+    waitsUntil = changed.waitsUntil
     if let waiting = changed.forPerson {
       let ids = Set(waiting.map(\.id))
       for turn in turns.indices.suffix(ids.isEmpty ? 0 : 1) {
@@ -143,6 +162,20 @@ extension NodTranscript {
       forPerson.removeAll { message in changed.items.contains { $0.id == message.id } }
     }
     queued = Self.messages(changed.items, known: known)
+    beginsNext = nil
+  }
+
+  /// Only a used-up plan, a failure or a plan that waits for an answer holds messages of loops back.
+  func isHeldBack(_ message: NodEvent.UserMessage) -> Bool {
+    message.isFromOthers && waitsBecause != nil && waitsBecause != "stopped"
+  }
+
+  /// When Nod gets the messages of other loops that wait.
+  var whenWaitingMailGoes: String {
+    guard waitsBecause == "usedUp" else { return "Nod gets it with whatever you write next." }
+    return waitsUntil == nil
+      ? "Your plan is used up. Nod gets it when you write."
+      : "Your plan is used up. Nod gets it when the plan is back, or when you write."
   }
 
   private static func messages(_ items: [NodQueued], known: [String: NodEvent.UserMessage])
@@ -248,6 +281,16 @@ extension NodTranscript {
     }
   }
 
+  mutating func appendUnasked(_ resolved: NodEvent.QuestionResolved, inTurn openTurn: Int) {
+    let turn = resolved.turn ?? openTurn
+    let asked = NodEvent.QuestionAsked(
+      turn: turn, askID: resolved.askID, questions: resolved.unasked ?? [])
+    append(
+      .question(
+        QuestionCard(asked: asked, resolved: resolved, askedAt: lastAt, resolvedAt: lastAt)),
+      toTurn: turn)
+  }
+
   mutating func resolveCard(_ event: NodEvent) {
     let at = lastAt
     updateItems { item in
@@ -264,6 +307,7 @@ extension NodTranscript {
       case (.conflictResolved(let resolved), .conflict(var card))
       where card.asked.askID == resolved.askID:
         card.decision = resolved.decision
+        card.isInChat = resolved.inChat == true
         card.resolvedAt = at
         item = .conflict(card)
       case (.helperText(let text), .helpers(var group)):
@@ -318,6 +362,24 @@ extension NodTranscript.Turn {
         card.staged.file == first.staged.file
       else { return nil }
       return card
+    }
+  }
+
+  /// Every provider hands a message over after a tool's result, and asks its model again only
+  /// when none of the tools it runs together is left.
+  mutating func readIfStepIsOver() {
+    guard !unread.isEmpty else { return }
+    let isInStep = items.contains { item in
+      if case .tool(let card) = item { return card.result == nil } else { return false }
+    }
+    if !isInStep { unread = [] }
+  }
+
+  /// Edits under review hold back what the person sent.
+  func waitsForReview(_ message: NodEvent.UserMessage) -> Bool {
+    guard isRunning, !message.isFromOthers, unread.contains(message.id) else { return false }
+    return items.contains { item in
+      if case .hunk(let card) = item { return card.decision == nil } else { return false }
     }
   }
 

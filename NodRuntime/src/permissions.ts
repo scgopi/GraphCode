@@ -37,12 +37,14 @@ export interface ProviderStep {
   isAllowed?: boolean;
   /** Missing outside Auto, and when none came: then the person decides. */
   verdict?: ProviderVerdict;
-  /** An organisation wants a person for this step, each time. */
-  needsPerson?: boolean;
+  /** A person has to decide this step, each time: an organisation wants it, or for the reason given. */
+  needsPerson?: boolean | string;
   /** What the turn this step belongs to was begun in, where that lasts until it ends. */
   mode?: Approvals;
   /** The provider decides after Nod: only what Nod refuses, or knows already, is settled here. */
   isUndecided?: boolean;
+  /** With Nod's switch on Ask, Nod's own rules count, as the list of allowed commands does. */
+  isNodsInAsk?: boolean;
 }
 
 export type GateVerdict =
@@ -69,14 +71,20 @@ export interface GateOptions {
   planning?: () => boolean;
   /** Files that hold GraphCode's own settings. */
   isOwnFile?: (path: string) => boolean;
+  /** Whether the agent may write there as it does in the project. */
+  isOwnNote?: (path: string) => boolean;
   /** Whether the provider's Auto is really on, which can differ from the setting. */
   providerIsAuto?: () => boolean;
   /** While planning: this provider's Auto would run a command that only reads without a check. */
   readsFreely?: () => boolean;
   /** Whether Nod's own rules let plain reads and everyday work run, for a provider whose Auto is not to be had. */
   readsByRule?: () => boolean;
+  /** Whether the person chose that this provider's Auto asks nothing. Nod then gives the yes itself. */
+  asksNothing?: () => boolean;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
   auto?: { judge: AutoJudge; task: () => string };
+  /** Of the program before, when this one took its place in the same run. */
+  memory?: GateMemory;
 }
 
 type ShellState = Pick<ReadContext, "cwd" | "isAstray" | "isChanged"> & { isAddress?: boolean };
@@ -85,14 +93,23 @@ type ShellState = Pick<ReadContext, "cwd" | "isAstray" | "isChanged"> & { isAddr
 const changesShell =
   /(^|[;&|({\n]|\bthen\b|\bdo\b)\s*(?:(?:builtin|command|noglob|nocorrect)\s+)*(alias|unalias|source|eval|function|hash|enable|autoload|setopt|shopt|exec|\.)\s|\(\s*\)|\b(PATH|CDPATH|FPATH|HOME|GIT_\w+|BASH_ENV|ENV|ZDOTDIR|LD_\w+|DYLD_\w+)\+?=|(^|[;&|({\n])\s*(path|fpath|aliases|galiases|saliases|functions|commands)(\[|\+?=)|(^|[;&|({\n])\s*(read|printf\s+-v|mapfile|readarray)\s[^;&|\n]*\b(PATH|path)\b/;
 
+const BY_SETTING = "Your permission setting for GitHub Copilot is YOLO.";
+const OUTSIDE = "outside its sandbox, where it can reach everything you can";
 const ORGANISATION = "Your organisation wants a person to decide this each time.";
+
+/** What the person allowed until Nod starts again, and what Auto counts. */
+export interface GateMemory {
+  allowed: string[];
+  made: [string, string][];
+  declined: [number, number];
+}
 
 interface OpenAsk {
   kind: NodPermissionKind;
   subject: string;
   /** Whether an "always" may be kept, in memory, until this chat starts again. */
   canKeep: boolean;
-  resolve: (decision: NodPermissionDecision) => void;
+  resolve: (decision: NodPermissionDecision | "message") => void;
 }
 
 /**
@@ -103,21 +120,41 @@ export class PermissionGate {
   private asks = new Map<string, OpenAsk>();
   private sessionAllowed = new Set<string>();
   /** The worktrees this chat made by rule, and their branches. */
-  private readonly made = new Map<string, string>();
+  private readonly made: Map<string, string> = new Map();
   /** What an earlier command may have left behind in a shell that goes on. */
   private shell: "asStarted" | "elsewhere" | "changed" = "asStarted";
   private readonly nextID = askIDs();
+  private readonly closedByMessage = new Set<string>();
   private stops = 0;
   private declinedInARow = 0;
   private declinedInAll = 0;
 
-  constructor(private readonly options: GateOptions) {}
+  constructor(private readonly options: GateOptions) {
+    const { memory } = options;
+    if (!memory) return;
+    this.sessionAllowed = new Set(memory.allowed);
+    this.made = new Map(memory.made);
+    [this.declinedInARow, this.declinedInAll] = memory.declined;
+  }
+
+  get memory(): GateMemory {
+    return { allowed: [...this.sessionAllowed], made: [...this.made], declined: [this.declinedInARow, this.declinedInAll] };
+  }
 
   get openAsks(): number {
     return this.asks.size;
   }
 
   async check(intent: ToolIntent, provider?: ProviderStep): Promise<GateVerdict> {
+    const verdict = await this.judge(intent, provider);
+    if (intent.kind === "shell" && intent.leavesSandbox && verdict.verdict === "allow" && !verdict.byPerson) {
+      const [kind, subject] = namesOf(intent);
+      this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: `Runs ${OUTSIDE}. Your settings allow it, so nobody was asked.` });
+    }
+    return verdict;
+  }
+
+  private async judge(intent: ToolIntent, provider?: ProviderStep): Promise<GateVerdict> {
     const settings = this.options.settings();
     const shell = this.shellFor(intent);
     if (this.sendsMessages(intent, settings, shell)) {
@@ -130,7 +167,7 @@ export class PermissionGate {
         message: `Plan mode reads only. Put this in the plan, and propose it with ${planToolName}.`,
       };
     }
-    if (provider) return this.followProvider(intent, provider, settings, shell);
+    if (provider && !(provider.isNodsInAsk && settings.editsInWorktree !== "auto")) return this.followProvider(intent, provider, settings, shell);
     switch (intent.kind) {
       case "read":
         return { verdict: "allow" };
@@ -180,20 +217,27 @@ export class PermissionGate {
    * other, so that plan mode and "never" still count.
    */
   private async followProvider(intent: ToolIntent, { verdict, needsPerson, mode, isUndecided, isAllowed }: ProviderStep, settings: NodSettings, shell: ShellState): Promise<GateVerdict> {
+    const whyPerson = typeof needsPerson === "string" ? needsPerson : ORGANISATION;
     const isPlanning = this.options.planning?.() ?? false;
     const isAuto = settings.editsInWorktree === "auto" && (this.options.providerIsAuto?.() ?? true) && mode !== "ask";
     // What a tool does is not known, so while planning only the person answers for it.
     const asksPerson = isPlanning && intent.kind === "mcp";
     const readsFreely = isPlanning && intent.kind === "shell" && this.options.readsFreely?.();
     const isOpen = isUndecided && isAuto;
+    const isFree = !asksPerson && !needsPerson && this.options.asksNothing?.() === true;
+    const log = (kind: NodPermissionKind, subject: string) => this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: BY_SETTING });
     const answer: ProviderVerdict | undefined = readsFreely ? { decision: "allow" } : isAuto && !asksPerson ? verdict : undefined;
     const decide = (policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict => {
       if (policy === "never") return deny(kind, subject);
       if (isAllowed) return { verdict: "allow" };
-      if (needsPerson) return this.askPerson(kind, subject, ORGANISATION, "never");
+      if (needsPerson) return this.askPerson(kind, subject, whyPerson, "never");
       if (policy === "always") return { verdict: "allow" };
       // A slash in the server's name could make its tool look like one of another server.
       const canKeep = (intent.kind === "shell" && !intent.leavesSandbox) || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
+      if (isFree) {
+        log(kind, subject);
+        return { verdict: "allow" };
+      }
       const isKept = canKeep && !asksPerson && this.sessionAllowed.has(key(kind, subject));
       if (isKept) return { verdict: "allow" };
       const read = intent.kind === "shell" && this.options.readsByRule?.() ? knownByRule(subject, { ...this.options, made: this.made, ...shell }) : undefined;
@@ -201,6 +245,8 @@ export class PermissionGate {
         this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: read });
         return { verdict: "allow" };
       }
+      // The provider's Auto may say yes to this by itself, and nothing would hold the command.
+      if (isOpen && intent.kind === "shell" && intent.leavesSandbox) return this.askPerson(kind, subject, `Antigravity wants to run this ${OUTSIDE}.`, "never");
       if (isOpen && !asksPerson) return { verdict: "open" };
       if (answer?.decision !== "allow") return this.askPerson(kind, subject, answer?.reason || reason, canKeep ? "chat" : "never");
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: answer.reason ?? "", by: "provider" });
@@ -208,10 +254,10 @@ export class PermissionGate {
     };
     switch (intent.kind) {
       case "read":
-        if (!needsPerson && answer?.decision !== "ask") return { verdict: "allow" };
-        return this.askPerson("shell", intent.what ?? `Read ${intent.path ?? "a file"}`, needsPerson ? ORGANISATION : (answer?.reason ?? ""), "never");
+        if (!needsPerson && (isFree || answer?.decision !== "ask")) return { verdict: "allow" };
+        return this.askPerson("shell", intent.what ?? `Read ${intent.path ?? "a file"}`, needsPerson ? whyPerson : (answer?.reason ?? ""), "never");
       case "edit": {
-        const isIn = isInside(this.options.worktree, intent.path);
+        const isIn = isInside(this.options.worktree, intent.path) || this.options.isOwnNote?.(intent.path) === true;
         if (isOpen && (isIn || settings.editsOutsideWorktree !== "never") && this.controlsWhatRuns(intent.path)) {
           const asked = await this.askPerson("editOutsideWorktree", intent.path, "Changes a file that controls what runs here.", "never");
           return asked.verdict === "allow" ? { verdict: "stage" } : asked;
@@ -222,10 +268,14 @@ export class PermissionGate {
         }
         // Shown for review, which is the person's answer.
         if (settings.editsInWorktree !== "auto") return { verdict: "stage" };
+        if (isFree) {
+          if (this.controlsWhatRuns(intent.path)) log("editOutsideWorktree", intent.path);
+          return { verdict: "stage" };
+        }
         const isKnown = isAuto ? answer?.decision === "allow" : !this.controlsWhatRuns(intent.path);
         if (!needsPerson && isKnown) return { verdict: "stage" };
         const why = answer?.reason || (isAuto ? "Changes a file." : "Changes a file that controls what runs here.");
-        const asked = await this.askPerson("editOutsideWorktree", intent.path, needsPerson ? ORGANISATION : why, "never");
+        const asked = await this.askPerson("editOutsideWorktree", intent.path, needsPerson ? whyPerson : why, "never");
         return asked.verdict === "allow" ? { verdict: "stage" } : asked;
       }
       case "shell":
@@ -288,12 +338,24 @@ export class PermissionGate {
 
   resolve(askID: string, decision: NodPermissionDecision): void {
     const ask = this.asks.get(askID);
-    if (!ask) throw new Error(`no open ask ${askID}`);
+    if (!ask) throw new Error(this.closedByMessage.has(askID) ? "Your message came first, so this was not done." : `no open ask ${askID}`);
     this.asks.delete(askID);
     if (decision === "alwaysAllow" && ask.canKeep) this.sessionAllowed.add(key(ask.kind, ask.subject));
     this.options.log.append({ type: "permissionResolved", askID, decision });
     if (this.asks.size === 0) this.options.onAwaiting?.(false);
     ask.resolve(decision);
+  }
+
+  /** The person sent a message instead. Whatever it says, it allows nothing. */
+  closeForMessage(isSeen: (askID: string) => boolean = () => true): void {
+    const open = [...this.asks].filter(([askID]) => isSeen(askID));
+    for (const [askID, ask] of open) {
+      this.asks.delete(askID);
+      this.closedByMessage.add(askID);
+      this.options.log.append({ type: "permissionResolved", askID, decision: "deny", inChat: true });
+      ask.resolve("message");
+    }
+    if (open.length > 0 && this.asks.size === 0) this.options.onAwaiting?.(false);
   }
 
   /** Takes back an "always". Also logged when nothing was kept, as after a restart: the log is what says so. */
@@ -332,8 +394,13 @@ export class PermissionGate {
   }
 
   /** A review the provider made by itself. After a refusal the person may allow the step. */
-  async heard({ by, intent, allow, reason, ifAllowed }: ProviderReview): Promise<boolean> {
+  async heard({ by, intent, allow, reason, ifAllowed }: ProviderReview): Promise<boolean | "bySetting"> {
     const [kind, subject] = namesOf(intent);
+    const settings = this.options.settings();
+    if (!allow && settings.messagesOtherLoops === "send" && this.sendsMessages(intent, settings, {})) {
+      this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: `${by} refused this message. It is sent, because your setting for messages to other loops is Send.` });
+      return "bySetting";
+    }
     if (allow || this.options.unattended) {
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: allow ? "allow" : "deny", reason, by: "provider" });
       return false;
@@ -349,7 +416,7 @@ export class PermissionGate {
       };
     }
     const askID = this.nextID("p");
-    const decision = await new Promise<NodPermissionDecision>((resolve) => {
+    const decision = await new Promise<NodPermissionDecision | "message">((resolve) => {
       this.asks.set(askID, { kind, subject, canKeep: always !== "never", resolve });
       this.options.log.append({
         type: "permissionAsked",
@@ -362,6 +429,9 @@ export class PermissionGate {
       });
       if (this.asks.size === 1) this.options.onAwaiting?.(true);
     });
+    if (decision === "message") {
+      return { verdict: "deny", message: `The human was asked to let you ${describe(kind)}, \`${subject}\`, and wrote a message instead. This was not done. Go on with what they wrote.` };
+    }
     if (decision !== "deny") {
       this.declinedInARow = 0;
       this.declinedInAll = 0;

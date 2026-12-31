@@ -249,9 +249,8 @@ extension GhosttyTerminalView {
   /// the caller assembled (cd, hooks — the connect's delivery already ran), then
   /// resume-or-fresh.
   ///
-  /// The resume ID outlives the attempt, by the daemon's rule
-  /// (`ZmxSessionLauncher.resumeOrFreshScript`): it is dropped only once a resume has been
-  /// seen to die, twice. A resume that dies within seconds is a dead ID — `claude --resume`
+  /// The resume ID outlives the attempt: it is dropped only once a resume has been seen to
+  /// die, twice, and the human has said yes. A resume that dies within seconds is a dead ID — `claude --resume`
   /// against a pruned transcript exits immediately — and this attached script can see that,
   /// so it measures: an attach that twice returned in under five seconds asks before the
   /// fresh launch (`StartOverPrompt`) instead of closing the pane with a pass-through exit code. One that
@@ -316,6 +315,9 @@ extension GhosttyTerminalView {
         + "; gc_rc=$?; [ $(($(date +%s) - gc_t0)) -ge 5 ] && exit \"$gc_rc\"; "
         + "[ -e \"$gc_ran\" ] || { \(log("resume-not-started"))exit 255; }; done; "
         + log("resume-dead") + StartOverPrompt.fragment(endOfInputExit: 255) + joinLive
+        + KeptConversation.recordFragment(
+          idVariable: ZmxSessionLauncher.remoteResumeIDVariable,
+          historyFile: PresenceHooks.remoteSessionHistoryExpression(forNodeID: nodeID))
         + "rm -f \(idFile) \"$gc_ran\"; fi; "
     }
     script +=
@@ -373,7 +375,7 @@ extension GhosttyTerminalView {
     addBriefingEnvironment(briefingPath, to: &parts)
     parts += backend.resumeArguments(
       sessionID: "\"$\(ZmxSessionLauncher.remoteResumeIDVariable)\"")
-    return Self.interactiveLoginShell(parts)
+    return launchShell(parts)
   }
 
   private var remotePresenceSettingsPath: String? {

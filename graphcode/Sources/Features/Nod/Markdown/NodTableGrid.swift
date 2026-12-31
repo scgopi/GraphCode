@@ -8,6 +8,8 @@ final class NodTableCanvas: NSView {
   var columns: Range<Int> = 0..<0
   /// The copy of the header that stays in view draws nothing else.
   var isHeaderOnly = false
+  private var pressed: NSEvent?
+  private var hasMoved = false
 
   override var isFlipped: Bool { true }
   override var acceptsFirstResponder: Bool { !isHeaderOnly }
@@ -24,6 +26,10 @@ final class NodTableCanvas: NSView {
     if isHeaderOnly {
       NodInk.ground.setFill()
       bounds.fill()
+    }
+    if grid.lines != nil {
+      NodInk.selected.setFill()
+      NSRect(x: 0, y: 0, width: bounds.width, height: plan.headerHeight - 1).fill()
     }
     NodInk.line.setFill()
     NSRect(x: 0, y: plan.headerHeight - 1, width: bounds.width, height: 1).fill()
@@ -46,7 +52,7 @@ final class NodTableCanvas: NSView {
       for column in columns {
         let x = plan.x(of: column) - offset
         if grid.isSelected(row: row, column: column) {
-          NodInk.selectedCell.setFill()
+          (grid.lines == nil ? NodInk.selectedCell : NodInk.selected).setFill()
           NSRect(x: x, y: y, width: plan.columns[column], height: height - 1).fill()
         }
         let insets = NodTableLayout.insets(column, of: count)
@@ -75,10 +81,32 @@ final class NodTableCanvas: NSView {
   override func mouseDown(with event: NSEvent) {
     guard let grid else { return }
     window?.makeFirstResponder(self)
-    guard let hit = hit(event) else {
-      grid.select(nil, nil)
-      return
+    grid.select(nil, nil)
+    if let selection = NodSelection.owner(of: self) {
+      selection.track(event, in: self)
+    } else {
+      pressed = event
+      hasMoved = false
     }
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    guard let grid, let pressed else { return }
+    let start = pressed.locationInWindow
+    let here = event.locationInWindow
+    hasMoved = hasMoved || hypot(here.x - start.x, here.y - start.y) > 3
+    guard hasMoved, let cell = grid.cell(at: start), let head = grid.cell(at: here) else { return }
+    grid.select(cell, head)
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    if let pressed, !hasMoved { click(pressed) }
+    pressed = nil
+  }
+
+  /// A link opens when the button is up, so a drag can begin on one.
+  func click(_ event: NSEvent) {
+    guard let grid, let hit = hit(event) else { return }
     let cell = grid.layoutPlan.cells[hit.row][hit.column]
     if let address = cell.address(at: hit.point) {
       grid.links.open(address)
@@ -87,11 +115,6 @@ final class NodTableCanvas: NSView {
     } else {
       grid.select((hit.row, hit.column), nil)
     }
-  }
-
-  override func mouseDragged(with event: NSEvent) {
-    guard let hit = hit(event) else { return }
-    grid?.select(nil, (hit.row, hit.column))
   }
 
   override func resetCursorRects() {
@@ -143,14 +166,25 @@ final class NodTableCanvas: NSView {
   }
 
   override func menu(for event: NSEvent) -> NSMenu? {
-    guard let grid, let hit = hit(event),
-      let address = grid.layoutPlan.cells[hit.row][hit.column].address(at: hit.point),
+    guard let grid else { return super.menu(for: event) }
+    let hit = hit(event)
+    if let hit, let address = grid.layoutPlan.cells[hit.row][hit.column].address(at: hit.point),
       let menu = grid.links.menu(for: address)
-    else { return super.menu(for: event) }
+    {
+      return menu
+    }
+    if let selection = NodSelection.around(self), selection.covers(self) { return selection.menu() }
+    guard let hit, grid.isSelected(row: hit.row, column: hit.column) else {
+      return super.menu(for: event)
+    }
+    let menu = NSMenu()
+    let item = NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+    item.target = self
+    menu.addItem(item)
     return menu
   }
 
-  @objc func copy(_ sender: Any?) { grid?.copySelection() }
+  @objc func copy(_ sender: Any?) { _ = grid?.copySelection() }
 
   override func cancelOperation(_ sender: Any?) { grid?.select(nil, nil) }
 
@@ -178,6 +212,7 @@ final class NodTableCanvas: NSView {
         element.setAccessibilityRole(.staticText)
         element.setAccessibilityParent(self)
         element.setAccessibilityLabel("\(title), \(text.isEmpty ? "empty" : text)")
+        element.setAccessibilitySelected(grid.isSelected(row: row, column: column))
         element.setAccessibilityFrame(window?.convertToScreen(convert(frame, to: nil)) ?? frame)
         children.append(element)
       }
@@ -341,14 +376,34 @@ final class NodTableGrid: NSView {
     )
   }
 
+  /// The lines that a selection reaching past this table covers. The header is line 0.
+  var lines: Range<Int>? {
+    didSet {
+      guard lines != oldValue else { return }
+      for canvas in [first, rest, stickyFirst, stickyRest] { canvas.needsDisplay = true }
+    }
+  }
+
+  /// The cell at a point of the window, or the nearest one beside the table. Nil on the
+  /// header, and above and below the table.
+  func cell(at place: NSPoint) -> (row: Int, column: Int)? {
+    let point = convert(place, from: nil)
+    guard let row = layoutPlan.row(at: point.y), !layoutPlan.columns.isEmpty else { return nil }
+    let isInRest = !scroll.isHidden && point.x >= first.frame.width
+    let x = isInRest ? point.x + scroll.contentView.bounds.minX : point.x
+    return (row, layoutPlan.column(at: min(max(x, 0), layoutPlan.width - 1)) ?? 0)
+  }
+
   func isSelected(row: Int, column: Int) -> Bool {
+    if let lines { return lines.contains(row + 1) }
     guard let selection else { return false }
     return selection.rows.contains(row) && selection.columns.contains(column)
   }
 
-  func copySelection() {
-    guard let selection else { return }
+  func copySelection() -> Bool {
+    guard let selection else { return false }
     NodClipboard.copy(NodCopy(table, rows: selection.rows, columns: selection.columns))
+    return true
   }
 }
 
@@ -388,6 +443,7 @@ struct NodTableGridView: NSViewRepresentable {
 
   func updateNSView(_ grid: NodTableGrid, context: Context) {
     grid.links = links
+    grid.lines = context.environment.nodSelected
     grid.onOpenRow = onOpenRow
     grid.onHiddenColumns = { count in
       // Told during layout, and SwiftUI state cannot change then.

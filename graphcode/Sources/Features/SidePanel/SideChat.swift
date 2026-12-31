@@ -11,6 +11,7 @@ struct SideChatLaunch: Equatable, Sendable {
   var projectPath: String
   var engine: NodEngine
   var model: String?
+  var context: NodContext?
   /// The main chat's conversation, once it has one worth copying.
   var conversationID: String?
   /// The main chat in words, for an engine that cannot copy a conversation.
@@ -19,7 +20,8 @@ struct SideChatLaunch: Equatable, Sendable {
   func brief() -> NodBrief {
     NodBrief(
       kind: .sideChat, fromNodeID: parentID, text: history,
-      fork: conversationID.map { .init(conversationID: $0, messageID: "") })
+      fork: conversationID.map { .init(conversationID: $0, messageID: "") },
+      context: .init(engine: engine, size: context))
   }
 
   /// `previous` is the side chat's own earlier run, which it then continues.
@@ -88,24 +90,24 @@ final class SideChatProcesses: @unchecked Sendable {
     if previous == nil {
       try NodProtocol.makeEncoder().encode(launch.brief()).write(to: brief, options: .atomic)
     }
-    guard
-      let invocation = NodRuntimeLocator.loginShellInvocation(
-        arguments: launch.arguments(briefPath: brief.path, previous: previous))
-    else { throw NodControlError.unreachable("Nod is not installed") }
+    guard let binary = NodRuntimeLocator.binaryURL() else {
+      throw NodControlError.unreachable("Nod is not installed")
+    }
 
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: invocation[0])
-    process.arguments = Array(invocation.dropFirst())
+    process.executableURL = binary
+    process.arguments = launch.arguments(briefPath: brief.path, previous: previous)
     process.currentDirectoryURL = URL(fileURLWithPath: launch.workingDirectory)
     var environment = ProcessInfo.processInfo.environment
     // An app started from inside a loop would pass that loop's session on, and the side chat
     // would then report its own state as that loop's.
     environment["ZMX_SESSION"] = nil
+    environment[NodProtocol.contextVariable] = nil
     environment.merge(
       NodRuntimeLocator.environment(forNodeID: launch.id, projectPath: launch.projectPath)
     ) { $1 }
     environment[NodProtocol.nodeIDVariable] = launch.parentID.uuidString
-    process.environment = environment
+    process.environment = NodRuntimeLocator.directEnvironment(for: environment)
 
     let lifeline = Pipe()
     let handle = lifeline.fileHandleForWriting

@@ -95,7 +95,7 @@ struct CompositeAndGlobalGraphTests {
   @Test
   func aSubGraphRefusesMoreNodesThanTheLimit() async {
     let (store, compositeID) = await storeWithComposite()
-    for i in 0..<GraphStore.maxNodesPerGraph {
+    for i in 0..<GraphStore.maxUnfinishedLoops {
       await store.handle(
         .subGraphCommand(
           nodeID: compositeID,
@@ -106,7 +106,7 @@ struct CompositeAndGlobalGraphTests {
     }
     #expect(
       await store.graph.nodes[id: compositeID]?.subGraph?.nodes.count
-        == GraphStore.maxNodesPerGraph)
+        == GraphStore.maxUnfinishedLoops)
 
     await store.handle(
       .subGraphCommand(
@@ -118,7 +118,7 @@ struct CompositeAndGlobalGraphTests {
 
     #expect(
       await store.graph.nodes[id: compositeID]?.subGraph?.nodes.count
-        == GraphStore.maxNodesPerGraph)
+        == GraphStore.maxUnfinishedLoops)
   }
 
   @Test

@@ -273,6 +273,9 @@ connections ran out of time.
 Processes share the app's `UserDefaults`, so a suite that imports `graphcode` stays in the
 last group unless that file names it. Add a line there for a new suite that takes seconds.
 
+When the tests are red, the job names the signal or exit code of a test process that died and
+keeps the result bundles of the failed groups for five days, as `red-macos-tests-<attempt>`.
+
 GhosttyKit and zmx come from `.github/actions/macos-third-party`, which restores them
 from a cache keyed on the submodule commits, the Xcode version, and the build scripts,
 and builds them only on a miss. `.github/workflows/macos-cache-warmer.yml` fills that

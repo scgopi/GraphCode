@@ -2,9 +2,6 @@ import Foundation
 import GraphcodeKit
 
 enum NodChatPresentation {
-  /// Design 8b: the warning shows from here; the runtime compacts on its own at 95%.
-  static let contextWarningThreshold = 0.8
-
   /// What sits beside the model chip: dollars on the Claude engine, premium requests on
   /// Copilot, which bills those instead, and tokens where an engine reports neither.
   static func costLabel(for transcript: NodTranscript) -> String? {
@@ -25,6 +22,27 @@ enum NodChatPresentation {
   static func modelLabel(_ model: String?, engine: NodEngine) -> String {
     guard let model else { return "Model" }
     return NodModelCatalog.model(id: model, engine: engine)?.displayName ?? modelLabel(model)
+  }
+
+  /// What a chat runs on, for the person: what answered last where that is known, else the pick.
+  struct Model: Equatable {
+    var name: String
+    /// The pick, when another model answers.
+    var picked: String?
+  }
+
+  static func model(picked: String?, answering: String?, engine: NodEngine) -> Model {
+    let isOpen = picked == "default" || picked == "auto"
+    let pick = isOpen ? "Auto" : modelLabel(picked, engine: engine)
+    guard let answering, !["default", "auto"].contains(answering) else { return Model(name: pick) }
+    let model = NodModelCatalog.answering(answering, engine: engine)
+    let name = engine == .claudeAgentSDK ? modelLabel(answering) : model.displayName
+    if isOpen { return Model(name: "Auto (\(name))") }
+    if name == pick || picked.map({ NodModelCatalog.answering($0, engine: engine).id }) == model.id
+    {
+      return Model(name: pick)
+    }
+    return Model(name: name, picked: pick)
   }
 
   /// `Sonnet`, from `claude-sonnet-4-5` or `sonnet`; anything unrecognised is shown as is.
@@ -53,6 +71,11 @@ enum NodChatPresentation {
 // MARK: - Composer menus
 
 struct NodSlashCommand: Equatable, Identifiable {
+  /// `/review this`, and not a path. The runtime has the same rule in `isCommand`.
+  static func begins(_ text: String) -> Bool {
+    text.prefixMatch(of: #/\s*\/[A-Za-z][A-Za-z0-9:_.\-]*(\s|$)/#) != nil
+  }
+
   enum Group: String, Equatable {
     case thisLoop = "This loop"
     case graph = "The graph"

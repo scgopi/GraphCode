@@ -20,6 +20,8 @@ public enum NodProtocol {
   /// outside any project.
   public static let nodeIDVariable = "NOD_NODE_ID"
   public static let projectPathVariable = "NOD_PROJECT_PATH"
+  /// The `NodContext` a new chat starts with. A flag would keep an older runtime from starting.
+  public static let contextVariable = "NOD_CONTEXT"
   public static let eventsFileName = "events.jsonl"
   public static let controlSocketName = "control.sock"
   public static let conversationFileName = "conversation.json"
@@ -50,8 +52,23 @@ public enum NodEngine: String, Codable, CaseIterable, Sendable {
   /// Runs a program the person installed and signed in to, rather than one Nod ships.
   public var isInstalledProgram: Bool { [.codex, .openCode, .antigravity].contains(self) }
 
-  /// Works only while a person is present, so no loop that goes on by itself may use it.
-  public var isOnlyForChats: Bool { self == .antigravity }
+  /// What its models start with where they have two sizes, unless `NodModel.longCostsMore`.
+  /// `usualContext` in NodRuntime says the same.
+  public var usualContext: NodContext? {
+    switch self {
+    case .claudeAgentSDK: return .long
+    case .copilotSDK: return .short
+    case .codex, .openCode, .antigravity: return nil
+    }
+  }
+
+  /// Answers only what is asked in a chat, so titles, commit messages and goal checks go
+  /// to another provider.
+  public var answersOnlyInChats: Bool { self == .antigravity }
+
+  /// May run timed loops and loops in a group. Codex and OpenCode stay out of them until
+  /// the person says otherwise; Antigravity waits there as "Needs you" when it has to ask.
+  public var runsWithNobodyThere: Bool { !isInstalledProgram || self == .antigravity }
 }
 
 /// Return queues (waits for the turn to end); ⌘Return steers (lands at the next tool
@@ -179,16 +196,29 @@ public struct NodBrief: Codable, Equatable, Sendable {
     }
   }
 
+  /// What somebody picked in the chat this came from. It means nothing on another provider.
+  public struct Context: Codable, Equatable, Sendable {
+    public var engine: NodEngine
+    public var size: NodContext
+
+    public init?(engine: NodEngine, size: NodContext?) {
+      guard let size else { return nil }
+      self.engine = engine
+      self.size = size
+    }
+  }
+
   public var v: Int
   public var kind: Kind
   public var fromNodeID: UUID
   public var text: String
   public var attachments: [NodAttachment]
   public var fork: ForkPoint?
+  public var context: Context?
 
   public init(
     kind: Kind, fromNodeID: UUID, text: String, attachments: [NodAttachment] = [],
-    fork: ForkPoint? = nil
+    fork: ForkPoint? = nil, context: Context? = nil
   ) {
     self.v = NodProtocol.version
     self.kind = kind
@@ -196,6 +226,7 @@ public struct NodBrief: Codable, Equatable, Sendable {
     self.text = text
     self.attachments = attachments
     self.fork = fork
+    self.context = context
   }
 }
 
@@ -217,6 +248,11 @@ public enum NodEffort: String, Codable, CaseIterable, Comparable, Sendable {
 
   /// What 0.1.94-beta2 to beta4 can read of it. They drop a whole record over a new level.
   var older: NodEffort { min(self, .high) }
+}
+
+/// How much of the chat the model holds at once, where a provider lets somebody choose.
+public enum NodContext: String, Codable, CaseIterable, Sendable {
+  case short, long
 }
 
 /// `plan` reads and proposes; nothing is changed until a plan is approved.
@@ -365,6 +401,22 @@ public enum NodEvent: Equatable, Sendable {
     public var sameRun: Bool?
     /// What `graphcode-nod --program` prints. Missing from releases up to 0.1.94-beta5.
     public var program: String?
+    /// It puts the installed Nod in its own place, between two turns. Missing up to 0.1.94-beta9.
+    public var renews: Bool?
+    /// The person's own files that go along with this chat.
+    public var instructions: [Instructions]?
+  }
+
+  public struct Instructions: Codable, Equatable, Sendable {
+    public var path: String
+    public var problem: String?
+    public var isUnused: Bool?
+
+    public init(path: String, problem: String? = nil, isUnused: Bool? = nil) {
+      self.path = path
+      self.problem = problem
+      self.isUnused = isUnused
+    }
   }
 
   public struct TurnStarted: Codable, Equatable, Sendable {
@@ -466,6 +518,8 @@ public enum NodEvent: Equatable, Sendable {
   public struct PermissionResolved: Codable, Equatable, Sendable {
     public var askID: String
     public var decision: NodPermissionDecision
+    /// The person sent a message instead of picking on the card.
+    public var inChat: Bool?
   }
 
   /// Auto mode answered instead of a human: nothing waits on it, it only says what Nod did.
@@ -515,6 +569,8 @@ public enum NodEvent: Equatable, Sendable {
     public var premiumRequests: Int?
     /// 0…1 of the model's context window in use.
     public var contextUsed: Double
+    /// The smallest size, in tokens, that holds the chat without summing it up first.
+    public var contextNeeds: Int?
     /// What is left of the person's plan, from an engine that tells.
     public var planLeft: [PlanLeft]?
   }
@@ -580,6 +636,12 @@ public enum NodEvent: Equatable, Sendable {
     public var turn: Int
     public var askID: String
     public var questions: [NodQuestion]
+
+    public init(turn: Int, askID: String, questions: [NodQuestion]) {
+      self.turn = turn
+      self.askID = askID
+      self.questions = questions
+    }
   }
 
   /// No answers means it was left to Nod, unless `stopped`.
@@ -587,6 +649,11 @@ public enum NodEvent: Equatable, Sendable {
     public var askID: String
     public var answers: [NodQuestionAnswer]
     public var stopped: Bool?
+    public var turn: Int?
+    /// Questions nobody was there to be asked, so the agent decided. No `questionAsked` came before.
+    public var unasked: [NodQuestion]?
+    /// The person sent a message instead of picking on the card.
+    public var inChat: Bool?
   }
 
   /// Another chat is still working on a file this one wants to change.
@@ -606,18 +673,29 @@ public enum NodEvent: Equatable, Sendable {
   public struct ConflictResolved: Codable, Equatable, Sendable {
     public var askID: String
     public var decision: NodConflictDecision
+    /// The person sent a message instead of picking on the card.
+    public var inChat: Bool?
   }
 
   public struct QueueChanged: Codable, Equatable, Sendable {
     public var items: [NodQueued]
-    /// Starts no turn: it goes along with what the person says next.
+    /// Messages from other loops, which go along with the next turn.
     public var forPerson: [NodQueued]?
+    /// Why they start no turn themselves. A newer runtime may have more reasons.
+    public var waitsBecause: String?
+    /// When a used-up plan is back, if that is known.
+    public var waitsUntil: String?
   }
 
   /// How this chat works now, and which of the newer commands its runtime takes.
   public struct Options: Codable, Equatable, Sendable {
     /// What the chat runs on now. Not said by a runtime up to 0.1.94-beta3.
     public var model: String?
+    /// What somebody picked, or "default" while the provider picks. Not said by a runtime up to
+    /// 0.1.94-beta10, and neither is `answeringModel`.
+    public var pickedModel: String?
+    /// What answered last, as the provider names it.
+    public var answeringModel: String?
     public var mode: NodMode
     /// What the model thinks on now.
     public var level: NodEffort?
@@ -625,10 +703,17 @@ public enum NodEvent: Equatable, Sendable {
     public var levels: [NodEffort]
     /// What somebody picked or saved, which this model may not offer.
     public var pickedLevel: NodEffort?
+    /// In tokens, the smallest first. `nil` when nobody has said, or there is no choice.
+    public var contextSizes: [Int]?
+    public var pickedContext: NodContext?
+    /// The usual size of this model is Short, whatever its provider's is.
+    public var longCostsMore: Bool
     public var commands: [String]
 
     private enum CodingKeys: String, CodingKey {
-      case model, mode, effort, efforts, level, levels, pickedLevel, commands
+      case model, pickedModel, answeringModel, mode, effort, efforts, level, levels, pickedLevel,
+        commands
+      case contextSizes, pickedContext, longCostsMore
     }
 
     /// A level only a newer runtime knows is left out, and the rest of the line still counts.
@@ -642,23 +727,34 @@ public enum NodEvent: Equatable, Sendable {
           .compactMap(NodEffort.init)
       }
       model = try container.decodeIfPresent(String.self, forKey: .model)
+      pickedModel = try container.decodeIfPresent(String.self, forKey: .pickedModel)
+      answeringModel = try container.decodeIfPresent(String.self, forKey: .answeringModel)
       mode = try container.decode(NodMode.self, forKey: .mode)
       level = named(.level) ?? named(.effort)
       levels = all(.levels) ?? all(.efforts) ?? []
       // A runtime that says no `level` names one in `effort` only when it was picked.
       pickedLevel = named(.pickedLevel) ?? (container.contains(.level) ? nil : named(.effort))
+      contextSizes = try? container.decodeIfPresent([Int].self, forKey: .contextSizes)
+      pickedContext = (try? container.decodeIfPresent(String.self, forKey: .pickedContext))
+        .flatMap(NodContext.init)
+      longCostsMore = (try? container.decodeIfPresent(Bool.self, forKey: .longCostsMore)) ?? false
       commands = try container.decode([String].self, forKey: .commands)
     }
 
     public func encode(to encoder: Encoder) throws {
       var container = encoder.container(keyedBy: CodingKeys.self)
       try container.encodeIfPresent(model, forKey: .model)
+      try container.encodeIfPresent(pickedModel, forKey: .pickedModel)
+      try container.encodeIfPresent(answeringModel, forKey: .answeringModel)
       try container.encode(mode, forKey: .mode)
       try container.encodeIfPresent(level?.older, forKey: .effort)
       try container.encode(levels.filter { $0 <= .high }, forKey: .efforts)
       try container.encodeIfPresent(level, forKey: .level)
       try container.encode(levels, forKey: .levels)
       try container.encodeIfPresent(pickedLevel, forKey: .pickedLevel)
+      try container.encodeIfPresent(contextSizes, forKey: .contextSizes)
+      try container.encodeIfPresent(pickedContext, forKey: .pickedContext)
+      if longCostsMore { try container.encode(true, forKey: .longCostsMore) }
       try container.encode(commands, forKey: .commands)
     }
   }
@@ -688,6 +784,8 @@ public enum NodEvent: Equatable, Sendable {
   public struct Compacted: Codable, Equatable, Sendable {
     public var fromTurn: Int
     public var throughTurn: Int
+    /// Somebody typed `/compact`. Otherwise nobody is told.
+    public var isAsked: Bool?
   }
 
   /// The conversation went back to before `fromTurn`. What takes its place is a new turn.
@@ -699,6 +797,28 @@ public enum NodEvent: Equatable, Sendable {
   /// The live line on the canvas card, e.g. `Running swift test · turn 4`.
   public struct Activity: Codable, Equatable, Sendable {
     public var line: String
+  }
+
+  /// The tool servers that are on their way or need a sign-in: the whole list on every change.
+  public struct ToolServers: Codable, Equatable, Sendable {
+    public var servers: [NodToolServer]
+
+    public init(servers: [NodToolServer]) {
+      self.servers = servers
+    }
+
+    private enum CodingKeys: String, CodingKey { case servers }
+
+    private struct Known: Decodable {
+      var server: NodToolServer?
+      init(from decoder: Decoder) throws { server = try? NodToolServer(from: decoder) }
+    }
+
+    /// A state only a newer runtime knows is left out, and the other servers still count.
+    public init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      servers = try container.decode([Known].self, forKey: .servers).compactMap(\.server)
+    }
   }
 
   public struct Failure: Codable, Equatable, Sendable {
@@ -741,10 +861,50 @@ public enum NodEvent: Equatable, Sendable {
   case compacted(Compacted)
   case rewound(Rewound)
   case activity(Activity)
+  case toolServers(ToolServers)
   case failure(Failure)
   /// A type this build does not know. Kept rather than thrown, so a newer runtime never
   /// breaks an older app's reader.
   case unknown(String)
+}
+
+public struct NodToolServer: Codable, Equatable, Sendable, Identifiable {
+  public enum State: String, Codable, Sendable {
+    case needsSignIn, pageComing, pageReady, pageOpen, didNotFinish, signedIn
+    /// It was given up in this session, is tried again, and is there after that.
+    case didNotStart, starting, started
+  }
+
+  public var id: String
+  /// Missing when it is no plain word: a project chooses it.
+  public var name: String?
+  public var host: String?
+  /// `settings`, `project`, `plugin` or `unknown`.
+  public var from: String?
+  public var state: State
+  public var pageHost: String?
+  /// Nobody can sign in from this chat.
+  public var isLineOnly: Bool?
+  /// The person put it away in this chat, and can take that back.
+  public var isPutAway: Bool?
+  /// With `didNotStart`: it was not tried this time.
+  public var didHangLastTime: Bool?
+
+  public init(
+    id: String, name: String? = nil, host: String? = nil, from: String? = nil, state: State,
+    pageHost: String? = nil, isLineOnly: Bool? = nil, isPutAway: Bool? = nil,
+    didHangLastTime: Bool? = nil
+  ) {
+    self.id = id
+    self.name = name
+    self.host = host
+    self.from = from
+    self.state = state
+    self.pageHost = pageHost
+    self.isLineOnly = isLineOnly
+    self.isPutAway = isPutAway
+    self.didHangLastTime = didHangLastTime
+  }
 }
 
 /// One line of `events.jsonl`.
@@ -767,11 +927,22 @@ public enum NodCommand: Equatable, Sendable {
     public var text: String
     public var delivery: NodDelivery
     public var attachments: [NodAttachment]
+    /// `.timer` for a heartbeat, so the runtime keeps at most one of them waiting. Runtimes
+    /// that know no origin ignore it.
+    public var origin: NodTurnOrigin?
+    /// The asks that were on screen. A message answers no other. A runtime that is not told, and
+    /// one that does not know it, takes every open one as seen.
+    public var openCards: [String]?
 
-    public init(text: String, delivery: NodDelivery = .queue, attachments: [NodAttachment] = []) {
+    public init(
+      text: String, delivery: NodDelivery = .queue, attachments: [NodAttachment] = [],
+      origin: NodTurnOrigin? = nil, openCards: [String]? = nil
+    ) {
       self.text = text
       self.delivery = delivery
       self.attachments = attachments
+      self.origin = origin
+      self.openCards = openCards
     }
   }
 
@@ -894,6 +1065,14 @@ public enum NodCommand: Equatable, Sendable {
     }
   }
 
+  public struct SetContext: Codable, Equatable, Sendable {
+    public var context: NodContext
+
+    public init(context: NodContext) {
+      self.context = context
+    }
+  }
+
   public struct EditQueued: Codable, Equatable, Sendable {
     public var id: String
     public var text: String
@@ -908,9 +1087,12 @@ public enum NodCommand: Equatable, Sendable {
 
   public struct Queued: Codable, Equatable, Sendable {
     public var id: String
+    /// As in `Send`, for `sendQueuedNow`.
+    public var openCards: [String]?
 
-    public init(id: String) {
+    public init(id: String, openCards: [String]? = nil) {
       self.id = id
+      self.openCards = openCards
     }
   }
 
@@ -943,6 +1125,25 @@ public enum NodCommand: Equatable, Sendable {
     }
   }
 
+  public struct SignInServer: Codable, Equatable, Sendable {
+    public enum Step: String, Codable, Sendable {
+      /// Opens the page of a server from the person's settings. For any other it only finds it.
+      case begin
+      case open
+      case putAway
+      /// Tries one again that did not start.
+      case start
+    }
+
+    public var id: String
+    public var step: Step
+
+    public init(id: String, step: Step) {
+      self.id = id
+      self.step = step
+    }
+  }
+
   case send(Send)
   case stop
   case resolveHunk(ResolveHunk)
@@ -960,6 +1161,7 @@ public enum NodCommand: Equatable, Sendable {
   case resolveConflict(ResolveConflict)
   case setMode(SetMode)
   case setEffort(SetEffort)
+  case setContext(SetContext)
   case editQueued(EditQueued)
   case holdQueued(Queued)
   case removeQueued(Queued)
@@ -969,6 +1171,9 @@ public enum NodCommand: Equatable, Sendable {
   case stopCommand(StopCommand)
   /// The chat goes on in an empty conversation that is told a summary of this one.
   case startFresh
+  /// Look for an installed Nod to go on with. Between two turns only.
+  case renew
+  case signInServer(SignInServer)
 }
 
 // MARK: - Coding

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { McpSdkServerConfigWithInstance, Options, Query } from "@anthropic-ai/claude-agent-sdk";
-import type { CopilotClient, SessionConfig, Tool } from "@github/copilot-sdk";
+import type { CopilotClient, CreateSessionOptions, Tool } from "@microsoft/copilot-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ClaudeEngine, toolRequest as claudeToolRequest } from "../src/claudeEngine";
@@ -120,9 +120,10 @@ async function connectSdkServer(server: McpSdkServerConfigWithInstance): Promise
 }
 
 function startCopilot() {
-  let config: SessionConfig | undefined;
+  let config: CreateSessionOptions | undefined;
   const session = {
     sessionId: "s1",
+    rpc: { mcp: { moveLoadingToBackground: async () => {} } },
     on() {},
     getEvents: async () => [],
     send: () => new Promise(() => {}),
@@ -132,8 +133,8 @@ function startCopilot() {
   const client = {
     start: async () => {},
     stop: async () => {},
-    createSession: async (c: SessionConfig) => ((config = c), session),
-    resumeSession: async (_: string, c: SessionConfig) => ((config = c), session),
+    createSession: async (c: CreateSessionOptions) => ((config = c), session),
+    resumeSession: async (_: string, c: CreateSessionOptions) => ((config = c), session),
   } as unknown as CopilotClient;
   const engine = new CopilotEngine({ client: () => client });
   return { engine, config: () => config! };
@@ -244,35 +245,35 @@ describe("Copilot engine mounts", () => {
     const { mcp } = mount("draftForMe", ["github"]);
     const { engine, config } = startCopilot();
     await engine.start({ cwd: "/work/repo", mcp });
-    expect(config().tools!.map((t) => t.name).sort()).toEqual([
+    expect(config().tools!.definitions!.map((t) => t.name).sort()).toEqual([
       "graphcode_ask", "graphcode_edges", "graphcode_handoff", "graphcode_handoff_briefs",
       "graphcode_mailroom", "graphcode_mailroom_read", "graphcode_siblings",
     ]);
-    expect(config().mcpServers).toEqual({
+    expect(config().mcp!.servers).toEqual({
       linear: { type: "http", url: "https://mcp.linear.app/sse", headers: { Authorization: "Bearer k" }, tools: ["*"] },
     });
   });
 
   test("Draft for me drafts, Never refuses, Send sends", async () => {
-    const call = (tools: Tool[], name: string, args: object) =>
+    const call = (tools: readonly Tool[], name: string, args: object) =>
       tools.find((t) => t.name === name)!.handler!(args, {} as never) as Promise<{ resultType: string; textResultForLlm: string }>;
     const draft = mount("draftForMe");
     let session = startCopilot();
     await session.engine.start({ cwd: "/work/repo", mcp: draft.mcp });
-    expect((await call(session.config().tools!, "graphcode_ask", { to: PEER, text: "hi" })).resultType).toBe("success");
+    expect((await call(session.config().tools!.definitions!, "graphcode_ask", { to: PEER, text: "hi" })).resultType).toBe("success");
     expect(draft.drafts).toHaveLength(1);
     expect(draft.daemon.commands).toEqual([]);
 
     const never = mount("never");
     session = startCopilot();
     await session.engine.start({ cwd: "/work/repo", mcp: never.mcp });
-    expect((await call(session.config().tools!, "graphcode_ask", { to: PEER, text: "hi" })).resultType).toBe("failure");
+    expect((await call(session.config().tools!.definitions!, "graphcode_ask", { to: PEER, text: "hi" })).resultType).toBe("failure");
     expect(never.daemon.commands).toEqual([]);
 
     const send = mount("send");
     session = startCopilot();
     await session.engine.start({ cwd: "/work/repo", mcp: send.mcp });
-    await call(session.config().tools!, "graphcode_ask", { to: "Pricing", text: "hi" });
+    await call(session.config().tools!.definitions!, "graphcode_ask", { to: "Pricing", text: "hi" });
     expect(send.daemon.commands).toHaveLength(1);
     expect(send.drafts).toEqual([]);
   });
@@ -283,8 +284,8 @@ describe("Copilot engine mounts", () => {
     await engine.start({ cwd: "/work/repo", mcp });
     const { asked, callbacks } = recordingCallbacks();
     void engine.runTurn("go", [], callbacks);
-    await config().onPermissionRequest!({ kind: "custom-tool", toolName: "graphcode_ask", toolDescription: "" } as never, { sessionId: "s1" } as never);
-    await config().onPermissionRequest!({ kind: "mcp", serverName: "linear", toolName: "list_issues", readOnly: true } as never, { sessionId: "s1" } as never);
+    await config().permissions!.onRequest!({ kind: "custom-tool", toolName: "graphcode_ask", toolDescription: "" } as never, { sessionId: "s1" } as never);
+    await config().permissions!.onRequest!({ kind: "mcp", serverName: "linear", toolName: "list_issues", readOnly: true } as never, { sessionId: "s1" } as never);
     expect(asked).toEqual([
       { intent: { kind: "mcp", server: "graphcode", tool: "ask" }, provider: { verdict: { decision: "ask" }, needsPerson: false } },
       { intent: { kind: "mcp", server: "linear", tool: "list_issues" }, provider: { verdict: { decision: "ask" }, needsPerson: false } },

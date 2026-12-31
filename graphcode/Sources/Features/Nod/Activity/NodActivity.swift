@@ -55,9 +55,17 @@ struct NodActivity: Equatable, Identifiable {
   /// `Read 3 files, ran 2 commands, 1 failed, 18s`, in the order the kinds first appeared.
   var parts: [Part] {
     var parts = done.map { Part(text: $0) }
+    if finished.contains(where: \.isAnsweredInChat) {
+      parts.append(Part(text: "answered in your message"))
+    }
     let failed = finished.count { $0.isFailed }
     if failed > 0 { parts.append(Part(text: "\(failed) failed", isFailure: true)) }
-    let outcomes = finished.compactMap { $0.isRefused ? .refused : $0.editsOutcome }
+    let instead = finished.count { $0.isClosedByMessage }
+    if instead > 0 {
+      parts.append(Part(text: "\(instead) not done, you sent a message instead"))
+    }
+    let outcomes = finished.filter { !$0.isClosedByMessage }
+      .compactMap { $0.isRefused ? .refused : $0.editsOutcome }
     for (outcome, word) in [
       (NodStep.EditsOutcome.refused, "refused"), (.undone, "undone"), (.undecided, "not decided"),
     ] {
@@ -76,7 +84,8 @@ struct NodActivity: Equatable, Identifiable {
     var kinds: [NodToolVerb] = []
     var counts: [NodToolVerb: Int] = [:]
     var files: [NodToolVerb: Set<String>] = [:]
-    for step in finished where !step.isRefused && step.editsOutcome == nil {
+    for step in finished
+    where !step.isRefused && !step.isClosedByMessage && step.editsOutcome == nil {
       let verb: NodToolVerb
       var file: String?
       switch step.kind {

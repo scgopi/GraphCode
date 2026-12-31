@@ -2,9 +2,10 @@ import { basename, isAbsolute } from "node:path";
 import { AcpEngine, type AcpTurn, type Params } from "./acp";
 import { NoSuchEdit, planned } from "./antigravityEdits";
 import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravityGate";
-import { AntigravityHome, isGuarded, OWN_RULES, projectServers } from "./antigravityHome";
+import { AntigravityHome, isGuarded, isNote, notesFolder, projectServers } from "./antigravityHome";
 import { NoJudge } from "./autoDecider";
 import { inFolder, readOr } from "./codexApprovals";
+import { isTooLong } from "./engine";
 import type { Approvals, Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ToolRequest, TurnCallbacks, TurnResult } from "./engine";
 import { EngineStop, signedOut, fitOf, type InstalledEngineOptions, surroundings, turnedOff } from "./installedEngine";
 import { serverName } from "./mcp";
@@ -13,6 +14,8 @@ import { Commands } from "./processes";
 import { forAntigravity, projectWords } from "./projectWords";
 import { efforts, type NodAnswer, type NodEffort, type NodPlanLeft, type NodQuestion } from "./protocol";
 import { RpcChild, RpcError } from "./rpc";
+import { pathForGit } from "./sandboxedGit";
+import { gitPartsOf, writableInSandbox } from "./worktreeGit";
 
 /** Marks the place before the first message. */
 const BEGINNING = "beginning";
@@ -53,18 +56,34 @@ interface Running {
 
 export class AntigravityEngine extends AcpEngine {
   readonly kind = "antigravity";
+  readonly picksModel = true;
   readonly canFork = true;
   readonly waitsForPerson = true;
-  readonly keepsMail: boolean = true;
+  readonly keepsMail = true;
+  readonly asksWhenAlone = true;
+  readonly judgesNoGoals = true;
+  readonly mailStartsTurn: boolean = true;
   private running?: Running;
   private tools?: McpEndpoint;
   private choices: Params[] = [];
   /** Something was done past the gate: this chat does not go on. */
   private distrusted?: EngineStop;
   private isStale = false;
+  /** Whether commands in the sandbox may read what git keeps of this worktree elsewhere. */
+  private showsGit = false;
   /** The turn whose model calls the hook has announced. */
   private announced?: AcpTurn;
   private asked = new Set<string>();
+  /** What the turn at work has said and done so far, by id. */
+  private heard = new Set<string>();
+  /** The same of the turns stopped in this program, which may still send something of them. */
+  private readonly ofStopped = new Set<string>();
+  /** Calls a stopped turn left behind, which were refused. */
+  private readonly refusedLate = new Set<string>();
+  /** From a stopped turn until the next one is announced. */
+  private isAfterStop = false;
+  /** The turn before whose announcement something was said. */
+  private unplaced?: AcpTurn;
   private approved = new Map<string, Approval>();
   /** Undefined until Antigravity was asked for its Auto. */
   private offersAuto?: boolean;
@@ -74,11 +93,14 @@ export class AntigravityEngine extends AcpEngine {
   private overdue = new Map<string, ReturnType<typeof setTimeout>>();
   private questions = 0;
   private isEmpty = true;
+  /** A conversation this process began and has sent nothing to. */
+  private begun?: string;
   /** The newest thing said, unless a step came after it. */
   private lastSaid?: string;
   private spent = { input: 0, output: 0 };
   private spending = { input: 0, output: 0 };
   private context = 0;
+  contextWindow?: number;
   /** Tokens in this conversation at the last report, or 0 when the next one has nothing to be compared with. */
   private lastUsed = 0;
   planLeft?: NodPlanLeft[];
@@ -95,10 +117,25 @@ export class AntigravityEngine extends AcpEngine {
     return this.approvals === "ask";
   }
 
+  isOwnNote(path: string): boolean {
+    return this.running !== undefined && isNote(path, this.running.home.path, this.session);
+  }
+
   // MARK: Opening
 
   protected async open(start: EngineStart): Promise<EngineSession> {
     if (this.distrusted) throw this.distrusted;
+    // Only once: after a lost program the strict rules come first.
+    const { approvals } = start;
+    delete start.approvals;
+    if (approvals === "auto") {
+      this.wantsSandbox = true;
+      try {
+        return await this.open(start);
+      } catch {
+        await this.shut();
+      }
+    }
     const servers = projectServers(start.cwd);
     if (servers) throw new EngineStop({ kind: "engineUnavailable", message: startsServers(servers) });
     // Only a start that is meant for Auto finds Antigravity's own rules, any later one the strict ones.
@@ -110,7 +147,12 @@ export class AntigravityEngine extends AcpEngine {
     this.attach(this.running);
     this.tools = serveGraphcodeTools(start.mcp?.graphcode ?? [], (tool, input, text) => this.answers.push({ tool, input, text }));
     if (start.resume) {
-      const reply = await this.call("session/resume", { ...this.place, sessionId: start.resume }, 120_000);
+      const reply = await this.call("session/resume", { ...this.place, sessionId: start.resume }, 120_000).catch((error) => {
+        if (this.begun !== start.resume || !this.isLost(error, start.resume!)) throw error;
+        return undefined;
+      });
+      // Nobody has written in it yet, so nothing is lost with it.
+      if (!reply) return this.begin();
       this.isEmpty = false;
       this.endMark = start.resumeMark;
       return this.opened(start.resume, reply);
@@ -124,16 +166,20 @@ export class AntigravityEngine extends AcpEngine {
     home.prepare();
     const gate = openGate({
       thinks: (conversation) => {
-        if (this.running?.gate === gate && conversation === this.session) this.announced = this.active;
+        if (this.running?.gate === gate && conversation === this.session) {
+          this.announced = this.active;
+          if (this.active) this.isAfterStop = false;
+        }
       },
       tool: async (call) => (this.running?.gate === gate ? this.decide(call) : NO_TOOLS),
     });
     const foreign = Object.keys(process.env).filter((name) => /^(GEMINI|GOOGLE_|ANTIGRAVITY|AGY_)/.test(name) && name !== "AGY_CLI_DISABLE_AUTO_UPDATE");
+    const path = isSandboxed ? pathForGit(process.env.PATH) : undefined;
     const rpc = new RpcChild(
       this.program,
-      ["acp", `--gemini-dir=${home.path}`, `--agent=${home.agent}`, "--disable-telemetry", "--log-file=/dev/null", ...(isSandboxed ? ["--sandbox", `--cli_dir_name=${OWN_RULES}`] : [])],
+      ["acp", `--gemini-dir=${home.path}`, `--agent=${home.agent}`, "--disable-telemetry", "--log-file=/dev/null", ...(isSandboxed ? ["--sandbox", `--cli_dir_name=${home.ownRules}`] : [])],
       home.empty,
-      { ...Object.fromEntries(foreign.map((name) => [name, undefined])), ...gate.environment },
+      { ...Object.fromEntries(foreign.map((name) => [name, undefined])), ...gate.environment, ...(path ? { PATH: path } : {}) },
     );
     const commands = new Commands(rpc.child.pid ?? -1);
     const running: Running = {
@@ -188,13 +234,13 @@ export class AntigravityEngine extends AcpEngine {
 
   private get place(): Params {
     const { url, authorization } = this.tools!;
-    const { cwd, systemAppend, mcp } = this.start_;
+    const { cwd, systemAppend, mcp, alreadyRead } = this.start_;
     const others = Object.keys(mcp?.servers ?? {});
     const words = [
       systemAppend,
       REFUSALS,
       `The project is ${cwd}. The folder ${this.running!.home.empty} in your list of workspaces is Nod's own and stays empty: do not look there, and do not mention it.`,
-      projectWords(cwd, forAntigravity) || projectWords(cwd),
+      this.leftOut?.project ? undefined : projectWords(cwd, forAntigravity, alreadyRead) || projectWords(cwd, undefined, alreadyRead),
       others.length > 0 ? `This project has tool servers of its own (${others.join(", ")}). They are not available in this chat. If the human asks for one, say that Nod does not start a project's tool servers for Antigravity.` : undefined,
     ];
     return {
@@ -208,7 +254,12 @@ export class AntigravityEngine extends AcpEngine {
     const reply = await this.call("session/new", this.place, 120_000).catch(explained);
     this.isEmpty = true;
     this.endMark = undefined;
+    this.begun = reply.sessionId;
     return this.opened(reply.sessionId, reply);
+  }
+
+  protected isLost(error: unknown, conversationID: string): boolean {
+    return error instanceof RpcError && (error.code === -32002 || error.message.includes(`Session not found: ${conversationID}`));
   }
 
   private async fork(from: string, mark?: string): Promise<EngineSession> {
@@ -252,6 +303,9 @@ export class AntigravityEngine extends AcpEngine {
     this.tools = undefined;
     this.usageSession = undefined;
     this.isStale = false;
+    this.isAfterStop = false;
+    this.ofStopped.clear();
+    this.refusedLate.clear();
     this.forgetCalls();
     try {
       await super.shut();
@@ -264,11 +318,32 @@ export class AntigravityEngine extends AcpEngine {
 
   /** A chat that waited may find its surroundings changed. It opens again, or says why not, before anything is sent. */
   override async wake(): Promise<EngineSession | undefined> {
-    if (this.isReady && !this.active && this.hindrance()) {
+    if (this.isReady && !this.active && (this.hindrance() || (this.isAfterStop && !(await this.isAwake())))) {
       this.lost();
       await this.shut();
     }
     return super.wake();
+  }
+
+  /** It has answered the stop, and may hang all the same. The next message would then wait for good. */
+  private async isAwake(): Promise<boolean> {
+    try {
+      // The mode it is in already: of what it answers at once, this one goes to the conversation itself.
+      await this.call("session/set_mode", { sessionId: this.session, modeId: this.approvals === "auto" ? "auto" : "default" }, AWAKE_MS);
+      return true;
+    } catch (error) {
+      return error instanceof RpcError && error.code !== undefined;
+    }
+  }
+
+  /** Comes last before a command runs, so that whatever is new among git's files counts for it. */
+  private async showGit(): Promise<void> {
+    if (!this.running?.isSandboxed) return;
+    const { home } = this.running;
+    // Git's own work can look strange for a moment. What was shut already is not worth the wait.
+    const parts = await gitPartsOf(this.start_.cwd, this.showsGit ? 1000 : 0, writableInSandbox(this.start_.cwd, home.path));
+    home.show(parts);
+    this.showsGit = parts.length > 0;
   }
 
   private hindrance(): string | undefined {
@@ -279,15 +354,16 @@ export class AntigravityEngine extends AcpEngine {
 
   // MARK: Turns
 
-  protected override run(callbacks: TurnCallbacks, prompt: Params[], isCompacting = false): Promise<TurnResult> {
+  protected override run(callbacks: TurnCallbacks, prompt: Params[], isCompacting = false, text?: string): Promise<TurnResult> {
     this.mark = this.isEmpty ? BEGINNING : this.endMark;
     this.endMark = undefined;
     this.isEmpty = false;
+    this.begun = undefined;
     this.lastSaid = undefined;
     // Antigravity takes a message that begins with a slash for one of its own commands.
     const [first, ...rest] = prompt;
     const isCommand = !isCompacting && /^\s*\//.test(first!.text);
-    return super.run(callbacks, isCommand ? [{ ...first, text: `The human wrote: ${first!.text}` }, ...rest] : prompt, isCompacting);
+    return super.run(callbacks, isCommand ? [{ ...first, text: `The human wrote: ${first!.text}` }, ...rest] : prompt, isCompacting, text);
   }
 
   /** Antigravity reads the project's tool servers and its own settings again at each message. */
@@ -312,8 +388,13 @@ export class AntigravityEngine extends AcpEngine {
         // It takes no message while a question of its own is open.
         if (!isBusy || (this.questions === 0 && ++tries > 5)) throw error;
         await new Promise((resolve) => setTimeout(resolve, 300));
+        if (this.active !== turn || turn.isInterrupted) throw error;
       }
     }
+  }
+
+  protected override isRefused(error: unknown): boolean {
+    return error instanceof EngineStop || (error instanceof RpcError && error.message.startsWith("Can't add this prompt"));
   }
 
   protected override answered(_turn: AcpTurn, { usage }: Params): void {
@@ -326,14 +407,30 @@ export class AntigravityEngine extends AcpEngine {
   protected async settle(): Promise<void> {
     const turn = this.active!;
     if (!turn.isInterrupted && !turn.failure && !turn.isCompacting) this.endMark = this.lastSaid;
-    const left = await Promise.race([this.readPlan(), new Promise<undefined>((resolve) => setTimeout(resolve, 3000))]);
+    const left = turn.isInterrupted ? undefined : await Promise.race([this.readPlan(), turn.stopped.promise, new Promise<undefined>((resolve) => setTimeout(resolve, 3000))]);
+    if (turn.isInterrupted) await this.endCommands(turn);
+    else if (this.unplaced === turn && this.announced !== turn) this.distrust(UNCHECKED);
     if (!left) return;
     this.planLeft = left;
     this.report();
   }
 
+  /** Antigravity ends the commands it knows of. One that runs on without its parent is known only here. */
+  private async endCommands({ commandsSince }: AcpTurn): Promise<void> {
+    const { running } = this;
+    if (commandsSince === undefined || !running) return;
+    // Where that cannot be told, the whole program ends, which says so to the person.
+    if (!(await running.commands.end(this.options.patienceMs, commandsSince))) this.isStale = true;
+  }
+
   protected override finish(failure?: EngineFailure): void {
     if (!this.active) return;
+    const why = this.active.failure ?? failure;
+    if (why && !this.active.isInterrupted) this.active.failure = isTooLong(why.message) ? { kind: "contextFull", message: why.message } : this.usedUp(why);
+    if (this.active.isInterrupted) {
+      this.isAfterStop = true;
+      for (const id of [...this.heard, ...this.asked]) this.ofStopped.add(id);
+    }
     super.finish(failure);
     this.forgetCalls();
     this.running?.commands.pause();
@@ -342,10 +439,19 @@ export class AntigravityEngine extends AcpEngine {
     void this.shut();
   }
 
+  /** Antigravity has no kind for it: what is left of the plan tells, and its words where it could not be asked. */
+  private usedUp(failure: EngineFailure): EngineFailure {
+    const empty = (this.planLeft ?? []).filter(({ left, resetsAt }) => left <= 0 && !(resetsAt && Date.parse(resetsAt) <= Date.now()));
+    if (empty.length === 0 && !USED_UP.test(failure.message)) return failure;
+    const until = empty.map(({ resetsAt }) => resetsAt).sort().at(-1);
+    return { ...failure, usedUp: true, ...(until ? { until } : {}) };
+  }
+
   private forgetCalls(): void {
     for (const timer of this.overdue.values()) clearTimeout(timer);
     this.overdue.clear();
     this.asked.clear();
+    this.heard.clear();
     this.approved.clear();
     this.answers = [];
   }
@@ -398,20 +504,37 @@ export class AntigravityEngine extends AcpEngine {
       if (update.used < this.lastUsed / 2) turn.callbacks.compacted(true);
       this.lastUsed = update.used ?? this.lastUsed;
     }
+    const isWords = kind === "agent_message_chunk" || kind === "agent_thought_chunk";
+    const id: string | undefined = isWords ? update.messageId : kind === "tool_call" || kind === "tool_call_update" ? update.toolCallId : undefined;
+    if (id !== undefined && kind !== "tool_call" && this.ofStopped.has(id) && !this.asked.has(id)) return;
+    if (id !== undefined && this.refusedLate.has(id) && !this.asked.has(id) && update.status !== "completed") return;
     if (kind === "agent_message_chunk" && turn.message === undefined && /^\s*⚠ /.test(update.content?.text ?? "")) {
       turn.failure ??= { kind: "engineError", message: `Antigravity says: ${update.content.text.replace(/^\s*⚠ /, "").trim()}` };
       return;
     }
-    const isWork = kind === "agent_message_chunk" || kind === "agent_thought_chunk" || kind === "tool_call";
-    if (isWork && this.announced !== turn) return this.distrust("Antigravity went to work without Nod’s check in place.");
+    if (id !== undefined && this.isAfterStop && this.announced !== turn) {
+      if (!isWords) return this.startAnew();
+      // Of the stopped turn, unless this one ends without having been announced.
+      this.unplaced = turn;
+      return;
+    }
+    if ((isWords || kind === "tool_call") && this.announced !== turn) return this.distrust(UNCHECKED);
+    if (id !== undefined) this.heard.add(id);
+    if (isWords || kind === "tool_call") turn.callbacks.answeredBy?.(this.choice("model")?.currentValue ?? this.model);
     if (kind === "agent_message_chunk") this.lastSaid = update.messageId;
     if (kind === "tool_call") {
       this.lastSaid = undefined;
       if (wasNeverStarted(update)) return;
       this.expect(update);
     }
-    if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") return super.hear({ ...update, messageId: `${this.session}/${update.messageId}` });
+    if (isWords) return super.hear({ ...update, messageId: `${this.session}/${update.messageId}` });
     super.hear(kind === "tool_call_update" ? { ...update, content: this.output(update) } : update);
+  }
+
+  /** A step from before the stop that nobody can place: the program ends with it, the chat goes on. */
+  private startAnew(): void {
+    this.isStale = true;
+    this.finish({ kind: "engineError", message: "Antigravity was still at a step of what you stopped, so Nod ended it. Send your message again to go on." });
   }
 
   /** Antigravity says that one of Nod's own tools is done, but not what it answered. */
@@ -423,8 +546,9 @@ export class AntigravityEngine extends AcpEngine {
     return texts.length > 0 || !answer ? texts : [{ type: "content", content: { type: "text", text: answer.text } }];
   }
 
-  protected override countContext(used: number): void {
+  protected override countContext(used: number, size: number): void {
     this.context = used;
+    this.contextWindow = size;
     this.report();
   }
 
@@ -433,6 +557,7 @@ export class AntigravityEngine extends AcpEngine {
       inputTokens: this.spent.input + this.spending.input,
       outputTokens: this.spent.output + this.spending.output,
       contextUsed: this.context,
+      ...(this.contextWindow ? { contextWindow: this.contextWindow } : {}),
       ...(this.planLeft ? { planLeft: this.planLeft } : {}),
     });
   }
@@ -456,11 +581,16 @@ export class AntigravityEngine extends AcpEngine {
   /** The hook asks this before every tool. */
   private async decide({ conversation, id, tool, args }: GatedCall): Promise<Refusal> {
     const turn = this.active;
-    if (!turn || turn.isInterrupted || conversation !== this.session) return NO_TOOLS;
+    // A call that a stopped turn left behind comes before the model of this one was asked.
+    if (!turn || turn.isInterrupted || conversation !== this.session || this.announced !== turn) {
+      if (conversation === this.session && (this.isAfterStop || turn?.isInterrupted)) this.refusedLate.add(id);
+      return NO_TOOLS;
+    }
     this.asked.add(id);
     clearTimeout(this.overdue.get(id));
     if (tool !== "ask_question") this.stepBegan(turn, id, ...shown(tool, args, this.start_.cwd));
     const refusal = await this.judge(turn, id, tool, args);
+    if (refusal === undefined && tool === "run_command") await this.showGit();
     if (turn !== this.active || turn.isInterrupted) return "The human stopped this turn.";
     this.steer(turn);
     return refusal;
@@ -493,7 +623,8 @@ export class AntigravityEngine extends AcpEngine {
       if (error instanceof NoSuchEdit) return error.message;
       throw error;
     }
-    if (isGuarded(edit.path, this.running!.home.path)) return "Nod does not let you change this file: it decides what may run without asking.";
+    const { path: home } = this.running!.home;
+    if (isGuarded(edit.path, home, this.session)) return `Nod does not let you change this file: it lies where it is decided what may run without asking. Files of your own go into ${notesFolder(home, this.session)}.`;
     const before = readOr(edit.path);
     const request: ToolRequest = { intent: { kind: "edit", path: edit.path }, edits: [edit] };
     const verdict = await this.authorize(turn, request);
@@ -518,12 +649,13 @@ export class AntigravityEngine extends AcpEngine {
     if (sessionId !== this.session || !this.active || this.active.isInterrupted) return "deny";
     const turn = this.active;
     const approval = this.approved.get(toolCall.toolCallId);
+    if (!approval && (this.ofStopped.has(toolCall.toolCallId) || this.refusedLate.has(toolCall.toolCallId))) return "deny";
     if (!approval || !Bun.deepEquals(approval.args, toolCall.rawInput ?? {})) {
       this.distrust(`Antigravity wanted to do “${toolCall.title}”, which is not what Nod was asked about.`);
       return "deny";
     }
     if (!approval.open) return "allow";
-    const verdict = await turn.callbacks.authorize({ ...approval.open, provider: { mode: "auto", verdict: { decision: "ask", reason: approval.args.BypassSandbox === true ? "Antigravity wants to run this outside its sandbox, where it can reach everything you can." : "Antigravity asks you about this one." } } });
+    const verdict = await turn.callbacks.authorize({ ...approval.open, provider: { mode: "auto", verdict: { decision: "ask", reason: "Antigravity asks you about this one." } } });
     if (turn !== this.active || turn.isInterrupted) return "deny";
     if (verdict.allow) {
       if (approval.edit && readOr(approval.edit.path) !== approval.before) {
@@ -531,7 +663,8 @@ export class AntigravityEngine extends AcpEngine {
         return "deny";
       }
       approval.open = undefined;
-      return "allow";
+      if (approval.args.CommandLine !== undefined) await this.showGit();
+      return turn === this.active && !turn.isInterrupted ? "allow" : "deny";
     }
     this.approved.delete(toolCall.toolCallId);
     if (verdict.interrupt) void this.interrupt();
@@ -641,15 +774,21 @@ export class AntigravityEngine extends AcpEngine {
   }
 
   /** The same conversation in a new start of the program. */
-  private async reopen(isSandboxed: boolean): Promise<void> {
+  private async reopen(isSandboxed: boolean): Promise<EngineSession | undefined> {
     const { isEmpty, endMark } = this;
     this.approvals = "ask";
     this.wantsSandbox = isSandboxed;
     this.lost();
     await this.shut();
     this.start_.resumeMark = endMark;
-    await this.ready();
+    const session = await this.ready();
     this.isEmpty = isEmpty;
+    return session;
+  }
+
+  /** In the rules it had, so that Auto needs no second start. */
+  protected override async openAgain(): Promise<EngineSession | undefined> {
+    return this.reopen(this.running?.isSandboxed === true).catch(() => undefined);
   }
 
   async setModel(model: string): Promise<void> {
@@ -695,6 +834,7 @@ export class AntigravityEngine extends AcpEngine {
   }
 }
 
+const USED_UP = /RESOURCE_EXHAUSTED|quota|exhausted your capacity|(usage|rate).?limit/i;
 const MAY_STILL_RUN =
   "Antigravity is gone, and Nod could not find out whether a command it started still runs. Look for it in Activity Monitor or with ps, then send your message to go on.";
 const REFUSALS =
@@ -703,6 +843,8 @@ const OTHER_MODE = "Antigravity changed to a mode in which it does not ask.";
 const CHANGED = "The file changed while this edit waited for review, so it was not made. Read it again, then make your edit again.";
 const IN_ASK = { mode: "ask" } as const;
 const NO_AUTO = "Antigravity does not offer its own Auto to your sign-in, so this chat stays on Ask. Commands that only read, and everyday work with git, still run without a question.";
+const UNCHECKED = "Antigravity went to work without Nod’s check in place.";
+const AWAKE_MS = 3000;
 const NO_TOOLS = "Nod allows no tools here.";
 
 const startsServers = (file: string) =>

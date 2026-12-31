@@ -15,10 +15,8 @@ import Testing
 struct ClaudeTitleSyncTests {
   private let project = ProjectRef(path: "/tmp/claude-title-sync", name: "claude-title-sync")
 
-  private func attach(to store: GraphStore) async -> Int32 {
-    let descriptor = open("/dev/null", O_WRONLY)
-    await store.addConnection(id: UUID(), fileDescriptor: descriptor)
-    return descriptor
+  private func attach(to store: GraphStore) async -> HeldConnection {
+    await HeldConnection.toNowhere(from: store)
   }
 
   private func claudeNode(
@@ -624,10 +622,8 @@ struct ClaudeTitleHookTests {
 struct ClaudeTitleReconciliationTests {
   private let project = ProjectRef(path: "/tmp/claude-title-sync", name: "claude-title-sync")
 
-  private func attach(to store: GraphStore) async -> Int32 {
-    let descriptor = open("/dev/null", O_WRONLY)
-    await store.addConnection(id: UUID(), fileDescriptor: descriptor)
-    return descriptor
+  private func attach(to store: GraphStore) async -> HeldConnection {
+    await HeldConnection.toNowhere(from: store)
   }
 
   private func claudeNode(
@@ -673,8 +669,8 @@ struct ClaudeTitleReconciliationTests {
       onReadPresence: { _, _ in PresenceReading(presence: .busy, confidence: .reported) },
       onSyncSessionTitle: { id, title in synced.withValue { $0.append((id, title)) } },
       onRecordAppliedSessionTitle: { id, title in applied.withValue { $0.append((id, title)) } })
-    let fd = await attach(to: store)
-    defer { close(fd) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await SessionNaming.$rampOverride.withValue(true) {
       await store.pollPresence()
@@ -698,8 +694,8 @@ struct ClaudeTitleReconciliationTests {
       onReadSessionTitle: { _, _ in "LaunchTitle" },
       onReadPresence: { _, _ in PresenceReading(presence: .busy, confidence: .reported) },
       onReadAppliedSessionTitle: { id in appliedOnDisk.value[id] })
-    let fd = await attach(to: store)
-    defer { close(fd) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await SessionNaming.$rampOverride.withValue(true) {
       await store.pollPresence()
@@ -727,8 +723,8 @@ struct ClaudeTitleReconciliationTests {
       onSyncSessionTitle: { id, title in desired.withValue { $0[id] = title } },
       onReadAppliedSessionTitle: { id in applied.value[id] },
       onRecordAppliedSessionTitle: { id, title in applied.withValue { $0[id] = title } })
-    let fd = await attach(to: store)
-    defer { close(fd) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await SessionNaming.$rampOverride.withValue(true) {
       // Human renamed in Claude to "InClaudeBeforePoll", then renamed in sidebar to "SidebarWins"
@@ -768,8 +764,8 @@ struct ClaudeTitleReconciliationTests {
       onSyncSessionTitle: { id, title in desired.withValue { $0[id] = title } },
       onReadAppliedSessionTitle: { id in applied.value[id] },
       onRecordAppliedSessionTitle: { id, title in applied.withValue { $0[id] = title } })
-    let fd = await attach(to: store)
-    defer { close(fd) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await SessionNaming.$rampOverride.withValue(true) {
       // 1. Sidebar renames to "SidebarFirst" (applied stays "Initial").
@@ -804,8 +800,8 @@ struct ClaudeTitleReconciliationTests {
         return node.state == .succeeded ? "FollowUpRename" : "Changed"
       },
       onReadPresence: { _, _ in PresenceReading(presence: .busy, confidence: .reported) })
-    let fd = await attach(to: store)
-    defer { close(fd) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     // Ramp off: nothing polled at all.
     await SessionNaming.$rampOverride.withValue(false) {

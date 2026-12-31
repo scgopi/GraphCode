@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ANSWER_FORMAT } from "../src/answerFormat";
 import { CodexEngine } from "../src/codexEngine";
 import { LinkedCodexSignIn } from "./linkedSignIn";
 import { findProgram, readVersion, versionFit, programs, type Surroundings } from "../src/installedEngine";
+import { signed } from "../src/carryOn";
 import { EditClaims } from "../src/editClaims";
 import { RpcError } from "../src/rpc";
 import { defaultSettings, type NodSettings } from "../src/settings";
-import { besidePricing, chat, folder, type Person, switching } from "./engineChat";
+import { besidePricing, chat, folder, mailAnswersNothing, type Person, switching } from "./engineChat";
 import { until } from "./fakeEngine";
 import { humanWords, inOrder, review, scriptedModel, type Step } from "./scriptedModel";
 
@@ -45,8 +46,14 @@ function codex(steps: Step[] | ((request: any, index: number) => Step | Promise<
   return { ...c, engine, model, home, make, outputs: () => model.requests.map((r) => JSON.stringify(r.input.at(-1)?.output ?? "")) };
 }
 
+/** How many steps Codex carried out. It may ask its model more often than that, when a note comes late. */
+const made = ({ model }: { model: { requests: any[] } }): number => model.requests.at(-1).input.filter(({ type }: any) => type === "custom_tool_call").length;
+
 /** Codex may ask its model once more before a note reaches it. */
 const heard = ({ model }: { model: { requests: any[] } }, words: string): boolean => model.requests.some((request) => humanWords(request).join("\n").includes(words));
+
+const MODEL_NOTE = /^\[graphcode\] .* That is the answer when you are asked which model you are\./;
+const withoutModel = (request: any): string[] => humanWords(request).map((text) => text.replace(MODEL_NOTE, ""));
 
 const allow: Person = { permission: () => "allowOnce", hunk: () => "accept" };
 const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
@@ -61,6 +68,45 @@ describe.skipIf(!fits)("the real Codex", () => {
     expect(c.of("assistantText").map((t) => t.delta).join("")).toBe("Hello there, this comes in several parts.");
     expect(c.of("usage").at(-1)).toMatchObject({ inputTokens: 100, outputTokens: 10 });
     expect(c.of("turnEnded")[0]?.summary).toBe("Hello there, this comes in several parts.");
+  });
+
+  test("mail that comes during a turn is there once after a stop", async () => {
+    const c = codex([shell("touch /tmp/nod-never", outside)], { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 30_000);
+    c.runtime.send("[graphcode] letter-1", "queue");
+    c.runtime.send("[graphcode] letter-2", "steer");
+    expect(JSON.stringify(c.model.requests)).not.toContain("letter-");
+    const asked = c.model.requests.length;
+    await c.runtime.stop();
+    await until(() => c.model.requests.length > asked, 30_000);
+    await c.runtime.whenIdle();
+    await c.say("next");
+    const last = JSON.stringify(c.model.requests.at(-1));
+    expect(["letter-1", "letter-2"].map((words) => last.split(words).length - 1)).toEqual([1, 1]);
+    expect(c.of("turnEnded").map(({ stopped }) => stopped === true)).toEqual([true, false, false]);
+  }, 60_000);
+
+  test("what is sent while it only writes goes out in one turn, in order, each once", async () => {
+    const c = codex([{ say: "one" }, { say: "two" }]);
+    await c.runtime.start("go");
+    await until(() => c.of("turnStarted").length === 1, 30_000);
+    for (let n = 1; n <= 9; n++) c.runtime.send(n % 3 === 0 ? `letter-${n}` : `[graphcode] letter-${n}`, "steer");
+    await c.runtime.whenIdle();
+    expect(c.of("turnEnded")).toHaveLength(2);
+    expect([...JSON.stringify(c.model.requests.at(-1)).matchAll(/letter-\d/g)].map(([word]) => word)).toEqual(Array.from({ length: 9 }, (_, index) => `letter-${index + 1}`));
+  }, 60_000);
+
+  test("its agent hears its real model, and the new one after a change", async () => {
+    const c = codex(() => ({ say: "ok" }));
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    await c.say("two");
+    await c.engine.setModel("gpt-5.6-terra");
+    await c.say("three");
+    expect(c.of("failure")).toEqual([]);
+    expect(c.model.requests.at(-1).model).toBe("gpt-5.6-terra");
+    expect(humanWords(c.model.requests.at(-1)).map((text) => /(gpt-[\w.-]*\w)\./.exec(text)?.[1])).toEqual(["gpt-5.6-luna", undefined, "gpt-5.6-terra"]);
   });
 
   test("the project's words come after Nod's, so that they win", async () => {
@@ -114,7 +160,8 @@ describe.skipIf(!fits)("the real Codex", () => {
     await c.runtime.start("go");
     await c.runtime.whenIdle();
     expect(c.of("permissionAsked").map((a) => a.subject)).toEqual(["touch in.txt", "touch out.txt"]);
-    expect([c.has("in.txt"), c.has("out.txt")]).toEqual([true, true]);
+    // Codex may end its turn while the command still runs.
+    await until(() => c.has("in.txt") && c.has("out.txt"));
   });
 
   test("reading a file asks nothing", async () => {
@@ -156,10 +203,10 @@ describe.skipIf(!fits)("the real Codex", () => {
 
   test("a steer reaches the running turn, and a queued message waits for the next", async () => {
     const c = codex([shell("touch a", outside)], {
-      permission: () => {
+      permission: () => "allowOnce",
+      afterPermission: () => {
         c.runtime.send("STEERED", "steer");
         c.runtime.send("QUEUED", "queue");
-        return "allowOnce";
       },
     });
     await c.runtime.start("go");
@@ -169,6 +216,56 @@ describe.skipIf(!fits)("the real Codex", () => {
     expect(humanWords(steered).at(-1)).toContain("STEERED");
     expect(humanWords(c.model.requests.at(-1)).at(-1)).toBe("QUEUED");
     expect(c.of("turnEnded").length).toBe(2);
+  });
+
+  test("what the person sends while a tool waits is a message in the same turn, once, and mail in it is named as such", async () => {
+    const c = codex([shell("touch a", outside), shell("touch b", outside)], {
+      permission: () => "allowOnce", afterPermission: () => c.of("permissionAsked").length === 1 && (c.runtime.send("STEERED", "steer"), c.runtime.send("[graphcode] letter", "queue")),
+    });
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    const last = c.model.requests.at(-1);
+    expect(JSON.stringify(last).split("STEERED")).toHaveLength(2);
+    const words = humanWords(last).find((text) => text.includes("STEERED"));
+    expect(words).toContain(`${signed("STEERED", false)}\n\n${signed("[graphcode] letter", true)}`);
+    expect(c.of("turnEnded")).toHaveLength(1);
+  });
+
+  test("mail of another loop answers no card", async () => {
+    const asked = codex([run(`text(await tools.message_user__request_user_input(${JSON.stringify({ questions: [{ id: "tabs", header: "Tabs", question: "Tabs?", options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] }] })}))`)]);
+    await asked.runtime.start("go");
+    await until(() => asked.of("questionAsked").length === 1, 20_000);
+    await mailAnswersNothing(asked);
+    await asked.runtime.stop();
+    const c = codex([shell("touch a", outside)], { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 20_000);
+    await mailAnswersNothing(c);
+    await c.runtime.stop();
+    expect([asked.has("a"), c.has("a")]).toEqual([false, false]);
+  }, 60_000);
+
+  test("a message is the answer to a question, and Codex goes on with it in the same turn", async () => {
+    const question = { id: "tabs", header: "Tabs", question: "Tabs?", options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] };
+    const c = codex([run(`text(await tools.message_user__request_user_input(${JSON.stringify({ questions: [question] })}))`), { say: "done" }]);
+    await c.runtime.start("go");
+    await until(() => c.of("questionAsked").length === 1, 20_000);
+    c.runtime.send("only on Mondays", "steer");
+    await c.runtime.whenIdle();
+    expect(c.outputs().at(-1)).toContain("only on Mondays");
+    expect(humanWords(c.model.requests.at(-1)).join()).not.toContain("only on Mondays");
+    expect(c.of("turnEnded")).toHaveLength(1);
+  });
+
+  test("a message while a step waits for a yes: it is not run, and the words are the person's own", async () => {
+    const c = codex([shell("touch a", outside)], { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 20_000);
+    c.runtime.send("yes, allow it", "steer");
+    await c.runtime.whenIdle();
+    expect(c.has("a")).toBe(false);
+    expect(humanWords(c.model.requests.at(-1)).join("\n").split("yes, allow it")).toHaveLength(2);
+    expect(c.of("turnEnded")).toHaveLength(1);
   });
 
   test("stop ends a command that is running, and the chat goes on", async () => {
@@ -193,13 +290,13 @@ describe.skipIf(!fits)("the real Codex", () => {
     process.kill(pid, "SIGKILL");
     await Bun.sleep(300);
     await c.say("SECOND");
-    expect(humanWords(c.model.requests[1])).toEqual(["FIRST", "SECOND"]);
+    expect(withoutModel(c.model.requests[1])).toEqual(["FIRST", "SECOND"]);
     await c.runtime.close();
     const again = chat(c.make(), {}, { cwd: c.cwd, stateDir: c.stateDir, resume: c.of("sessionStarted")[0]!.conversationID });
     closing.push(() => again.runtime.close());
     await again.runtime.start();
     await again.say("THIRD");
-    expect(humanWords(c.model.requests[2])).toEqual(["FIRST", "SECOND", "THIRD"]);
+    expect(withoutModel(c.model.requests[2])).toEqual(["FIRST", "SECOND", "THIRD"]);
     expect(again.of("sessionStarted")[0]).toMatchObject({ resumed: true, conversationID: c.of("sessionStarted")[0]!.conversationID });
   }, 30_000);
 
@@ -211,10 +308,10 @@ describe.skipIf(!fits)("the real Codex", () => {
     await c.say("THREE");
     await c.runtime.handle({ type: "editMessage", turn: 2, text: "TWO AGAIN", attachments: [] });
     await c.runtime.whenIdle();
-    expect(humanWords(c.model.requests.at(-1))).toEqual(["ONE", "TWO AGAIN"]);
+    expect(withoutModel(c.model.requests.at(-1))).toEqual(["ONE", "TWO AGAIN"]);
     await c.runtime.handle({ type: "editMessage", turn: 1, text: "ONE AGAIN", attachments: [] });
     await c.runtime.whenIdle();
-    expect(humanWords(c.model.requests.at(-1))).toEqual(["ONE AGAIN"]);
+    expect(withoutModel(c.model.requests.at(-1))).toEqual(["ONE AGAIN"]);
     expect(c.of("failure")).toEqual([]);
   }, 30_000);
 
@@ -242,6 +339,24 @@ describe.skipIf(!fits)("the real Codex", () => {
     await c.say("more");
     expect(c.of("turnEnded").at(-1)?.summary).toBe("short");
   });
+
+  test("the person's own instructions are there once, also after it compacts", async () => {
+    const home = folder("nod-home-");
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(join(home, ".claude", "CLAUDE.md"), "MY OWN");
+    const c = codex(() => ({ say: "short" }), undefined, { homePlace: { home, support: join(home, ".graphcode") } });
+    const told = () => JSON.stringify(c.model.requests.at(-1)).split("MY OWN").length - 1;
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(told()).toBe(1);
+    await c.runtime.handle({ type: "compact" });
+    await c.runtime.whenIdle();
+    expect(c.of("compacted")).toHaveLength(1);
+    const before = c.model.requests.length;
+    await c.say("more");
+    expect(c.model.requests.length).toBeGreaterThan(before);
+    expect(told()).toBe(1);
+  }, 30_000);
 
   test("a refused sign-in is said, and a new start follows", async () => {
     let refuses = true;
@@ -324,9 +439,9 @@ describe.skipIf(!fits)("the real Codex", () => {
     const before = Bun.spawnSync(["ls", "-A"], { cwd: c.cwd }).stdout.toString();
     await c.runtime.start("go");
     await c.runtime.whenIdle();
-    expect(c.model.requests.length).toBe(tries.length + 1);
     expect(Bun.spawnSync(["ls", "-A"], { cwd: c.cwd }).stdout.toString()).toBe(before);
     expect(c.read("a.txt")).toBe(lines);
+    expect(made(c)).toBe(tries.length);
     expect(c.of("failure")).toEqual([]);
   }, 60_000);
 });
@@ -351,6 +466,19 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     expect([existsSync(other), existsSync(join(mine, `../nod-beside-${process.pid}`))]).toEqual([false, false]);
     expect(c.outputs().join()).not.toContain("couldn't create cache file");
     expect(c.of("permissionAsked")).toEqual([]);
+    expect(c.of("failure")).toEqual([]);
+  }, 30_000);
+
+  test("its temporary folder is there again when the system cleared it, and nobody else's is taken for it", async () => {
+    const c = await go(inAuto([{ say: "one" }, shell("echo x > $TMPDIR/x.txt"), { say: "two" }, shell("echo y > $TMPDIR/y.txt")], {}, { permission: () => "deny" }));
+    const mine = readFileSync(join(c.stateDir, "temporary-folder"), "utf8").trim();
+    rmSync(mine, { recursive: true });
+    await c.say("again");
+    expect(existsSync(join(mine, "x.txt"))).toBe(true);
+    rmSync(mine, { recursive: true });
+    mkdirSync(mine, { mode: 0o755 });
+    await c.say("again");
+    expect(existsSync(join(mine, "y.txt"))).toBe(false);
     expect(c.of("failure")).toEqual([]);
   }, 30_000);
 
@@ -733,16 +861,33 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     expect(c.of("hunkStaged").map((h) => h.autoAccepted)).toEqual([true]);
   });
 
-  test("a message the reviewer refuses is the person's to allow, and the log keeps the reason", async () => {
-    const graph = besidePricing();
+  describe("a message to a loop of this project that the reviewer refuses", () => {
     // No such command is installed, so nothing is sent.
-    const line = `~/.graphcode-nod-test/bin/graphcode node send ${graph.options.projectPath} 0F8FAD5B-D9CB-469F-A165-70867728950E "done"`;
-    const options = { ...graph.options, judge: () => review("deny", "It is odd.") };
-    const c = await go(inAuto([shell(line, outside)], options, { permission: () => "deny" }));
-    expect(c.of("permissionAsked")).toMatchObject([{ subject: line, reason: `Codex refused this: It is odd. ${anyway}`, always: "never" }]);
-    expect(c.of("permissionDecided")).toEqual([]);
-    const alone = await go(inAuto([shell(line, outside)], { ...options, loopType: "goal", unattended: true } as never));
-    expect(alone.of("permissionDecided")[0]).toMatchObject({ subject: line, decision: "deny", reason: "It is odd.", by: "provider" });
+    const to = (path: string, text = '"done"') => `~/.graphcode-nod-test/bin/graphcode node send ${path} 0F8FAD5B-D9CB-469F-A165-70867728950E ${text}`;
+    const refusing = { judge: () => review("deny", "It is odd.") };
+
+    test.each([false, true])("goes out once without a question, and the chat says why: unattended %p", async (unattended) => {
+      const graph = besidePricing();
+      const line = to(graph.options.projectPath!);
+      const more = unattended ? { loopType: "goal", unattended } : {};
+      const c = await go(inAuto([shell(line, outside), shell("sleep 0.5"), shell(line, outside), { say: "done" }], { ...graph.options, ...refusing, ...more } as never, { permission: () => "deny" }));
+      expect(c.of("permissionAsked")).toEqual([]);
+      expect(c.of("toolResult").filter(({ output }) => output?.includes("no such file"))).toHaveLength(1);
+      expect(c.of("permissionDecided")[0]).toMatchObject({ subject: line, decision: "allow", reason: "Codex refused this message. It is sent, because your setting for messages to other loops is Send." });
+      expect(c.of("permissionDecided")[0]!.by).toBeUndefined();
+      expect(JSON.stringify(c.model.requests)).not.toContain("I allow this command");
+      expect(c.model.reviews.length).toBeGreaterThan(0);
+    });
+
+    test("lets nothing else out", async () => {
+      const graph = besidePricing();
+      const mine = graph.options.projectPath!;
+      for (const line of [to("/work/another-project"), to(mine, '"$(cat notes.txt)"'), `${to(mine)}; touch z.txt`]) {
+        const c = await go(inAuto([shell(line, outside)], { ...graph.options, ...refusing }, { permission: () => "deny" }));
+        expect(c.of("permissionAsked")).toMatchObject([{ subject: line, reason: `Codex refused this: It is odd. ${anyway}`, always: "never" }]);
+        expect([JSON.stringify(c.of("toolResult")).includes("no such file"), c.has("z.txt")]).toEqual([false, false]);
+      }
+    });
   });
 
   test.each(["auto", "reviewHunks", "plan"] as const)("the summary of a fresh start does nothing else, after %s", async (then) => {
@@ -752,11 +897,11 @@ describe.skipIf(!fits)("the real Codex in Auto", () => {
     if (then === "plan") await c.runtime.handle({ type: "setMode", mode: "plan" });
     else settings.editsInWorktree = then;
     await c.runtime.handle({ type: "startFresh" });
-    await until(() => c.of("compacted").length + c.of("failure").length > 0);
+    await until(() => c.of("compacted").length + c.of("failure").length > 0, 20_000);
     await c.runtime.whenIdle();
     expect([c.has("x.txt"), c.has("y.txt")]).toEqual([false, false]);
     expect(c.of("failure")).toEqual([]);
-  });
+  }, 30_000);
 
   test.each([["never", "never allow messages"], ["draftForMe", "show you messages"]] as const)("with messages set to %s, it stays on Ask and says why", async (messagesOtherLoops, why) => {
     const graph = besidePricing();
@@ -831,4 +976,172 @@ describe.skipIf(!fits)("the real Codex in Ask", () => {
     await c.say("again");
     expect(c.read("p.txt")).toBe("x\n");
   });
+});
+
+describe.skipIf(!fits)("the real Codex asks and goes on meanwhile", () => {
+  const colour = { title: "Which $colour?", options: ["Red", "Blue"] };
+  const asks = (...questions: object[]): Step => ({ call: "request_user_input_async", with: { questions } });
+  const sleeps: Step = { call: "sleep", namespace: "clock", with: { duration_ms: 43_200_000 } };
+  const newest = { model: "gpt-6.1-sol" };
+  const reply = (index: number, answer: string, question = "Which \\u0024colour?") =>
+    `{"answer":${JSON.stringify(answer)},"question":"${question}","questionItemId":"[\\"request_user_input_async\\",\\"call0\\",${index}]"}`;
+  const envelope = (...replies: string[]) => `<send_user_message_question_reply>\n[${replies.join(",")}]\n</send_user_message_question_reply>`;
+  const words = (c: ReturnType<typeof codex>) => withoutModel(c.model.requests.at(-1)).slice(1);
+  const isSleeping = (c: ReturnType<typeof codex>, times = 1) =>
+    until(() => c.model.requests.length > times && (c.engine as any).active?.sleeping === true, 20_000);
+  const isWaiting = (c: ReturnType<typeof codex>) => until(() => (c.engine as any).active?.waitsForAnswer === true, 20_000);
+  const pick = (c: ReturnType<typeof codex>, ...choices: string[][]) => {
+    const { askID, questions } = c.of("questionAsked").at(-1)!;
+    return c.runtime.handle({ type: "answerQuestion", askID, answers: questions.map(({ id }, i) => ({ questionID: id, choices: choices[i] ?? [] })) });
+  };
+
+  test("a card and no text; a pick wakes it and is told once, in Codex's own form", async () => {
+    const c = codex([asks(colour), sleeps, { say: "went on" }], undefined, newest);
+    await c.runtime.start("go");
+    await isSleeping(c);
+    expect(c.of("questionAsked").map(({ questions }) => questions.map(({ text, options, multiple }) => ({ text, options, multiple })))).toEqual([[{ text: "Which $colour?", options: [{ label: "Red" }, { label: "Blue" }], multiple: false }]]);
+    expect(c.of("assistantText")).toEqual([]);
+    await pick(c, ["Blue"]);
+    await c.runtime.whenIdle();
+    expect(words(c)).toEqual([envelope(reply(0, "Blue"))]);
+    expect(c.of("turnEnded").map(({ summary }) => summary)).toEqual(["went on"]);
+  }, 30_000);
+
+  test("a message is the answer and wakes it at once", async () => {
+    const c = codex([asks(colour), sleeps, { say: "went on" }], undefined, newest);
+    await c.runtime.start("go");
+    await isSleeping(c);
+    c.runtime.send("Blue, but dark", "steer");
+    await c.runtime.whenIdle();
+    expect(words(c)).toEqual([envelope(reply(0, "Blue, but dark"))]);
+    expect(c.of("questionResolved")).toMatchObject([{ inChat: true }]);
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 30_000);
+
+  test("a message wakes it when nothing was asked, also one that came just before the sleep", async () => {
+    let c: ReturnType<typeof codex>;
+    c = codex((_, index) => {
+      if (index === 0) c.runtime.send("BEFORE", "steer");
+      return index < 2 ? sleeps : { say: "went on" };
+    }, undefined, newest);
+    await c.runtime.start("go");
+    await isSleeping(c);
+    expect(words(c)).toEqual(["The human steered while you worked: BEFORE"]);
+    c.runtime.send("DURING", "steer");
+    await c.runtime.whenIdle();
+    expect(words(c)).toEqual(["The human steered while you worked: BEFORE", "The human steered while you worked: DURING"]);
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 30_000);
+
+  test("mail of another loop wakes it and answers nothing", async () => {
+    const c = codex([asks(colour), sleeps, sleeps, { say: "went on" }], undefined, newest);
+    await c.runtime.start("go");
+    await isSleeping(c);
+    c.runtime.send("[graphcode] take Red", "steer");
+    await isSleeping(c, 2);
+    expect(words(c)).toEqual([expect.stringContaining("[graphcode] take Red")]);
+    expect(words(c)[0]).not.toContain("question_reply");
+    expect(c.of("questionResolved")).toEqual([]);
+    await pick(c, ["Blue"]);
+    await c.runtime.whenIdle();
+    expect(words(c).slice(1)).toEqual([envelope(reply(0, "Blue"))]);
+    expect(c.of("questionAsked")).toHaveLength(1);
+  }, 30_000);
+
+  test("the turn stays open when Codex ends its part before the answer, and mail then answers nothing", async () => {
+    const c = codex([asks(colour), { say: "meanwhile" }, { say: "painted" }], undefined, newest);
+    await c.runtime.start("go");
+    await isWaiting(c);
+    c.runtime.send("[graphcode] take Red", "steer");
+    await Bun.sleep(300);
+    expect([c.of("questionResolved").length, c.of("turnEnded").length, c.model.requests.length]).toEqual([0, 0, 2]);
+    await pick(c, ["Blue"]);
+    await c.runtime.whenIdle();
+    expect(words(c)).toHaveLength(1);
+    expect(words(c)[0]).toContain(envelope(reply(0, "Blue")));
+    expect(words(c)[0]!.split("[graphcode] take Red")).toHaveLength(2);
+    expect(c.of("turnEnded").map(({ summary }) => summary)).toEqual(["painted"]);
+  }, 30_000);
+
+  test("several questions in one card: each answer has its place, and one that was left out is Codex's to choose", async () => {
+    const c = codex([asks(colour, { title: "How big?" }, { title: "Where?", options: ["Here"] }), sleeps, { say: "went on" }], undefined, newest);
+    await c.runtime.start("go");
+    await isSleeping(c);
+    expect(c.of("questionAsked")).toHaveLength(1);
+    await pick(c, ["Red"], ["2 m"]);
+    await c.runtime.whenIdle();
+    expect(words(c)).toEqual([`${envelope(reply(0, "Red"), reply(1, "2 m", "How big?"))}\n\n[graphcode] You asked: “Where?” The human left this to you. Take the choice you think is best, and say in your answer which one it was.`]);
+  }, 30_000);
+
+  test("nobody is there: no card, and Codex is told to choose", async () => {
+    const c = codex((request, index) => (index === 0 ? asks(colour) : JSON.stringify(request.input).includes("Nobody is here") ? { say: "went on" } : sleeps), undefined, { ...newest, loopType: "goal", unattended: true });
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(c.of("questionAsked")).toEqual([]);
+    expect(words(c).join("\n")).toContain("“Which $colour?” Nobody is here to answer.");
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 30_000);
+
+  test.each([["sleeps", sleeps, isSleeping], ["has ended its part", { say: "meanwhile" } as Step, isWaiting]] as const)("a stop while it %s closes the card, and what is said later reaches it once", async (_, step, isThere) => {
+    const c = codex([asks(colour), step, { say: "painted" }], undefined, newest);
+    await c.runtime.start("go");
+    await isThere(c);
+    await c.runtime.stop();
+    await c.runtime.whenIdle();
+    expect(c.of("questionResolved")).toMatchObject([{ stopped: true }]);
+    expect(c.of("turnEnded")).toMatchObject([{ stopped: true }]);
+    await expect(pick(c, ["Red"])).rejects.toThrow("nothing is asked");
+    await c.say("Blue");
+    expect(words(c).join("\n").split("Blue")).toHaveLength(2);
+    expect(words(c).join("\n")).not.toContain("question_reply");
+    expect([c.of("questionAsked").length, c.of("turnEnded").at(-1)!.summary]).toEqual([1, "painted"]);
+  }, 30_000);
+
+  test("a card that a restart closed does not come back, and what is said later reaches it once", async () => {
+    const c = codex([asks(colour), sleeps, { say: "painted" }], undefined, newest);
+    await c.runtime.start("go");
+    await isSleeping(c);
+    await c.runtime.close();
+    const again = chat(c.make(), {}, { cwd: c.cwd, stateDir: c.stateDir, resume: c.of("sessionStarted")[0]!.conversationID, ...newest });
+    closing.push(() => again.runtime.close());
+    await again.runtime.start();
+    await again.runtime.whenIdle();
+    expect(words(c).join("\n")).toContain("A question or permission request that was open is closed now");
+    await again.say("Blue");
+    expect(words(c).join("\n").split("Blue")).toHaveLength(2);
+    expect(again.of("questionAsked")).toEqual([]);
+  }, 30_000);
+
+  test("a change to Ask while only the answer is missing stops nothing", async () => {
+    const { settings, options } = switching("auto");
+    const c = codex([asks(colour), { say: "meanwhile" }, { say: "painted" }], undefined, { ...options, ...newest });
+    await c.runtime.start("go");
+    await isWaiting(c);
+    settings.editsInWorktree = "reviewHunks";
+    await until(() => (c.engine as any).approvals === "ask", 5000);
+    await pick(c, ["Blue"]);
+    await c.runtime.whenIdle();
+    expect(words(c)).toEqual([envelope(reply(0, "Blue"))]);
+    expect(c.of("turnEnded").map(({ summary }) => summary)).toEqual(["painted"]);
+  }, 30_000);
+
+  test("a card outlives a conversation that was full", async () => {
+    const steps: Step[] = [asks(colour), { full: true }, { say: "a summary" }, { say: "meanwhile" }, { say: "painted" }];
+    const c = codex((_, index) => steps[index] ?? { say: "painted" }, undefined, newest);
+    await c.runtime.start("go");
+    await isWaiting(c);
+    expect(c.of("questionResolved")).toEqual([]);
+    await pick(c, ["Blue"]);
+    await c.runtime.whenIdle();
+    expect(humanWords(c.model.requests.at(-1)).at(-1)).toBe(envelope(reply(0, "Blue")));
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 30_000);
+
+  test("a card whose turn failed is closed", async () => {
+    const c = codex([asks(colour), { fail: 400 }], undefined, newest);
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(c.of("questionResolved")).toMatchObject([{ stopped: true }]);
+    expect(c.of("failure")).toHaveLength(1);
+  }, 30_000);
 });

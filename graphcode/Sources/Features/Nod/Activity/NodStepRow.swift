@@ -167,7 +167,7 @@ struct NodStepRow: View {
     case .sent(let sent):
       if sent.mail.isUnconfirmed == true {
         Text("Not confirmed, it may not have arrived")
-          .font(NodTokens.Typography.hint.scaledFont).foregroundStyle(NodStyle.attentionInk)
+          .font(NodTokens.Typography.hint.scaledFont).foregroundStyle(NodStyle.failed)
       }
       prose([AttributedString(sent.mail.text)])
     default:

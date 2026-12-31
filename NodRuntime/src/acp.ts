@@ -24,6 +24,10 @@ export interface AcpTurn {
   steps: Map<string, string>;
   /** When the first command was approved, which is when the agent may have started one. */
   commandsSince?: number;
+  /** The agent has answered every prompt, and only what Nod does afterwards is left. */
+  isAnswered: boolean;
+  stopped: ReturnType<typeof Promise.withResolvers<void>>;
+  over: ReturnType<typeof Promise.withResolvers<void>>;
 }
 
 /** An engine that speaks the Agent Client Protocol: turns, steps and stopping. What asks for approval is up to each. */
@@ -67,15 +71,15 @@ export abstract class AcpEngine extends InstalledEngine {
   // MARK: Turns
 
   protected turn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
-    return this.run(callbacks, promptBlocks(text, attachments, this.start_.cwd));
+    return this.run(callbacks, promptBlocks(text, attachments, this.start_.cwd), false, text);
   }
 
-  protected run(callbacks: TurnCallbacks, prompt: Params[], isCompacting = false): Promise<TurnResult> {
+  protected run(callbacks: TurnCallbacks, prompt: Params[], isCompacting = false, text?: string): Promise<TurnResult> {
     return new Promise((resolve) => {
-      const turn: AcpTurn = { callbacks, lastMessage: "", isInterrupted: false, isCompacting, prompts: [], steps: new Map() };
+      const turn: AcpTurn = { callbacks, lastMessage: "", isInterrupted: false, isCompacting, prompts: [], steps: new Map(), isAnswered: false, stopped: Promise.withResolvers(), over: Promise.withResolvers() };
       this.active = turn;
       this.finishing = resolve;
-      this.say(turn, prompt);
+      this.say(turn, prompt, text);
       void this.follow(turn);
     });
   }
@@ -88,9 +92,14 @@ export abstract class AcpEngine extends InstalledEngine {
   /** Before the turn may end: what is said here is still part of it. */
   protected answered(_turn: AcpTurn, _reply: Params, _isLast: boolean): void {}
 
-  protected say(turn: AcpTurn, prompt: Params[]): void {
+  /** Whether this error says that the agent never got the message. */
+  protected isRefused(_error: unknown): boolean {
+    return false;
+  }
+
+  protected say(turn: AcpTurn, prompt: Params[], text?: string): void {
     const reply = this.send(prompt);
-    reply.catch(() => {});
+    reply.catch((error) => text !== undefined && turn.callbacks.notTaken?.(text, this.isRefused(error)));
     turn.prompts.push(reply);
   }
 
@@ -106,6 +115,7 @@ export abstract class AcpEngine extends InstalledEngine {
     } catch (error) {
       if (!turn.isInterrupted) failure = await this.explain(error as Error);
     }
+    turn.isAnswered = true;
     if (this.active !== turn) return;
     await this.settle().catch(() => {});
     if (this.active === turn) this.finish(failure);
@@ -116,6 +126,7 @@ export abstract class AcpEngine extends InstalledEngine {
     if (!turn) return;
     this.closeMessage(turn);
     this.active = undefined;
+    turn.over.resolve();
     for (const id of turn.steps.keys()) turn.callbacks.toolResult(id, "error", turn.isInterrupted ? "stopped" : "not finished");
     const why = turn.failure ?? failure;
     this.finishing?.({ lastMessage: turn.lastMessage, ...(why ? { failure: why } : {}), interrupted: turn.isInterrupted });
@@ -131,11 +142,12 @@ export abstract class AcpEngine extends InstalledEngine {
     const { rpc } = this;
     if (!turn || !rpc || turn.isInterrupted) return;
     turn.isInterrupted = true;
+    turn.stopped.resolve();
     // A stop that comes before the agent has begun is lost on it.
     for (let tries = 0; tries < 10 && this.active === turn; tries++) {
-      rpc.notify("session/cancel", { sessionId: this.session });
-      await Promise.race([Promise.allSettled(turn.prompts), new Promise((resolve) => setTimeout(resolve, 500))]);
-      if (tries === 0 && turn.commandsSince && rpc.child.pid) await stopProcessesSince(turn.commandsSince, rpc.child.pid);
+      if (!turn.isAnswered) rpc.notify("session/cancel", { sessionId: this.session });
+      await Promise.race([turn.over.promise, new Promise((resolve) => setTimeout(resolve, 500))]);
+      if (tries === 0 && this.active === turn && turn.commandsSince && rpc.child.pid) await stopProcessesSince(turn.commandsSince, rpc.child.pid);
     }
     if (this.active !== turn || this.rpc !== rpc) return;
     this.lost();
@@ -154,7 +166,7 @@ export abstract class AcpEngine extends InstalledEngine {
   /** Passes on what the person said while the agent works. True when there was something. */
   protected steer(turn: AcpTurn): boolean {
     const text = turn.isInterrupted ? undefined : turn.callbacks.takeSteer();
-    if (text) this.say(turn, promptBlocks(text));
+    if (text) this.say(turn, promptBlocks(text), text);
     return Boolean(text);
   }
 
@@ -188,12 +200,12 @@ export abstract class AcpEngine extends InstalledEngine {
         if (update.status === "completed" || update.status === "failed") this.ended(turn, update);
         return;
       case "usage_update":
-        if (update.size) this.countContext(Math.min(1, update.used / update.size));
+        if (update.size) this.countContext(Math.min(1, update.used / update.size), update.size);
         return;
     }
   }
 
-  protected countContext(_used: number): void {}
+  protected countContext(_used: number, _size: number): void {}
 
   private closeMessage(turn: AcpTurn): void {
     if (turn.message) {

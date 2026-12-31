@@ -9,6 +9,10 @@ export interface Past {
   endMark?: string;
   /** What the last process spent. */
   costUSD: number;
+  /** The newest `contextNeeds` of this conversation. */
+  contextNeeds?: number;
+  /** Proposed, and nothing came of it yet. */
+  openPlan?: { id: string; version: number };
 }
 
 const MOST_WORDS = 60_000;
@@ -16,7 +20,7 @@ const MOST_REQUESTS = 20_000;
 const MOST_OF_ONE = 5_000;
 const MOST_FILES = 100;
 
-const kept = new Set<NodEvent["type"]>(["turnStarted", "turnEnded", "rewound", "compacted", "sessionStarted", "usage"]);
+const kept = new Set<NodEvent["type"]>(["turnStarted", "turnEnded", "rewound", "compacted", "sessionStarted", "usage", "planProposed", "planResolved"]);
 const edits = new Set<NodEvent["type"]>(["hunkStaged", "hunkResolved"]);
 const queueing = new Set<NodEvent["type"]>(["sessionStarted", "turnStarted", "turnEnded", "userMessage", "queueChanged"]);
 const spoken = new Set<NodEvent["type"]>(["turnStarted", "rewound", "userMessage", "assistantText"]);
@@ -29,6 +33,13 @@ export function readPast(path: string): Past {
     switch (event.type) {
       case "turnStarted":
         past.lastTurn = Math.max(past.lastTurn, event.turn);
+        past.openPlan = undefined;
+        break;
+      case "planProposed":
+        past.openPlan = { id: event.planID, version: event.version ?? 1 };
+        break;
+      case "planResolved":
+        past.openPlan = undefined;
         break;
       case "turnEnded":
         if (event.mark !== undefined) past.marks.set(event.turn, event.mark);
@@ -43,12 +54,16 @@ export function readPast(path: string): Past {
         break;
       case "sessionStarted":
         // The marks before this name places in a conversation another provider holds.
-        if (engine && engine !== event.engine) past.marks.clear();
+        if ((engine && engine !== event.engine) || !event.resumed) {
+          past.marks.clear();
+          past.contextNeeds = undefined;
+        }
         engine = event.engine;
         past.costUSD = 0;
         break;
       case "usage":
         past.costUSD = event.costUSD ?? past.costUSD;
+        past.contextNeeds = event.contextNeeds;
         break;
     }
   });
@@ -75,6 +90,15 @@ export function isUnanswered(path: string, conversationID: string): boolean {
     isRewound = event.type === "rewound";
   });
   return isBegun && !isAnswered;
+}
+
+/** The newest failure, if no session has started after it. */
+export function failureSinceStart(path: string): string | undefined {
+  let message: string | undefined;
+  eachRecord<NodEvent>(path, new Set(["failure", "sessionStarted"]), (event) => {
+    message = event.type === "failure" ? event.message : undefined;
+  });
+  return message;
 }
 
 interface Said {
@@ -190,6 +214,9 @@ function queueHistory(path: string): { withdrawn: Set<string>; changed: Map<stri
         break;
       case "queueChanged": {
         const left = new Set(event.items.map(({ id }) => id));
+        // These go along in a turn with the first one.
+        const joined = new Set(event.forPerson?.map(({ id }) => id));
+        queue = queue.filter((id) => !joined.has(id));
         // The first one may have left the queue for a turn that is logged only once its engine is awake.
         for (const id of isBusy ? queue : queue.slice(1)) if (!left.has(id)) withdrawn.add(id);
         for (const { id, text } of event.items) changed.set(id, text);

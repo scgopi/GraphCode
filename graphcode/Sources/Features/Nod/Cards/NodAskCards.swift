@@ -412,6 +412,16 @@ struct NodAnsweredLines: View {
     case .question(let card):
       if card.isDropped || card.resolved?.stopped == true {
         NodSettledLine("clock", Text("No answer needed, the turn was stopped"))
+      } else if card.isUnasked {
+        VStack(alignment: .leading, spacing: 0) {
+          ForEach(card.asked.questions, id: \.id) { question in
+            NodSettledLine(
+              "questionmark",
+              Text(question.text + " ")
+                + Text("Nobody was asked, Nod decides")
+                .fontWeight(.semibold).foregroundStyle(NodStyle.ink))
+          }
+        }
       } else {
         VStack(alignment: .leading, spacing: 0) {
           ForEach(card.asked.questions, id: \.id) { question in
@@ -419,7 +429,11 @@ struct NodAnsweredLines: View {
             NodSettledLine(
               "checkmark",
               Text(question.text + " ")
-                + Text(answer?.choices.joined(separator: ", ") ?? "Nod decides")
+                + Text(
+                  card.resolved?.inChat == true
+                    ? "Answered in your message"
+                    : answer?.choices.joined(separator: ", ") ?? "Nod decides"
+                )
                 .fontWeight(.semibold).foregroundStyle(NodStyle.ink))
           }
         }
@@ -432,6 +446,10 @@ struct NodAnsweredLines: View {
   private func conflict(_ card: NodTranscript.ConflictCard) -> NodSettledLine {
     let file = Text.nodCode((card.asked.file as NSString).lastPathComponent)
     let other = NodConflictCardView.other(card.asked)
+    if card.isInChat {
+      return NodSettledLine(
+        "xmark", Text("Not changed, you sent a message instead: ") + file)
+    }
     switch card.decision {
     case .wait: return NodSettledLine("clock", Text("Waited for \(other) to finish with \(file)"))
     case .change: return NodSettledLine("checkmark", Text("Changed \(file) beside \(other)"))

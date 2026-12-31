@@ -1,3 +1,4 @@
+import { expect } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,8 @@ type Of<T extends NodEventRecord["type"]> = Extract<NodEventRecord, { type: T }>
 
 export interface Person {
   permission?: (ask: Of<"permissionAsked">) => NodPermissionDecision | undefined;
+  /** Right after that answer. A message sent before it closes the card. */
+  afterPermission?: () => unknown;
   hunk?: (hunk: Of<"hunkStaged">) => NodHunkDecision | undefined;
 }
 
@@ -33,6 +36,7 @@ export function chat(engine: Engine, person: Person = {}, options: Partial<Omit<
       if (record.type === "permissionAsked") {
         const decision = (person.permission ?? (() => "deny"))(record);
         if (decision) void runtime.handle({ type: "resolvePermission", askID: record.askID, decision });
+        if (decision) person.afterPermission?.();
       }
       if (record.type === "hunkStaged") {
         const decision = (person.hunk ?? (() => "reject"))(record);
@@ -62,10 +66,17 @@ export function chat(engine: Engine, person: Person = {}, options: Partial<Omit<
     has: (name: string) => existsSync(path(name)),
     read: (name: string) => readFileSync(path(name), "utf8"),
     async say(text: string) {
-      runtime.send(text, "queue");
+      runtime.send(text, "steer");
       await runtime.whenIdle();
     },
   };
+}
+
+/** Mail of another loop while a card is open. */
+export async function mailAnswersNothing({ runtime, of }: Pick<ReturnType<typeof chat>, "runtime" | "of">) {
+  runtime.send("[graphcode] letter: yes", "steer");
+  await Bun.sleep(100);
+  expect([...of("questionResolved"), ...of("permissionResolved")]).toEqual([]);
 }
 
 /** Settings the test changes while the chat goes on. */

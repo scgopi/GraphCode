@@ -41,7 +41,7 @@ struct NodMessageListTests {
 
   private func input(_ log: NodLog) -> NodRowInput {
     NodRowInput(
-      transcript: log.transcript, showsCompacted: false, hasAfterTurn: false,
+      transcript: log.transcript, hasAfterTurn: false,
       style: NodMarkdownStyle())
   }
 
@@ -58,6 +58,15 @@ struct NodMessageListTests {
   }
 
   private var place: CGFloat { controller.scroll.contentView.bounds.minY }
+  /// How far each row that is in view stands from the top of the window. `place` also changes when
+  /// a row out of sight is measured, which nobody sees.
+  private var onScreen: [String: CGFloat] {
+    let visible = controller.table.rows(in: controller.scroll.contentView.bounds)
+    return Dictionary(
+      uniqueKeysWithValues: (visible.lowerBound..<visible.upperBound).map { index in
+        (controller.rows[index].id, controller.table.rect(ofRow: index).minY - place)
+      })
+  }
   private var distanceToEnd: CGFloat {
     controller.table.frame.height + controller.scroll.contentInsets.bottom
       - controller.scroll.contentView.bounds.maxY
@@ -79,6 +88,65 @@ struct NodMessageListTests {
     controller.table.enumerateAvailableRowViews { _, _ in views += 1 }
     #expect(views < 60)
     #expect(model.isAtBottom)
+  }
+
+  // MARK: A chat that was shortened
+
+  private func words(_ rows: [NodRow]) -> String { rows.map { "\($0.id) \($0.content)" }.joined() }
+
+  @Test
+  func aShortenedChatLooksAsBefore() {
+    var log = chat(turns: 40)
+    let before = NodRowBuilder().allRows(input(log))
+    log.add("compacted", ["fromTurn": 1, "throughTurn": 39])
+    let after = NodRowBuilder().allRows(input(log))
+    #expect(after.map(\.id) == before.map(\.id))
+    #expect(after.first?.id == "1.prompt")
+    let reopened = NodRowBuilder()
+    _ = reopened.update(input(log), lastTurns: 24)
+    #expect(reopened.update(input(log)).rows.first?.id == "1.prompt")
+    #expect(!words(after).lowercased().contains("shorten"))
+    #expect(!words(after).lowercased().contains("compact"))
+  }
+
+  @Test
+  func onlyATypedCompactIsAnswered() {
+    var log = chat(turns: 3)
+    let builder = NodRowBuilder()
+    let before = builder.allRows(input(log))
+    log.add("compacted", ["fromTurn": 1, "throughTurn": 2, "isAsked": true])
+    let added = builder.allRows(input(log)).filter { row in !before.contains { $0.id == row.id } }
+    #expect(added.map(\.id) == ["3.compacted"])
+  }
+
+  @Test(arguments: [true, false])
+  func nothingMovesWhenTheChatIsShortened(isAtEnd: Bool) async throws {
+    var log = chat(turns: 300)
+    controller.submit(input(log))
+    #expect(await eventually { shows(turns: 300) && abs(distanceToEnd) < 1 })
+    if !isAtEnd {
+      scroll(to: 9_000)
+      #expect(await eventually { !model.isAtBottom })
+    }
+    try await Task.sleep(for: .milliseconds(300))
+    let (rows, seen) = (controller.rows.map(\.id), onScreen)
+    #expect(!seen.isEmpty)
+    log.add("compacted", ["fromTurn": 1, "throughTurn": 299])
+    controller.submit(input(log))
+    var moved: [String: CGFloat] = [:]
+    for _ in 0..<50 {
+      try await Task.sleep(for: .milliseconds(10))
+      controller.table.layoutSubtreeIfNeeded()
+      for (row, top) in seen {
+        let index = controller.rows.firstIndex { $0.id == row }
+        let now = index.map { controller.table.rect(ofRow: $0).minY - self.place }
+        let distance = now.map { $0 - top } ?? .infinity
+        if abs(distance) >= 1 { moved[row] = distance }
+      }
+    }
+    #expect(moved.isEmpty, "rows that moved on screen, and how far")
+    #expect(controller.rows.map(\.id) == rows)
+    #expect(model.isAtBottom == isAtEnd)
   }
 
   @Test

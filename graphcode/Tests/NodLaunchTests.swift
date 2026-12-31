@@ -96,7 +96,7 @@ struct NodSessionFoldTests {
   }
 
   @Test
-  func failuresAreNeedsYouExceptAFullContext() {
+  func failuresAreNeedsYou() {
     func presence(after kind: NodFailureKind) -> Presence? {
       NodSessionFold(
         records: records([
@@ -109,7 +109,7 @@ struct NodSessionFoldTests {
     #expect(presence(after: .spendCap) == .awaitingInput)
     #expect(presence(after: .permissionUnavailable) == .awaitingInput)
     #expect(presence(after: .engineError) == .awaitingInput)
-    #expect(presence(after: .contextFull) == .busy)
+    #expect(presence(after: .contextFull) == .awaitingInput)
 
     let resumed = NodSessionFold(
       records: records([
@@ -195,9 +195,9 @@ struct NodSessionLogTests {
     }
     data.append(Data(#"{"v":1,"seq":3,"at":"2026-"#.utf8))
     try data.write(to: url)
-    let read = NodSessionLog.records(inLogAt: url)
-    #expect(read.map(\.seq) == [1, 2])
-    #expect(NodSessionFold(records: read).presence == .busy)
+    let fold = NodSessionLog.fold(ofLogAt: url)
+    #expect(fold.lastSeq == 2)
+    #expect(fold.presence == .busy)
   }
 
   @Test
@@ -311,7 +311,7 @@ struct NodLaunchArgumentTests {
     let state = NodRuntimeLocator.stateDirectory(forNodeID: nodeID).path
     #expect(
       script.hasPrefix(
-        "exec env NOD_NODE_ID=\"\(nodeID.uuidString)\" NOD_STATE=\"\(state)\" "
+        "exec env NOD_CONTEXT=\"\" NOD_NODE_ID=\"\(nodeID.uuidString)\" NOD_STATE=\"\(state)\" "
           + "/Apps/GraphCode.app/bin/graphcode-nod "))
     let argv = Array(arguments.dropFirst(9))
     #expect(
@@ -348,6 +348,7 @@ struct NodLaunchArgumentTests {
         == [
           "NOD_STATE": NodRuntimeLocator.stateDirectory(forNodeID: nodeID).path,
           "NOD_NODE_ID": nodeID.uuidString, "NOD_PROJECT_PATH": "/p",
+          "NOD_CONTEXT": "",
         ])
   }
 
@@ -556,6 +557,20 @@ struct NodControlClientTests {
       let line = try #require(server.received())
       let command = try NodProtocol.makeDecoder().decode(NodCommand.self, from: Data(line.utf8))
       #expect(command == .send(.init(text: "ship it", delivery: .queue)))
+    }
+
+    /// A chat that took the message and ended before it answered already has it.
+    @Test(arguments: [
+      ("", MessageDelivery.maybeTyped), (#"{"ok":false,"error":"full"}"# + "\n", .notTyped),
+    ])
+    func aLostAnswerIsNoRefusal(reply: String, delivery: MessageDelivery) async throws {
+      let path = "/tmp/nod-\(UUID().uuidString.prefix(8)).sock"
+      let node = LoopNode(title: "Chat", loopType: .sketch, backend: .nod)
+      #expect(await NodSessionLog.deliver("ship it", to: node, socketPath: path) == nil)
+      let server = try OneShotUnixServer(path: path, reply: reply)
+      defer { server.close() }
+      #expect(await NodSessionLog.deliver("ship it", to: node, socketPath: path) == delivery)
+      #expect(server.received()?.contains("ship it") == true)
     }
   #endif
 }

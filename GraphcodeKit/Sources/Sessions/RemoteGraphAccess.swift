@@ -380,6 +380,7 @@ public enum RemoteGraphAccess {
     USAGE
       graphcode projects
       graphcode status <project-path>
+      graphcode models <project-path> [--json]   providers and model ids a Nod loop can run on
       graphcode node create <project-path> --title <t> --type <turn|goal|time|composite> [options]
       graphcode node stop <project-path> <node-id>
       graphcode node restart <project-path> <node-id>  kill its session, resume it in place
@@ -412,9 +413,13 @@ public enum RemoteGraphAccess {
       --goal <text>          required for --type goal
       --predicate <cmd>      optional stop condition for --type goal (exit 0 = met)
       --prompt <text>        required for --type time or turn; a time loop's cadence
-                             goes inside it (/loop 1h ...)
-      --backend <name>       claudeCode | copilotCLI | codex | openCode | pi | antigravity
-      --model <tier>         fast | standard | capable
+                             goes inside it (/loop 1h ...). A main loop with one
+                             starts at once, without one it waits to be opened
+      --backend <name>       claudeCode | copilotCLI | codex | openCode | pi | antigravity | nod
+      --model <tier>         fast | standard | capable. With --backend nod also an exact
+                             id from `graphcode models`
+      --provider <name>      with --backend nod: claude | copilot | codex | antigravity
+      --level <level>        with --backend nod: low | medium | high | xhigh | max
       --metric <cmd>         performance measure; last stdout line must be a number
       --direction <d>        minimize | maximize (default: maximize)
 
@@ -655,13 +660,13 @@ public enum RemoteGraphAccess {
                         return found
                 elif key == "errorOccurred":
                     if not self.is_told:
-                        fail(value["_0"])
+                        fail(self.worded(value["_0"]))
                 elif value["id"] == reply_id:
                     outcome = value["_1"]
                     if "received" in outcome:
                         self.is_told = True
                     elif "refused" in outcome:
-                        fail(outcome["refused"]["_0"],
+                        fail(self.worded(outcome["refused"]["_0"]),
                              EXIT_AMBIGUOUS if outcome["refused"].get("isUnknown")
                              else EXIT_USAGE)
                     else:
@@ -671,6 +676,12 @@ public enum RemoteGraphAccess {
                             found = found or {"_0": self.graph}
                             found["_0"]["waitsForHost"] = outcome["accepted"].get("waitsForHost")
                         return found
+
+        too_old = None
+
+        def worded(self, reason):
+            return self.too_old if self.too_old and reason.startswith("unrecognized command") \
+                else reason
 
         def open_project(self, path):
             self.graph = self.ask({"openProject": {"path": path}})["_0"]
@@ -1155,6 +1166,8 @@ public enum RemoteGraphAccess {
             draft["triggerPrompt"] = flags["prompt"]
             if loop_type in ("turnBased", "sketch"):
                 draft["firstInstruction"] = flags["prompt"]
+            if loop_type == "sketch":
+                draft["startsAtOnce"] = True
         if flags.get("goal"):
             direction = flags.get("direction", "maximize")
             if direction not in ("minimize", "maximize"):
@@ -1168,17 +1181,80 @@ public enum RemoteGraphAccess {
             draft["goal"] = goal
         if flags.get("backend"):
             if flags["backend"] not in ("claudeCode", "copilotCLI", "codex", "openCode", "pi",
-                                         "antigravity"):
+                                         "antigravity", "nod"):
                 fail("invalid value for --backend: %s" % flags["backend"])
             draft["backend"] = flags["backend"]
+        is_nod = draft.get("backend") == "nod"
+        for flag in ("provider", "level"):
+            if flag in flags and not is_nod:
+                fail("--%s is only for loops with GraphCode Nod: add --backend nod" % flag)
+            if flag in flags and not flags[flag]:
+                fail("missing a value for --%s" % flag)
         if flags.get("model"):
-            if flags["model"] not in ("fast", "standard", "capable"):
+            if flags["model"] in ("fast", "standard", "capable"):
+                draft["modelTier"] = flags["model"]
+            elif not is_nod:
                 fail("invalid value for --model: %s" % flags["model"])
-            draft["modelTier"] = flags["model"]
         creator = self_node_id()
         if creator:
             draft["createdBy"] = creator
         return draft
+
+
+    def nod_wish(flags, draft):
+        if draft.get("backend") != "nod":
+            return None
+        exact = flags.get("model") and "modelTier" not in draft
+        if not (exact or flags.get("provider") or flags.get("level")):
+            return None
+        wish = {"loopType": draft["loopType"]}
+        for name in ("provider", "model", "level"):
+            if flags.get(name):
+                wish[name] = flags[name]
+        return wish
+
+
+    def nod_models(project, wish=None):
+        daemon = Daemon()
+        project = resolve_project(daemon, project)
+        daemon.open_project(project)
+        request = {"projectPath": project}
+        if wish:
+            request["wish"] = wish
+        daemon.too_old = ("this graphcoded is too old to choose a provider, an exact model or a "
+                          "level. Update GraphCode. Nothing was created")
+        return daemon.ask({"nodModels": request}, "nodModels")["_0"]
+
+
+    def render_models(answer):
+        lines = []
+        for provider in answer["providers"]:
+            signed_in = {True: "signed in", False: "not signed in"}.get(
+                provider.get("isSignedIn"), "sign-in unknown")
+            notes = ["default"] if provider["isDefault"] else []
+            notes.append(provider.get("problem") or signed_in)
+            lines.append("%s  %s (%s)" % (provider["id"], provider["name"], ", ".join(notes)))
+            if provider.get("note"):
+                lines.append("  " + provider["note"])
+            for model in provider["models"]:
+                levels = model.get("levels")
+                lines.append("  %s%s" % (
+                    model["id"], "  [%s]" % " ".join(levels) if levels else ""))
+            for model in provider.get("switchedOff") or []:
+                lines.append("  %s  (switched off for your account)" % model["id"])
+        return "\n".join(lines)
+
+
+    def choose_model(project, draft, wish):
+        answer = nod_models(project, wish)
+        if answer.get("refusal"):
+            fail("node creation refused: %s" % answer["refusal"])
+        if not answer.get("pick"):
+            fail("graphcoded named no model")
+        for warning in answer.get("warnings") or []:
+            sys.stderr.write("graphcode: %s\n" % warning)
+        draft["nodPick"] = answer["pick"]
+        draft.pop("modelTier", None)
 
 
     HELP_FLAGS = ("--help", "-h")
@@ -1366,6 +1442,16 @@ public enum RemoteGraphAccess {
                 fail("missing project-path")
             run_and_print(arguments[0])
             return
+        if verb == "models":
+            if not arguments or arguments[0].startswith("--"):
+                fail("missing project-path")
+            answer = nod_models(arguments[0])
+            if "--json" in arguments:
+                print(json.dumps(answer["providers"], indent=2, sort_keys=True,
+                                 ensure_ascii=False))
+            else:
+                print(render_models(answer))
+            return
         if verb in ("mail", "mailroom", "artifactory"):
             mailroom(arguments)
             return
@@ -1384,6 +1470,9 @@ public enum RemoteGraphAccess {
                 print(HELP)
                 return
             draft = make_draft(flags)
+            wish = nod_wish(flags, draft)
+            if wish:
+                choose_model(project, draft, wish)
             create = {"createNode": {"_0": draft}}
             if flags.get("into"):
                 into = parse_uuid(flags["into"], "--into")

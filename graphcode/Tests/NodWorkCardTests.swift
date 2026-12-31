@@ -45,6 +45,15 @@ extension NodLog {
     add("questionAsked", ["turn": turn, "askID": id, "questions": list])
   }
 
+  mutating func unasked(_ id: String, turn: Int, _ texts: [String]) {
+    let questions = texts.enumerated().map { index, text in
+      ["id": "q\(index)", "text": text, "multiple": false, "options": [["label": "Red"]]]
+        as [String: Any]
+    }
+    add(
+      "questionResolved", ["askID": id, "answers": [], "turn": turn, "unasked": questions])
+  }
+
   mutating func conflict(_ id: String, turn: Int, other: String = "main") {
     add(
       "conflictAsked",
@@ -178,6 +187,165 @@ struct NodPromptOfTurnTests {
     #expect(log.transcript.forPerson.map(\.id) == ["loop1"])
   }
 
+  /// One waiting message, as `queueChanged` names it.
+  private static func waiting(_ id: String, _ text: String) -> [String: Any] {
+    ["id": id, "text": text, "attachments": [], "held": false]
+  }
+
+  @Test(arguments: ["claude", "antigravity"])
+  func whatWasSentIsShownOnceWhereverItGoesAndNeverAsARow(engine: String) {
+    var log = NodLog(startingAt: Date())
+    log.session(engine: engine)
+    log.user("mine", id: "me1")
+    log.add("turnStarted", ["turn": 1, "origin": "user", "messageID": "me1"])
+    log.user("faster", id: "me2", delivery: "steer")
+    log.user(Self.mail, id: "loop1", delivery: "steer")
+    log.user("later", id: "row", delivery: "queue")
+    func shown() -> [String] {
+      let transcript = log.transcript
+      let inTurns = transcript.turns.flatMap { turn in
+        [turn.prompt?.id].compactMap(\.self) + turn.items.map(\.id)
+      }
+      return inTurns + transcript.forPerson.map(\.id)
+    }
+    #expect(shown() == ["me1", "steer:me2", "steer:loop1"])
+    #expect(log.transcript.queued.map(\.id) == ["row"])
+
+    let along = [Self.waiting("me2", "faster"), Self.waiting("loop1", Self.mail)]
+    log.add("queueChanged", ["items": [Self.waiting("row", "later")], "forPerson": along])
+    #expect(shown() == ["me1", "me2", "loop1"])
+    #expect(log.transcript.forPerson.allSatisfy { !log.transcript.isHeldBack($0) })
+    log.endTurn(1)
+    log.add("turnStarted", ["turn": 2, "origin": "queue", "messageID": "me2"])
+    #expect(shown() == ["me1", "me2", "steer:loop1"])
+    #expect(log.transcript.queued.map(\.id) == ["row"])
+    #expect(log.transcript.otherMessages(inTurn: 2) == 1)
+  }
+
+  @Test
+  func whatIsSentBetweenTwoTurnsIsNoRow() {
+    var log = NodLog(startingAt: Date())
+    log.session(engine: "claude")
+    log.user("while it opens", id: "me1", delivery: "steer")
+    #expect(log.transcript.queued.isEmpty)
+    #expect(log.transcript.forPerson.map(\.id) == ["me1"])
+    // Up to 0.1.94-beta5 a turn did not name its message.
+    log.add("turnStarted", ["turn": 1, "origin": "user"])
+    #expect(log.transcript.turns[0].prompt?.id == "me1")
+    #expect(log.transcript.forPerson.isEmpty)
+  }
+
+  @MainActor
+  @Test
+  func whatIsSentDuringAReviewSaysThatItWaits() {
+    var log = NodLog(startingAt: Date())
+    func waiting() -> [String] {
+      NodRowBuilder().allRows(
+        NodRowInput(transcript: log.transcript, hasAfterTurn: false, style: NodMarkdownStyle())
+      ).compactMap { row in
+        guard case .sent(let message, _, true) = row.content else { return nil }
+        return message.id
+      }
+    }
+    log.session()
+    log.user("go", id: "me1")
+    log.turn(1)
+    log.user("read", id: "me2", delivery: "steer")
+    log.tool("t1", turn: 1, tool: "Read", title: "Read a.swift")
+    log.user("before the edit is there", id: "me2b", delivery: "steer")
+    log.tool("t2", turn: 1, tool: "Edit", title: "Edit a.swift", status: nil)
+    log.tool("t3", turn: 1, tool: "Read", title: "Read, in the same step")
+    #expect(waiting() == [])
+    for id in ["h1", "h2"] {
+      log.hunk(id, turn: 1, file: "a.swift", header: "", diff: "+x", added: 1, removed: 0)
+    }
+    log.user("during", id: "me3", delivery: "steer")
+    log.add(
+      "userMessage",
+      [
+        "id": "loop1", "text": "[mail] hi", "delivery": "steer", "attachments": [],
+        "fromNodeID": UUID().uuidString,
+      ])
+    #expect(waiting() == ["me2b", "me3"])
+    log.add("hunkResolved", ["hunkID": "h1", "decision": "accept"])
+    #expect(waiting() == ["me2b", "me3"])
+    log.add("hunkResolved", ["hunkID": "h2", "decision": "accept"])
+    #expect(waiting() == [])
+    log.add("toolResult", ["callID": "t2", "status": "ok", "summary": ""])
+    log.hunk("h3", turn: 1, file: "b.swift", header: "", diff: "+y", added: 1, removed: 0)
+    #expect(waiting() == [])
+    log.user("again", id: "me4", delivery: "steer")
+    #expect(waiting() == ["me4"])
+    log.endTurn(1)
+    #expect(waiting() == [])
+  }
+
+  @MainActor
+  @Test
+  func whatBeginsTheNextTurnLooksSentAndStandsFirst() {
+    var log = NodLog(startingAt: Date())
+    log.session(engine: "claude")
+    log.user("go", id: "me1")
+    log.user("and this", id: "me2", delivery: "steer")
+    log.user("later", id: "row")
+    func looks(_ log: NodLog) -> [String] {
+      NodRowBuilder().allRows(
+        NodRowInput(
+          transcript: log.transcript, hasAfterTurn: false,
+          style: NodMarkdownStyle())
+      ).compactMap { row in
+        switch row.content {
+        case .sent(let message, _, _): return "sent \(message.id)"
+        case .queued(let message, _): return "row \(message.id)"
+        default: return nil
+        }
+      }
+    }
+    #expect(looks(log) == ["sent me1", "sent me2", "row row"])
+    log.add("queueChanged", ["items": [Self.waiting("me1", "go")]])
+    #expect(looks(log).contains("row me1"))
+  }
+
+  @Test(arguments: [
+    ("stopped", false), ("usedUp", true), ("failed", true), ("waitsForAnswer", true),
+  ])
+  func aStopIsNoReasonToSayThatAMessageWaits(reason: String, isSaid: Bool) {
+    var log = NodLog(startingAt: Date())
+    log.session(engine: "antigravity")
+    log.user(Self.mail, id: "loop1")
+    log.user("mine", id: "me1", delivery: "steer")
+    log.add(
+      "queueChanged",
+      [
+        "items": [], "waitsBecause": reason,
+        "forPerson": [Self.waiting("loop1", Self.mail), Self.waiting("me1", "mine")],
+      ])
+    #expect(log.transcript.forPerson.map { log.transcript.isHeldBack($0) } == [isSaid, false])
+  }
+
+  @Test(
+    arguments: [
+      ("usedUp", nil, "used up. Nod gets it when you write"),
+      ("usedUp", "2099-01-04T13:19:00Z", "when the plan is back"), ("stopped", nil, "write next"),
+      ("a newer reason", nil, "write next"),
+    ] as [(String, String?, String)])
+  func whatWaitsSaysWhenNodGetsIt(reason: String, until: String?, words: String) {
+    var log = NodLog(startingAt: Date())
+    log.session(engine: "antigravity")
+    log.user(Self.mail, id: "loop1")
+    #expect(log.transcript.whenWaitingMailGoes.contains("write next"))
+    let waiting: [String: Any] = [
+      "id": "loop1", "text": Self.mail, "attachments": [], "held": false,
+    ]
+    var changed: [String: Any] = ["items": [], "forPerson": [waiting], "waitsBecause": reason]
+    changed["waitsUntil"] = until
+    log.add("queueChanged", changed)
+    #expect(log.transcript.whenWaitingMailGoes.contains(words))
+    log.add("turnStarted", ["turn": 1, "origin": "mail", "messageID": "loop1"])
+    #expect(log.transcript.turns[0].prompt?.id == "loop1")
+    #expect(log.transcript.forPerson.isEmpty)
+  }
+
   @Test
   func whatWaitedOnAnotherProviderIsShownOnce() {
     var log = NodLog(startingAt: Date())
@@ -281,6 +449,33 @@ struct NodWorkTranscriptTests {
     #expect(ended.helpers.map(\.status) == [.done, .stopped])
   }
 
+  /// Nod can end while a message waits until the chat is shorter, and nothing of that turn was cut.
+  @Test(arguments: [true, false], [true, false])
+  func aTurnThatBeginsAgainAfterARestartIsThereOnce(hasWork: Bool, isEndLogged: Bool) {
+    var log = NodLog(startingAt: Date())
+    log.session()
+    log.user("go", id: "me1")
+    log.add("turnStarted", ["turn": 1, "origin": "user", "messageID": "me1"])
+    if hasWork { log.tool("t1", turn: 1, tool: "Read", title: "Read a.swift") }
+    if isEndLogged {
+      log.add(
+        "turnEnded",
+        [
+          "turn": 1, "filesChanged": 0, "added": 0, "removed": 0, "summary": "",
+          "stopped": true, "cut": true,
+        ])
+    }
+    log.session()
+    log.add(
+      "queueChanged",
+      ["items": [], "forPerson": [["id": "me1", "text": "go", "attachments": [], "held": false]]])
+    log.add("turnStarted", ["turn": 2, "origin": "user", "messageID": "me1"])
+    let turns = log.transcript.turns
+    #expect(turns.map(\.number) == (hasWork ? [1, 2] : [2]))
+    #expect(turns.last?.prompt?.text == "go")
+    #expect(turns.last?.isRunning == true)
+  }
+
   @Test
   func theOldestCardOfARunningTurnIsTheOneThatWaits() {
     var log = NodLog.working
@@ -291,6 +486,27 @@ struct NodWorkTranscriptTests {
     #expect(log.transcript.openCard?.id == "q1")
     log.add("questionResolved", ["askID": "q1", "answers": []])
     #expect(log.transcript.openCard == nil)
+  }
+
+  @Test
+  func aQuestionNobodyWasAskedIsALineOfItsOwnAndNeedsNobody() throws {
+    var log = NodLog.working
+    log.tool("a", turn: 1, tool: "Bash", title: "ls")
+    log.unasked("q1", turn: 1, ["Red or blue?"])
+    #expect(log.transcript.openCard == nil)
+    #expect(NodSessionFold(records: log.records).presence == .busy)
+    let turn = try #require(log.transcript.turns.last)
+    let lines = NodChatPresentation.blocks(for: turn).compactMap { block in
+      if case .item(.question(let card)) = block { return card } else { return nil }
+    }
+    #expect(lines.map(\.isUnasked) == [true])
+    #expect(lines.first?.asked.questions.map(\.text) == ["Red or blue?"])
+    log.endTurn(1)
+    guard case .question(let card) = log.transcript.turns.last?.items.last else {
+      Issue.record("no question")
+      return
+    }
+    #expect(!card.isDropped)
   }
 
   @Test
@@ -736,5 +952,45 @@ struct NodWorkCardTests {
     #expect(state.efforts.isEmpty)
     #expect(!state.offers("checkGoal"))
     #expect(!state.offers("editQueued"))
+  }
+}
+
+extension NodWorkCardTests {
+  @Test
+  func aMessageNamesTheCardsThatWereOnScreen() async {
+    var log = NodLog.working
+    log.options()
+    let sink = CommandSink()
+    let store = makeStore(log, sink: sink)
+    func add(_ change: (inout NodLog) -> Void) async {
+      let before = log.records.count
+      change(&log)
+      await store.send(.eventsReceived(Array(log.records.dropFirst(before))))
+    }
+    func say(_ text: String) async {
+      await store.send(.draftChanged(text))
+      await store.send(.returnPressed)
+      await store.receive(\.commandFinished)
+    }
+
+    await say("before")
+    await add {
+      $0.ask("a1", subject: "make", reason: "")
+      $0.question("q1", turn: 1, [("Which?", false, ["One", "Two"])])
+      $0.conflict("c1", turn: 1)
+    }
+    await say("all")
+    await store.send(.card(.queuedSendNow("m1")))
+    await store.receive(\.commandFinished)
+    await add { $0.add("permissionResolved", ["askID": "a1", "decision": "allowOnce"]) }
+    await say("two")
+
+    #expect(
+      await sink.commands == [
+        .send(.init(text: "before", delivery: .steer, openCards: [])),
+        .send(.init(text: "all", delivery: .steer, openCards: ["a1", "q1", "c1"])),
+        .sendQueuedNow(.init(id: "m1", openCards: ["a1", "q1", "c1"])),
+        .send(.init(text: "two", delivery: .steer, openCards: ["q1", "c1"])),
+      ])
   }
 }

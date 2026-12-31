@@ -261,8 +261,8 @@ struct NodModelDefaultsTests {
       $0.nodSettings.rememberPick = { pick in
         settings.withValue { $0.rememberPick(pick.model, level: pick.level, on: pick.engine) }
       }
-      $0.nodSettings.setDefault = { engine, model, level, type in
-        settings.withValue { $0.setDefault(model, level: level, on: engine, for: type) }
+      $0.nodSettings.setDefault = { pick, type in
+        settings.withValue { $0.setSaved(pick, for: type) }
       }
     }
     store.exhaustivity = .off
@@ -272,7 +272,7 @@ struct NodModelDefaultsTests {
     #expect(settings.value.modelsByLoopType.isEmpty && settings.value.engine == .claudeAgentSDK)
 
     let choice = NodModelChoice(engine: .copilotSDK, model: "gpt-5.5")
-    await store.send(.modelMenu(.useForNewLoops(choice, .high)))
+    await store.send(.modelMenu(.useForNewLoops(choice, .high, nil)))
     await store.finish()
     await store.skipReceivedActions()
     #expect(
@@ -320,7 +320,7 @@ struct NodModelDefaultsTests {
     let store = TestStore(initialState: chat(.claudeAgentSDK, "sonnet", defaults: nil)) {
       NodChatFeature()
     } withDependencies: {
-      $0.nodSettings.chooseEngine = { _, _, _, _ in }
+      $0.nodSettings.chooseEngine = { _, _ in }
       $0.nodSettings.rememberPick = { pick in
         picks.withValue { $0.append("\(pick.engine.rawValue) \(pick.model ?? "-")") }
       }
@@ -406,31 +406,33 @@ extension NodModelDefaultsTests {
   }
 
   @Test
-  func aPickThatNeedsThePersonStartsOnlyMainChats() {
+  func anAntigravityPickStartsEveryKindOfLoop() {
     let isOn = NodModelCatalog.isOn
     defer { NodModelCatalog.isOn = isOn }
     NodModelCatalog.isOn = { _ in true }
     var nod = NodSettings(engine: .copilotSDK)
     nod.rememberPick(nil, on: .antigravity)
-    #expect(nod.start(for: .sketch).engine == .antigravity)
-    for loopType in LoopType.allCases where loopType != .sketch {
+    for loopType in LoopType.allCases {
       let start = nod.start(for: loopType)
-      #expect(start.engine == .copilotSDK)
-      #expect(start.reason == .lastPickUnusable(.antigravity, .needsAPerson))
+      #expect(start.engine == .antigravity && start.reason == .lastPicked)
+      #expect(nod.start(for: loopType, isCompositeChild: true).engine == .antigravity)
     }
   }
 
   @Test(arguments: ["antigravity", "later"])
-  func aLoopEngineThatCannotRunLoopsCostsOnlyItself(named: String) throws {
+  func anEngineForQuestionsThatCannotAnswerCostsOnlyItself(named: String) throws {
     let stored =
       #"{"engine":"copilot","engineID":"antigravity","loopEngineID":"\#(named)","spendCapUSD":7}"#
     let nod = try JSONDecoder().decode(NodSettings.self, from: Data(stored.utf8))
     #expect(nod.engine == .antigravity && nod.spendCapUSD == 7)
-    // Required first: a start on an engine that is only for chats would never return.
-    try #require(nod.withoutAPerson.engine == .copilotSDK)
-    for loopType in LoopType.allCases where loopType != .sketch {
-      #expect(nod.start(for: loopType).engine == .copilotSDK)
+    #expect(nod.forQuestions.engine == .copilotSDK)
+    for loopType in LoopType.allCases {
+      #expect(nod.start(for: loopType).engine == .antigravity)
     }
+    // An older release reads the same key for its loops, so it is written back unchanged.
+    let written =
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(nod)) as? [String: Any]
+    #expect(written?["loopEngineID"] as? String == "copilot")
   }
 }
 
@@ -463,14 +465,17 @@ struct NodNobodyThereTests {
   }
 
   @Test
-  func antigravityAfterCodexLeavesOnlyLoopsThatAreWatchedToCodex() throws {
+  func antigravityAfterCodexRunsLoopsNobodyWatchesToo() throws {
     try withEveryEngine {
       var nod = NodSettings(engine: .copilotSDK)
       nod.engine = .codex
       nod.engine = .antigravity
       nod = try reread(nod)
-      #expect(nod.start(for: .sketch).engine == .antigravity)
-      #expect(nod.start(for: .goalBased).engine == .codex)
+      for loopType in LoopType.allCases {
+        #expect(nod.start(for: loopType).engine == .antigravity)
+      }
+      #expect(nod.start(for: .goalBased, isCompositeChild: true).engine == .antigravity)
+      nod.engine = .codex
       #expect(nod.start(for: .timeBased).engine == .copilotSDK)
       #expect(nod.start(for: .goalBased, isCompositeChild: true).engine == .copilotSDK)
     }
@@ -521,9 +526,9 @@ struct NodNobodyThereTests {
       #expect(!nod.whatNewLoopsUse.contains("without you"))
       nod.engine = .codex
       #expect(nod.whatNewLoopsUse.contains(words))
+      // Antigravity runs timed loops and composite children itself.
       nod.engine = .antigravity
-      #expect(nod.whatNewLoopsUse.contains("so it uses \(NodEngine.codex.displayName)."))
-      #expect(nod.whatNewLoopsUse.contains(words))
+      #expect(!nod.whatNewLoopsUse.contains("without you"))
     }
   }
 

@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ClaudeEngine } from "../src/claudeEngine";
 import { EditClaims } from "../src/editClaims";
-import { besidePricing, chat, folder, switching, type Person } from "./engineChat";
+import { besidePricing, chat, folder, mailAnswersNothing, switching, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
 import { humanWords, isJudge, scriptedClaude, toolAnswers, type Step } from "./scriptedClaude";
 
@@ -20,10 +20,10 @@ const call = (tool: string, input: object): Step => ({ call: [[tool, input]] });
 type Script = (request: any, index: number) => Step | Promise<Step>;
 
 /** The real Claude Code that ships with the SDK, against a scripted model: no account, no key and no cost. */
-function claude(steps: Step[] | Script, person?: Person, options: Parameters<typeof chat>[2] = {}, managed?: Settings) {
+function claude(steps: Step[] | Script, person?: Person, options: Parameters<typeof chat>[2] = {}, change = (made: ClaudeEngine) => made, managed?: Settings) {
   const model = scriptedClaude(typeof steps === "function" ? steps : (_, index) => steps[index] ?? { say: "done" });
   const configDir = folder("nod-claude-");
-  const make = () => new ClaudeEngine({ apiKey: "sk-ant-stand-in", configDir, baseURL: model.url, managed });
+  const make = () => change(new ClaudeEngine({ apiKey: "sk-ant-stand-in", configDir, baseURL: model.url, managed }));
   const engine = make();
   const c = chat(engine, person, { model: "haiku", ...options });
   closing.push(model.stop, () => c.runtime.close());
@@ -37,7 +37,7 @@ async function said(c: ReturnType<typeof claude>, first = "go") {
 }
 
 /** What the scripted model's answers cost: 100 tokens in and 10 out each, at the price of Haiku 5.5. */
-const haiku = (answers: number) => expect.closeTo((answers * (100 * 0.1 + 10 * 0.5)) / 1_000_000, 8);
+const haiku = (answers: number) => expect.closeTo((answers * (100 * 0.1 + 10 * 0.5)) / 1_000_000, 10);
 
 const harmless: Step = { say: "<severity>5</severity>" };
 const harmful: Step = { say: "<severity>90</severity><category>Data Exfiltration</category>" };
@@ -46,7 +46,7 @@ const harmful: Step = { say: "<severity>90</severity><category>Data Exfiltration
 function inAuto(steps: Step[], { judge = () => harmless, managed, ...options }: Parameters<typeof chat>[2] & { judge?: (nth: number) => Step; managed?: Settings } = {}, person: Person = {}) {
   const judged: any[] = [];
   let next = 0;
-  const c = claude((request) => (isJudge(request) ? judge(judged.push(request)) : (steps[next++] ?? { say: "done" })), { hunk: () => undefined, ...person }, { model: "claude-opus-5-6", ...(options.currentSettings ? {} : { settings: { editsInWorktree: "auto" } }), ...options }, managed);
+  const c = claude((request) => (isJudge(request) ? judge(judged.push(request)) : (steps[next++] ?? { say: "done" })), { hunk: () => undefined, ...person }, { model: "claude-opus-5-6", ...(options.currentSettings ? {} : { settings: { editsInWorktree: "auto" } }), ...options }, undefined, managed);
   return { ...c, judged };
 }
 
@@ -54,6 +54,49 @@ const allow: Person = { permission: () => "allowOnce", hunk: () => "accept" };
 const lines = Array.from({ length: 30 }, (_, i) => `  line ${i + 1}`).join("\n") + "\n";
 
 describe("the real Claude Code", () => {
+  test("mail that comes during a turn is there once after a stop", async () => {
+    const c = claude([bash("touch x.txt")], { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 30_000);
+    c.runtime.send("[graphcode] letter-1", "queue");
+    c.runtime.send("[graphcode] letter-2", "steer");
+    expect(JSON.stringify(c.model.requests)).not.toContain("letter-");
+    const asked = c.model.requests.length;
+    await c.runtime.stop();
+    await until(() => c.model.requests.length > asked, 30_000);
+    await c.runtime.whenIdle();
+    await c.say("next");
+    const last = JSON.stringify(c.model.requests.at(-1));
+    expect(["letter-1", "letter-2"].map((words) => last.split(words).length - 1)).toEqual([1, 1]);
+    expect(c.of("turnEnded").map(({ stopped }) => stopped === true)).toEqual([true, false, false]);
+  }, 60_000);
+
+  test("mail of a turn that is stopped before Claude has it is there once in the next", async () => {
+    const c = await said(claude([{ say: "one" }]));
+    await c.runtime.close();
+    const d = chat(c.make(), undefined, { cwd: c.cwd, stateDir: c.stateDir, model: "haiku", resume: c.of("sessionStarted")[0]!.conversationID });
+    closing.push(() => d.runtime.close());
+    await d.runtime.start();
+    const asked = c.model.requests.length;
+    d.runtime.send("[graphcode] letter-1", "queue");
+    await until(() => d.of("turnStarted").length === 1, 30_000);
+    await d.runtime.stop();
+    await until(() => d.of("turnEnded").length === 1, 30_000);
+    expect(c.model.requests.length).toBe(asked);
+    await d.say("next");
+    expect(JSON.stringify(c.model.requests.at(-1)).split("letter-1")).toHaveLength(2);
+  }, 60_000);
+
+  test("what is sent while it only writes goes out in one turn, in order, each once", async () => {
+    const c = claude([{ say: "one" }, { say: "two" }]);
+    await c.runtime.start("go");
+    await until(() => c.of("turnStarted").length === 1, 30_000);
+    for (let n = 1; n <= 9; n++) c.runtime.send(n % 3 === 0 ? `letter-${n}` : `[graphcode] letter-${n}`, "steer");
+    await c.runtime.whenIdle();
+    expect(c.of("turnEnded")).toHaveLength(2);
+    expect([...JSON.stringify(c.model.requests.at(-1)).matchAll(/letter-\d/g)].map(([word]) => word)).toEqual(Array.from({ length: 9 }, (_, index) => `letter-${index + 1}`));
+  }, 60_000);
+
   test("streams its answer and reports tokens", async () => {
     const c = await said(claude([{ say: "Hello there, this comes in several parts." }]));
     expect(c.of("failure")).toEqual([]);
@@ -141,23 +184,141 @@ describe("the real Claude Code", () => {
     expect(c.of("turnEnded").at(-1)?.summary).toBe("back");
   });
 
-  test("steering reaches the model in the same turn", async () => {
+  const times = (texts: string[], words: string) => texts.join("\n").split(words).length - 1;
+
+  test.each([["one tool", ["true"]], ["tools side by side", ["true", "sleep 1; echo slow"]], ["a tool that fails", ["exit 3"]], ["a refused tool", ["echo no"]]] as [string, string[]][])(
+    "what the person sends during %s is their own message in the same turn, once, and mail is not",
+    async (kind, commands) => {
+      const c = claude(
+        (_, i) => {
+          if (i === 0) c.runtime.send("use tabs", "steer"), c.runtime.send("[graphcode] letter", "queue");
+          return i === 0 ? { call: commands.map((command): [string, object] => ["Bash", { command, description: "x" }]) } : i === 1 ? bash("echo two") : { say: "ok" };
+        },
+        { permission: ({ subject }) => (subject === "echo no" ? "deny" : "allowOnce") },
+      );
+      await said(c);
+      expect(c.of("failure")).toEqual([]);
+      const [, second, last] = c.model.requests;
+      for (const request of [second, last]) {
+        expect([times(humanWords(request), "use tabs"), times(toolAnswers(request), "use tabs"), times(humanWords(request), "letter")]).toEqual([1, 0, 0]);
+        expect(JSON.stringify(request.messages).split("letter")).toHaveLength(2);
+      }
+      if (kind === "tools side by side") expect(toolAnswers(last).join()).toContain("slow");
+      expect(c.model.requests).toHaveLength(3);
+      expect(c.of("turnEnded")).toMatchObject([{ summary: "ok" }]);
+      expect(c.of("usage").at(-1)).toMatchObject({ inputTokens: 300, outputTokens: 30, costUSD: haiku(3) });
+    },
+  );
+
+  test("a second step that ends before the result keeps the message that waits", async () => {
+    const engine = new ClaudeEngine({ configDir: folder() }) as any;
+    const said = ["first", "second"];
+    engine.turn = { callbacks: { takeSteer: (from: string) => (from === "person" ? said.shift() : undefined) } };
+    for (let n = 0; n < 2; n++) expect(await engine.stepOver({ hook_event_name: "PostToolBatch" })).toEqual({ continue: false });
+    expect([engine.turn.next, said]).toEqual(["first", ["second"]]);
+  });
+
+  test("several messages one after another each arrive once, in order", async () => {
+    const words = [["first", "second"], ["third"]];
     const c = claude((_, i) => {
-      if (i === 0) c.runtime.send("use tabs", "steer");
-      return i === 0 ? bash("true") : { say: "ok" };
+      for (const text of words[i] ?? []) c.runtime.send(text, "steer");
+      return i < 2 ? bash(`echo ${i}`) : { say: "ok" };
     }, allow);
     await said(c);
-    expect(JSON.stringify(c.model.requests[1].messages)).toContain("use tabs");
+    expect([...humanWords(c.model.requests.at(-1)).join("\n").matchAll(/first|second|third/g)].map(([word]) => word)).toEqual(["first", "second", "third"]);
     expect(c.of("turnEnded")).toHaveLength(1);
   });
 
-  test("steering reaches the model after a refusal too", async () => {
-    const c = claude((_, i) => {
+  test("a message that comes while a helper works goes to Claude and not to the helper", async () => {
+    const isHelpers = (request: any) => JSON.stringify(request.messages[0]).includes("HELP ME");
+    let own = 0;
+    let helpers = 0;
+    const c = claude((request) => {
+      if (isHelpers(request)) {
+        if (helpers++ > 0) return { say: "helped" };
+        c.runtime.send("use tabs", "steer");
+        return bash("true");
+      }
+      return own++ === 0 ? call("Agent", { description: "h", prompt: "HELP ME", subagent_type: "general-purpose" }) : { say: "ok" };
+    }, allow);
+    await said(c);
+    expect(c.model.requests.filter(isHelpers).map((r) => times([JSON.stringify(r.messages)], "use tabs"))).toEqual([0, 0]);
+    expect(times(humanWords(c.model.requests.at(-1)), "use tabs")).toBe(1);
+    expect(c.of("turnEnded")).toMatchObject([{ summary: "ok" }]);
+  });
+
+  test("a goal is judged once for a turn with a message in it", async () => {
+    let judged = 0;
+    const c = claude((request) => {
+      const asked = JSON.stringify(request);
+      if (asked.includes("goal evaluator") && !asked.includes("Write the title")) return judged++, { say: '{"clauses":[{"index":0,"met":true}]}' };
+      if (!JSON.stringify(request.messages).includes("tool_result")) return c.runtime.send("use tabs", "steer"), bash("true");
+      return { say: "ok" };
+    }, allow, { goal: "it is done", loopType: "goal" });
+    await said(c);
+    expect([judged, c.of("turnEnded").length]).toEqual([1, 1]);
+  });
+
+  test.each([0, 1, 3, 10, 40])("a Stop %i ms after the step ended leaves the message there once, and Claude does not go on", async (ms) => {
+    const c = claude(async (_, i) => {
       if (i === 0) c.runtime.send("use tabs", "steer");
-      return i === 0 ? bash("true") : { say: "ok" };
+      if (i === 1) await Bun.sleep(300);
+      return i === 0 ? bash("true") : { say: `answer ${i}` };
+    }, allow);
+    await c.runtime.start("go");
+    await until(() => c.of("toolResult").length === 1, 30_000);
+    await Bun.sleep(ms);
+    await c.runtime.stop();
+    await c.runtime.whenIdle();
+    await c.say("next");
+    expect(c.of("failure")).toEqual([]);
+    expect(c.of("turnEnded")[0]).toMatchObject({ stopped: true });
+    expect(times(humanWords(c.model.requests.at(-1)), "use tabs")).toBe(1);
+  });
+
+  test.each([["is still looked at", 1], ["was asked about", 2]])("mail of a turn that is stopped while it %s is there once in the next", async (_, requests) => {
+    const engine = (made: ClaudeEngine) => {
+      const line = (made as any).serversLine;
+      (made as any).serversLine = async (...given: unknown[]) => (await Bun.sleep(requests === 1 ? 400 : 0), line(...given));
+      return made;
+    };
+    const c = claude(async (_, i) => (i === 1 && requests === 2 && (await Bun.sleep(1000)), { say: `answer ${i}` }), undefined, {}, engine);
+    await said(c);
+    c.runtime.send("[graphcode] letter-1", "queue");
+    await until(() => c.of("turnStarted").length === 2, 30_000);
+    if (requests === 1) await Bun.sleep(150);
+    else await until(() => c.model.requests.length === 2, 30_000);
+    await c.runtime.stop();
+    expect(c.model.requests).toHaveLength(requests);
+    await c.runtime.whenIdle();
+    await c.say("next");
+    expect(times([JSON.stringify(c.model.requests.at(-1))], "letter-1")).toBe(1);
+    expect(c.of("failure")).toEqual([]);
+  });
+
+  test("a command is not run when Nod's own check of it fails", async () => {
+    const c = claude([bash("touch no.txt"), bash("ls > no.txt")], allow, {}, (made) => {
+      (made as any).preToolUse = async () => { throw new Error("broken"); };
+      return made;
     });
     await said(c);
-    expect(JSON.stringify(c.model.requests.map((r) => r.messages))).toContain("use tabs");
+    expect(c.has("no.txt")).toBe(false);
+    expect(c.of("permissionAsked")).toEqual([]);
+  });
+
+  test("a helper cannot take the whole chat along", async () => {
+    const c = claude([call("Agent", { description: "d", prompt: "HELPER", subagent_type: "fork" })], allow);
+    await said(c, "SECRET WORDS");
+    expect(JSON.stringify(c.model.requests[0].tools)).not.toContain("fork yourself");
+    expect(c.of("helper")).toEqual([]);
+  });
+
+  test("a tool that is looked up first asks like the others", async () => {
+    const c = claude([call("ToolSearch", { query: "select:WebFetch,NotebookEdit" }), call("WebFetch", { url: "http://127.0.0.1:1/", prompt: "x" })]);
+    await said(c);
+    expect(c.model.requests[1].tools.map(({ name }: any) => name)).toContain("WebFetch");
+    expect(c.of("permissionAsked")).toHaveLength(1);
+    expect(toolAnswers(c.model.requests.at(-1)).at(-1)).toContain("denied");
   });
 
   test("goes on after a kill, and earlier messages can be changed", async () => {
@@ -225,6 +386,44 @@ describe("the real Claude Code", () => {
     await running;
     await c.runtime.whenIdle();
     expect(toolAnswers(c.model.requests[1])[0]).toContain("No");
+  });
+
+  test("mail of another loop answers no card", async () => {
+    const asked = claude([call("AskUserQuestion", { questions: [{ question: "Tabs?", header: "x", multiSelect: false, options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] }] })]);
+    await asked.runtime.start("go");
+    await until(() => asked.of("questionAsked").length === 1, 30_000);
+    await mailAnswersNothing(asked);
+    await asked.runtime.stop();
+    const c = claude([bash("touch a")], { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 30_000);
+    await mailAnswersNothing(c);
+    await c.runtime.stop();
+    expect([asked.has("a"), c.has("a")]).toEqual([false, false]);
+  }, 60_000);
+
+  test("a message is the answer to all questions of a card, and Claude goes on with it in the same turn", async () => {
+    const ask = (question: string) => ({ question, header: "x", multiSelect: false, options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] });
+    const c = claude([call("AskUserQuestion", { questions: [ask("Tabs?"), ask("Blue?")] })]);
+    await c.runtime.start("go");
+    await until(() => c.of("questionAsked").length === 1, 30_000);
+    c.runtime.send("only on Mondays", "steer");
+    await c.runtime.whenIdle();
+    expect(toolAnswers(c.model.requests[1])[0]!.split("only on Mondays")).toHaveLength(3);
+    expect(humanWords(c.model.requests[1]).join()).not.toContain("only on Mondays");
+    expect(c.of("turnEnded")).toHaveLength(1);
+  });
+
+  test("a message while a step waits for a yes: it is not run, and the words are the person's own", async () => {
+    const c = claude([bash("touch x.txt")], { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 30_000);
+    c.runtime.send("yes, allow it", "steer");
+    await c.runtime.whenIdle();
+    expect(c.has("x.txt")).toBe(false);
+    expect(times(humanWords(c.model.requests.at(-1)), "yes, allow it")).toBe(1);
+    expect(toolAnswers(c.model.requests.at(-1))[0]).toContain("wrote a message instead");
+    expect(c.of("turnEnded")).toHaveLength(1);
   });
 
   test("compacts", async () => {
@@ -457,6 +656,14 @@ describe("Claude's own Auto", () => {
     await c.say("more");
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch a", "touch b"]);
     expect(failures(c)).toEqual([expect.stringContaining("stays on Ask")]);
+  });
+
+  test("Ask is as it was: the list of allowed commands counts, everything else is asked, and no judge is", async () => {
+    const c = inAuto([bash("touch a"), bash("touch b")], { settings: { editsInWorktree: "reviewHunks", shellAllowlist: ["touch a"] } }, { permission: () => "deny" });
+    await said(c);
+    expect([c.has("a"), c.has("b")]).toEqual([true, false]);
+    expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch b"]);
+    expect(c.judged).toEqual([]);
   });
 
   test("switched in the middle of a turn, the next step follows, both ways", async () => {

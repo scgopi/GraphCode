@@ -4,6 +4,7 @@ import SwiftUI
 struct NodPickerHeading: View {
   let title: String
   let detail: String
+  var inset: CGFloat = 10
 
   var body: some View {
     HStack(spacing: 8) {
@@ -13,12 +14,14 @@ struct NodPickerHeading: View {
       Text(detail).font(.nod(size: 12)).foregroundStyle(NodStyle.secondary)
     }
     .lineLimit(1)
-    .padding(.horizontal, 10)
+    .padding(.horizontal, inset)
     .frame(minHeight: 28)
   }
 }
 
 struct NodPickerRow: View {
+  static let height: CGFloat = 30
+
   let row: NodModelPicker.Row
   let model: NodPickerModel
 
@@ -39,6 +42,10 @@ struct NodPickerRow: View {
           .font(.nod(size: 13, weight: row.isInUse ? .semibold : .regular))
           .foregroundStyle(row.isEnabled ? NodStyle.ink : NodStyle.muted)
           .layoutPriority(1)
+        if row.isNew {
+          Text("New").font(.nod(size: 11.5, weight: .semibold))
+            .foregroundStyle(isMarked ? NodStyle.body : NodStyle.secondary)
+        }
         Text(row.provider ?? "")
           .font(.nod(size: 12))
           .foregroundStyle(isMarked ? NodStyle.body : NodStyle.secondary)
@@ -48,7 +55,7 @@ struct NodPickerRow: View {
       }
       .lineLimit(1)
       .padding(.horizontal, 8)
-      .frame(minHeight: 30)
+      .frame(minHeight: Self.height)
     }
     .buttonStyle(
       NodPickerFill(
@@ -67,7 +74,9 @@ struct NodPickerRow: View {
     .id(row.choice)
     .accessibilityLabel(row.words)
     .accessibilityAddTraits(isMarked ? .isSelected : [])
-    .accessibilityAction(named: starWords) { model.star(row.choice) }
+    .accessibilityActions {
+      if row.isEnabled || row.isFavorite { Button(starWords) { model.star(row.choice) } }
+    }
   }
 
   private var number: some View {
@@ -219,14 +228,7 @@ struct NodPickerLevels: View {
           .padding(.horizontal, 6)
           .frame(maxWidth: .infinity, minHeight: 28)
         }
-        .buttonStyle(
-          NodPickerFill(
-            normal: !isOn
-              ? .clear
-              : isEnabled ? NodTokens.Palette.lineStrong : NodTokens.Palette.surfaceControl,
-            hover: isOn ? NodTokens.Palette.lineStrong : NodTokens.Palette.surfaceControl,
-            radius: 6, hasRing: hasRing && isOn)
-        )
+        .buttonStyle(NodPickerFill.segment(isOn: isOn, isEnabled: isEnabled, hasRing: hasRing))
         .accessibilityLabel("\(level.title), \(level.detail)")
         .accessibilityAddTraits(isOn ? .isSelected : [])
       }
@@ -237,5 +239,49 @@ struct NodPickerLevels: View {
     .nodRing(hasRing && selected == nil, radius: 8)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Thinking level")
+  }
+}
+
+struct NodPickerContexts: View {
+  let sizes: [Int]
+  let selected: NodContext?
+  let isEnabled: Bool
+  let isNarrow: Bool
+  let hasRing: Bool
+  let onPick: (NodContext) -> Void
+
+  var body: some View {
+    HStack(spacing: 2) {
+      ForEach(Array(zip(NodContext.allCases, sizes)), id: \.0) { context, tokens in
+        let isOn = context == selected
+        let size = NodPickerWords.size(tokens)
+        Button {
+          onPick(context)
+        } label: {
+          HStack(spacing: 5) {
+            if isOn { Image(systemName: "checkmark").font(.nod(size: 10, weight: .semibold)) }
+            Text(context.title).font(.nod(size: 12.5, weight: isOn ? .semibold : .regular))
+            Text(size).font(.nod(size: 12))
+              .foregroundStyle(
+                !isEnabled ? NodStyle.muted : isOn ? NodStyle.body : NodStyle.secondary)
+          }
+          .fixedSize()
+          .foregroundStyle(
+            isEnabled ? NodStyle.ink : isOn ? NodStyle.secondary : NodStyle.muted
+          )
+          .padding(.horizontal, isNarrow ? 8 : 11)
+          .frame(minHeight: 28)
+        }
+        .buttonStyle(NodPickerFill.segment(isOn: isOn, isEnabled: isEnabled, hasRing: hasRing))
+        .accessibilityLabel("\(context.title) context, \(size)")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+      }
+    }
+    .disabled(!isEnabled)
+    .padding(3)
+    .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Palette.surfaceGround))
+    .fixedSize()
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("Context")
   }
 }

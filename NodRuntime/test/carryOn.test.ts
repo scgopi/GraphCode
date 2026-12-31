@@ -70,7 +70,7 @@ function loop() {
       socket.write(JSON.stringify(command) + "\n");
     });
   const send = async (text: string, extra: Partial<Extract<NodCommand, { type: "send" }>> = {}) =>
-    expect(await command({ type: "send", text, delivery: "queue", attachments: [], ...extra })).toEqual({ ok: true });
+    expect(await command({ type: "send", text, delivery: "steer", attachments: [], ...extra })).toEqual({ ok: true });
   const end = async (signal: NodeJS.Signals) => {
     child.kill(signal);
     await child.exited;
@@ -97,9 +97,52 @@ function loop() {
 
 const isCarryOn = (text: string) => text.includes("A restart cut off your last turn");
 const request = (text: string) => (isCarryOn(text) ? `again:${/<request>\n([\s\S]*?)\n<\/request>/.exec(text)![1]}` : text);
+/** Each message by itself, also where several share a turn. */
+const messages = (text: string) => {
+  const parts = [...text.matchAll(/<message from="[^"]*">\n([^]*?)\n<\/message>/g)].map((part) => part[1]!);
+  return parts.length > 1 ? parts.map((part) => (isCarryOn(text) ? `again:${part}` : part)) : [request(text)];
+};
 const signals: NodeJS.Signals[] = ["SIGKILL", "SIGTERM"];
 
+test("a pick that cannot be used is named once, at the first start only", async () => {
+  const nod = loop();
+  const args = ["--model", "sonnet", "--instead-of", "gone-1"];
+  await nod.start({ args });
+  const told = () => nod.all("failure").map((r) => r.message);
+  expect(told()).toEqual([expect.stringMatching(/gone-1, cannot be used now, so it starts on sonnet/)]);
+  await nod.send("one");
+  await nod.quiet();
+  await nod.end("SIGTERM");
+  await nod.start({ args, resume: true });
+  expect(told()).toHaveLength(1);
+});
+
 describe.each(signals)("ended by %s", (signal) => {
+  test.each(["claude", "copilot", "codex", "antigravity"])("while a message waits until the chat is shorter: the agent gets it once, as if nothing had happened: %s", async (engine) => {
+    const nod = loop();
+    const env = { NOD_TEST_ENGINE: engine };
+    await nod.start({ args: ["--engine", engine], env: { ...env, NOD_TEST_SHORTEN: "held" } });
+    await nod.send("one");
+    await nod.quiet();
+    expect(await nod.command({ type: "compact" })).toEqual({ ok: true });
+    await nod.until("a shortening", () => existsSync(join(nod.state, "shortening")));
+    await nod.send("two");
+    await nod.until("its turn", () => nod.all("turnStarted").length === 2);
+    await Bun.sleep(50);
+    expect(nod.received()).toHaveLength(1);
+    await nod.end(signal);
+
+    await nod.start({ resume: true, args: ["--engine", engine], env });
+    await nod.until("two turns", () => nod.received().length === 2);
+    await nod.quiet();
+    expect(nod.received().map((r) => r.text)).toEqual(["one", "two"]);
+    // By the name of its message the app sees that the turn begins again.
+    const [, cut, again] = nod.all("turnStarted");
+    expect(cut!.messageID).toBeString();
+    expect(again).toMatchObject({ turn: 3, messageID: cut!.messageID });
+    expect(nod.all("failure")).toEqual([]);
+  });
+
   test("during a turn: the turn is carried on once, then what waited follows in order", async () => {
     const nod = loop();
     await nod.start({ stuck: true });
@@ -110,20 +153,20 @@ describe.each(signals)("ended by %s", (signal) => {
     await nod.end(signal);
 
     await nod.start({ resume: true });
-    await nod.until("four turns", () => nod.received().length === 4);
+    await nod.until("three turns", () => nod.received().length === 3);
     await nod.quiet();
-    expect(nod.received().map((r) => request(r.text))).toEqual(["WORK one", "again:WORK one", "two", signed("[graphcode] Pricing: three", true)]);
-    expect(nod.received().map((r) => r.attachments.map((a) => a.reference))).toEqual([["a.txt"], ["a.txt"], ["b.txt"], []]);
-    expect(nod.all("turnStarted").map((t) => [t.turn, t.origin])).toEqual([[1, "user"], [2, "steer"], [3, "queue"], [4, "queue"]]);
+    expect(nod.received().map((r) => messages(r.text))).toEqual([["WORK one"], ["again:WORK one"], [`two\nAttached file: ${join(nod.work, "b.txt")}`, "[graphcode] Pricing: three"]]);
+    expect(nod.received().map((r) => r.attachments.map((a) => a.reference))).toEqual([["a.txt"], ["a.txt"], []]);
+    expect(nod.all("turnStarted").map((t) => [t.turn, t.origin])).toEqual([[1, "user"], [2, "steer"], [3, "queue"]]);
     const cut = nod.all("turnEnded").find((t) => t.turn === 1);
     if (signal === "SIGTERM") expect(cut).toMatchObject({ stopped: true, cut: true });
     else expect(cut).toBeUndefined();
-    expect(nod.all("queueChanged")[0]!.items.map((i) => i.text)).toEqual(["two", "[graphcode] Pricing: three"]);
+    expect(nod.all("queueChanged")[0]!.forPerson!.map((i) => i.text)).toEqual(["two", "[graphcode] Pricing: three"]);
 
     await nod.end(signal);
     await nod.start({ resume: true });
     await Bun.sleep(100);
-    expect(nod.received().length).toBe(4);
+    expect(nod.received().length).toBe(3);
   });
 
   test("during a command: it is told not to repeat what may have gone through", async () => {
@@ -147,7 +190,7 @@ describe.each(signals)("ended by %s", (signal) => {
     await nod.start();
     await nod.send(text);
     await nod.until("the ask", () => nod.all(asked).length === 1);
-    await nod.send("after");
+    await nod.send("after", { delivery: "queue" });
     await nod.end(signal);
     if (signal === "SIGTERM") expect(nod.all(resolved).length).toBe(1);
     await nod.start({ resume: true });
@@ -166,7 +209,49 @@ describe.each(signals)("ended by %s", (signal) => {
     expect(nod.received().at(-1)!.text).toBe("after");
   });
 
-  test("during the turn that carries on: it waits for the person, whose words go first", async () => {
+  test("after a restart a message answers the question that is asked again", async () => {
+    const nod = loop();
+    await nod.start();
+    await nod.send("ASK");
+    await nod.until("the ask", () => nod.all("questionAsked").length === 1);
+    await nod.end(signal);
+    await nod.start({ resume: true });
+    await nod.until("asked again", () => nod.all("questionAsked").length === 2);
+    await nod.send("use C");
+    await nod.quiet();
+    const { askID } = nod.all("questionAsked")[1]!;
+    expect(nod.all("questionResolved").filter((r) => r.askID === askID)).toMatchObject([{ answers: [{ questionID: "1", choices: ["use C"] }], inChat: true }]);
+    expect(nod.received()).toHaveLength(2);
+  });
+
+  test("after a message answered a question: the turn that carries on is told the answer once", async () => {
+    const nod = loop();
+    await nod.start({ stuck: true });
+    await nod.send("ASK and WORK");
+    await nod.until("the ask", () => nod.all("questionAsked").length === 1);
+    await nod.send("use C");
+    await nod.until("the answer", () => nod.all("questionResolved").length === 1);
+    await nod.end(signal);
+    await nod.start({ resume: true });
+    await nod.until("the second turn", () => nod.received().length === 2);
+    expect(nod.received()[1]!.text.split("The human answered your question in the chat: use C")).toHaveLength(2);
+  });
+
+  test("after a pick on a card: the turn that carries on is told the answer once", async () => {
+    const nod = loop();
+    await nod.start({ stuck: true });
+    await nod.send("ASK and WORK");
+    await nod.until("the ask", () => nod.all("questionAsked").length === 1);
+    const { askID } = nod.all("questionAsked")[0]!;
+    await nod.command({ type: "answerQuestion", askID, answers: [{ questionID: "1", choices: ["B"] }] });
+    await nod.until("the answer", () => nod.all("questionResolved").length === 1);
+    await nod.end(signal);
+    await nod.start({ resume: true });
+    await nod.until("the second turn", () => nod.received().length === 2);
+    expect(nod.received()[1]!.text.split(/The human answered your question: “[^”]+” B/)).toHaveLength(2);
+  });
+
+  test("during the turn that carries on: it waits for the person, and what was sent before goes along in order", async () => {
     const nod = loop();
     await nod.start({ stuck: true });
     await nod.send("WORK one");
@@ -181,7 +266,7 @@ describe.each(signals)("ended by %s", (signal) => {
       await nod.start({ resume: true });
       await Bun.sleep(150);
       expect(nod.received().length).toBe(2);
-      expect(nod.all("queueChanged").at(-1)!.items.map((i) => i.text)).toEqual(["two"]);
+      expect(nod.all("queueChanged").at(-1)!.forPerson!.map((i) => i.text)).toEqual(["two"]);
       await nod.end(signal);
     }
     await nod.start({ resume: true });
@@ -189,10 +274,9 @@ describe.each(signals)("ended by %s", (signal) => {
     await Bun.sleep(100);
     expect(nod.received().length).toBe(2);
     await nod.send("Continue");
-    await nod.until("all of them", () => nod.received().length === 5);
-    expect(nod.received().slice(2).map((r) => r.text)).toEqual(["Continue", "two", signed("[graphcode] Pricing: hello", true)]);
-    // The app gives a turn the first message it knows of.
-    expect(nod.all("queueChanged").at(-1)!.items.map((i) => i.text)).toEqual(["Continue", "two", "[graphcode] Pricing: hello"]);
+    await nod.until("all of them", () => nod.received().length === 3);
+    expect(messages(nod.received()[2]!.text)).toEqual(["two", "[graphcode] Pricing: hello", "Continue"]);
+    expect(nod.all("queueChanged").at(-1)).toMatchObject({ items: [], forPerson: [{ text: "two" }, { text: "[graphcode] Pricing: hello" }, { text: "Continue" }] });
   });
 
   test("held messages, plans and steers are kept as they were", async () => {
@@ -201,8 +285,8 @@ describe.each(signals)("ended by %s", (signal) => {
     await nod.send("WORK one");
     await nod.until("turn 1", () => nod.received().length === 1);
     await nod.send("a word", { delivery: "steer" });
-    await nod.send("two");
-    await nod.send("three");
+    await nod.send("two", { delivery: "queue" });
+    await nod.send("three", { delivery: "queue" });
     const two = nod.all("userMessage").find((m) => m.text === "two")!.id;
     await nod.command({ type: "holdQueued", id: two });
     await nod.end(signal);
@@ -290,8 +374,8 @@ describe.each(signals)("ended by %s", (signal) => {
     await Bun.sleep(150);
     expect(nod.received().length).toBe(1);
     await nod.send("Continue");
-    await nod.until("both", () => nod.received().length === 3);
-    expect(nod.received().slice(1).map((r) => r.text)).toEqual(["Continue", "two"]);
+    await nod.until("both", () => nod.received().length === 2);
+    expect(messages(nod.received()[1]!.text)).toEqual(["two", "Continue"]);
   });
 
   test("a turn that was stopped, failed, was undone or ended is left alone", async () => {
@@ -315,7 +399,7 @@ describe.each(signals)("ended by %s", (signal) => {
     await nod.until("turn 3", () => nod.received().length === 3);
     await nod.send("waits");
     await nod.command({ type: "stop" });
-    await nod.until("the stop", () => nod.all("turnEnded").length === 3);
+    await nod.until("the stop", () => nod.all("turnEnded").length === 4);
     expect(nod.all("turnEnded")[2]!.stopped).toBe(true);
     expect(nod.all("turnEnded")[2]!.cut).toBeUndefined();
     await comesBackQuiet();
@@ -334,9 +418,9 @@ describe.each(signals)("ended by %s", (signal) => {
     await Bun.sleep(150);
     expect(nod.received().length).toBe(1);
     await nod.send("go on");
-    await nod.until("both", () => nod.received().length === 3);
+    await nod.until("both", () => nod.received().length === 2);
     expect(nod.received()[1]!.text).toContain("another model provider");
-    expect(nod.received()[2]!.text).toBe("two");
+    expect(messages(nod.received()[1]!.text)).toEqual(["two", "go on"]);
   });
 });
 
@@ -426,10 +510,10 @@ describe("ended at every step", () => {
     const reference = loop();
     await reference.start({ args: ["--prompt", "zero"] });
     for (const text of texts) await reference.send(text);
-    await reference.until("all", () => reference.all("turnEnded").length === 4);
+    await reference.until("all", () => reference.received().flatMap((r) => messages(r.text)).length === 4 && reference.isDone());
     await reference.end("SIGTERM");
     const steps = reference.log().length;
-    expect(steps).toBeGreaterThan(15);
+    expect(steps).toBeGreaterThan(10);
 
     const check = async (die: string) => {
       const nod = loop();
@@ -437,22 +521,23 @@ describe("ended at every step", () => {
       writeFileSync(join(nod.state, "events.jsonl"), "");
       writeFileSync(
         join(nod.state, "conversation.json"),
-        JSON.stringify({ engine: "claude", model: "m", conversationID: "conv-1", waiting: { queue: texts.map((text) => ({ id: text, text, origin: "queue", attachments: [] })) } }),
+        JSON.stringify({ engine: "claude", model: "m", conversationID: "conv-1", waiting: { queue: texts.map((text) => ({ id: text, text, origin: "queue", attachments: [], isSent: true })) } }),
       );
       await nod.start({ resume: true, die });
-      const ended = await Promise.race([nod.exited().then(() => true), nod.until(`done or ended, ${die}`, () => nod.all("turnEnded").length === 3).then(() => false)]);
+      const ended = await Promise.race([nod.exited().then(() => true), nod.until(`done or ended, ${die}`, () => nod.all("turnEnded").length === 1 && nod.isDone()).then(() => false)]);
       const cutAt = nod.received().length;
       if (!ended) await nod.end(signal);
       await nod.exited();
       await nod.start({ resume: true });
-      await nod.until(`all after ${die}`, () => nod.received().some((r) => request(r.text).endsWith("three")) && nod.isDone());
-      const got = nod.received().map((r) => request(r.text));
+      await nod.until(`all after ${die}`, () => nod.received().some((r) => messages(r.text).at(-1)!.endsWith("three")) && nod.isDone());
+      const got = nod.received().flatMap((r) => messages(r.text));
+      expect([die, nod.received().filter((r) => !isCarryOn(r.text)).length <= 1]).toEqual([die, true]);
       const direct = got.filter((text) => !text.startsWith("again:"));
       const order = [...new Set(got.map((text) => text.replace("again:", "")))];
       expect([die, new Set(direct).size, order]).toEqual([die, direct.length, texts]);
       // A turn without its record was never sent, so its message goes out as it is.
       if (die.includes("before")) expect([die, direct]).toEqual([die, texts]);
-      expect(got.length - direct.length).toBeLessThanOrEqual(1);
+      expect(nod.received().length).toBeLessThanOrEqual(2);
       expect(cutAt).toBeLessThanOrEqual(got.length);
       await nod.end("SIGKILL");
     };
@@ -504,7 +589,7 @@ describe("a kill between two steps", () => {
       expect(nod.all("turnEnded")).toEqual([]);
       await nod.start({ resume: true });
       await Bun.sleep(100);
-      expect(nod.received().length).toBe(1);
+      expect(nod.received().map((r) => r.text)).toEqual(nod === stopped ? ["WORK", "waits"] : ["FAIL"]);
     }
   });
 
@@ -525,7 +610,7 @@ describe("a kill between two steps", () => {
     await nod.until("the socket", nod.listening);
     await nod.send("WORK");
     await nod.until("turn 1", () => nod.received().length === 1);
-    await nod.send("now");
+    await nod.send("now", { delivery: "queue" });
     void nod.command({ type: "sendQueuedNow", id: nod.all("userMessage")[1]!.id }).catch(() => {});
     await nod.exited();
     await nod.start({ resume: true });
@@ -555,8 +640,8 @@ describe("what is saved", () => {
     await nod.end("SIGKILL");
     expect(nod.all("sessionStarted").length).toBe(1);
     await comesEarly("later", "300");
-    await nod.until("five turns", () => nod.received().length === 5);
-    expect(nod.received().map((r) => request(r.text.replace(/^\[graphcode\] You are in plan mode[^\n]*\n\n/, "")))).toEqual(["WORK one", "again:WORK one", "two", "early", "later"]);
+    await nod.until("three turns", () => nod.received().length === 3);
+    expect(nod.received().flatMap((r) => messages(r.text.replace(/^\[graphcode\] You are in plan mode[^\n]*\n\n/, "")))).toEqual(["WORK one", "again:WORK one", "two", "early", "later"]);
     expect(nod.all("options").at(-1)!.mode).toBe("plan");
   });
 
@@ -567,13 +652,13 @@ describe("what is saved", () => {
     await nod.until("turn 1", () => nod.received().length === 1);
     linkSync(conversation(nod), join(nod.root, "link"));
     const before = readFileSync(conversation(nod), "utf8");
-    await nod.send("two");
+    await nod.send("two", { delivery: "queue" });
     expect(readFileSync(join(nod.root, "link"), "utf8")).toBe(before);
     chmodSync(nod.state, 0o500);
     const reply = await nod.command({ type: "send", text: "three", delivery: "queue", attachments: [] });
     chmodSync(nod.state, 0o700);
     expect(reply.ok).toBe(false);
-    await nod.send("four");
+    await nod.send("four", { delivery: "queue" });
     expect(nod.kept().queue!.map((q) => q.text)).toEqual(["two", "four"]);
     expect(nod.all("userMessage").map((m) => m.text)).toEqual(["WORK one", "two", "four"]);
   });
@@ -640,7 +725,7 @@ describe("what is saved", () => {
     await nod.until("being judged", () => nod.kept().checking === true);
     await nod.end("SIGKILL");
     await nod.start({ resume: true, args, env: { NOD_TEST_JUDGE: "stuck" } });
-    await nod.send("waits");
+    await nod.send("waits", { delivery: "queue" });
     await Bun.sleep(100);
     expect(nod.received().length).toBe(2);
     expect(nod.kept().queue!.map((q) => q.text)).toEqual(["waits"]);
@@ -660,8 +745,8 @@ describe("what is saved", () => {
     await nod.end("SIGKILL");
     await nod.start({ resume: true, args });
     expect(await nod.command({ type: "editMessage", turn: 1, text: "one, better", attachments: [] })).toEqual({ ok: true });
-    await nod.until("both", () => nod.received().length === 4);
-    expect(nod.received().slice(2).map((r) => r.text)).toEqual(["one, better", "waits"]);
+    await nod.until("both", () => nod.received().length === 3);
+    expect(messages(nod.received()[2]!.text)).toEqual(["one, better", "waits"]);
   });
 });
 

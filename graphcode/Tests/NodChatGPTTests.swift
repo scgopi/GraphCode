@@ -154,7 +154,72 @@ struct NodChatGPTTests {
   func autoSaysWhoDecidesWhenToAsk(_ engine: NodEngine, _ name: String) {
     let words = NodChatMode.auto.detail(on: engine)
     #expect(words.hasPrefix("Works on its own, \(name) decides when to ask"))
-    #expect(words.contains("costs a little extra on your key") == (engine == .claudeAgentSDK))
+    #expect(words.contains("cost a little extra on your key") == (engine == .claudeAgentSDK))
+  }
+
+  @Test func autoSaysThatCopilotAsksNothingOnlyWhereThatIsSo() {
+    let words = NodChatMode.auto.detail(on: .copilotSDK, copilotAsksNothing: true)
+    #expect(words.hasPrefix("Runs everything without asking."))
+    #expect(words.contains("Settings › Agents › Copilot CLI"))
+    for engine in [NodEngine.codex, .antigravity, .claudeAgentSDK] {
+      #expect(
+        NodChatMode.auto.detail(on: engine, copilotAsksNothing: true)
+          == NodChatMode.auto.detail(on: engine))
+    }
+    #expect(GraphcodeSettings().copilotAsksNothingInNod)
+    #expect(GraphcodeSettings(copilotPermissions: .yoloAutopilot).copilotAsksNothingInNod)
+    #expect(!GraphcodeSettings(copilotPermissions: .ask).copilotAsksNothingInNod)
+    #expect(!GraphcodeSettings(copilotPermissions: .allowTools).copilotAsksNothingInNod)
+    let limits: [(inout NodSettings) -> Void] = [
+      { $0.shell = .never }, { $0.network = .never }, { $0.messagesOtherLoops = .never },
+      { $0.messagesOtherLoops = .draftForMe },
+    ]
+    for limit in limits {
+      var settings = GraphcodeSettings()
+      limit(&settings.nod)
+      #expect(!settings.copilotAsksNothingInNod)
+    }
+    #expect(NodSettings.EditPolicy.auto.explanation.contains("write outside the worktree"))
+  }
+
+  @Test func autoSaysThatItAsksWhereGraphCodesOwnFolderIs() {
+    for engine in [NodEngine.copilotSDK, .codex, .antigravity] {
+      let words = NodChatMode.auto.detail(
+        on: engine, copilotAsksNothing: true, holdsOwnFolder: true)
+      #expect(words == "Asks you in this folder, because GraphCode's own settings are in it")
+    }
+    #expect(
+      NodChatMode.auto.detail(on: .claudeAgentSDK, holdsOwnFolder: true)
+        == NodChatMode.auto.detail(on: .claudeAgentSDK))
+  }
+
+  @Test func aProjectHoldsGraphCodesOwnFolder() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("own-\(UUID())", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let home = root.appendingPathComponent("home").path
+    for folder in ["home/.graphcode-second", "home/project", "home/.graphcoder", "away", "kept"] {
+      try FileManager.default.createDirectory(
+        at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
+    }
+    func holds(_ project: String, support: String = "away/.graphcode") -> Bool {
+      NodOwnFolders.lie(
+        in: root.appendingPathComponent(project).path, home: home,
+        support: root.appendingPathComponent(support).path)
+    }
+    #expect(holds("home"))
+    #expect(holds("home/.graphcode-second"))
+    #expect(holds("away"), "also before it is there")
+    #expect(holds(""))
+    #expect(!holds("home/project"))
+    #expect(!holds("home/.graphcoder"))
+    #expect(!holds("nowhere"))
+
+    try FileManager.default.createSymbolicLink(
+      at: root.appendingPathComponent("home/project/mine"),
+      withDestinationURL: root.appendingPathComponent("kept"))
+    #expect(holds("home/project", support: "home/project/mine"))
+    #expect(holds("kept", support: "home/project/mine"))
   }
 
   @Test(arguments: [ChatGPTError.declined, .timedOut, .refused("invalid_grant")])

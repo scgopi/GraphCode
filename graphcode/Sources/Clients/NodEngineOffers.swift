@@ -23,11 +23,19 @@ struct NodEngineOffer: Equatable, Sendable, Identifiable {
   var plan: [NodPlanLeft] = []
   /// Models this engine knows and Nod cannot use, with the reason.
   var leftOut: [NodProgramState.LeftOut] = []
+  /// The models in the person's own list, or `nil` when there is none to go by.
+  var account: Set<String>?
+  /// Those that came into that list not long ago.
+  var newModels: Set<String> = []
+  /// Models the provider named and this account cannot use.
+  var unavailable: [NodModel] = []
+  /// What the person has to know about the list.
+  var note: String?
 
   /// What a host offers. This Mac's programs and sign-ins say nothing about it.
   static var onHost: NodEngineOffer {
     NodEngineOffer(
-      engine: .copilotSDK, status: .signedIn, models: NodModelCatalog.models(for: .copilotSDK))
+      engine: .copilotSDK, status: .signedIn, models: NodModelCatalog.allCopilotModels)
   }
 
   var id: NodEngine { engine }
@@ -104,14 +112,23 @@ enum NodEngineOffers {
   /// The menu's groups, in the order it shows them.
   static func offers(
     _ engines: [NodEngine], programs: [NodEngine: NodProgramState],
-    isAsked: Bool = false, copilotPlan: [NodPlanLeft] = [], isSignedIn: (NodEngine) -> Bool
+    isAsked: Bool = false, copilotPlan: [NodPlanLeft] = [], newCopilotModels: Set<String> = [],
+    hasCopilotFailed: Bool = false, isSignedIn: (NodEngine) -> Bool
   ) -> [NodEngineOffer] {
     engines.map { engine in
       guard engine.isInstalledProgram else {
         return NodEngineOffer(
           engine: engine, status: isSignedIn(engine) ? .signedIn : .notSignedIn,
           models: NodModelCatalog.models(for: engine),
-          plan: engine == .copilotSDK ? copilotPlan : [])
+          plan: engine == .copilotSDK ? copilotPlan : [],
+          account: engine == .copilotSDK
+            ? NodModelCatalog.account(
+              NodModelCatalog.discoveredCopilotModels,
+              switchedOff: NodModelCatalog.unavailableCopilotModels) : nil,
+          newModels: engine == .copilotSDK ? newCopilotModels : [],
+          unavailable: engine == .copilotSDK ? NodModelCatalog.unavailableCopilotModels : [],
+          note: engine == .copilotSDK && !hasCopilotFailed && isSignedIn(engine)
+            && NodModelCatalog.copilotListsOnlyAuto ? NodModelCatalog.onlyAutoNote : nil)
       }
       guard let program = programs[engine] else {
         return NodEngineOffer(engine: engine, status: isAsked ? .failed : .loading, models: [])
@@ -141,6 +158,11 @@ enum NodEngineOffers {
     return .unusable(program.problem ?? "")
   }
 
+  private enum Answer: Sendable {
+    case copilot([NodPlanLeft]?)
+    case other
+  }
+
   static func all() -> AsyncStream<[NodEngineOffer]> {
     AsyncStream { continuation in
       let task = Task.detached(priority: .userInitiated) {
@@ -149,28 +171,34 @@ enum NodEngineOffers {
         let asksCopilot = engines.contains(.copilotSDK) && hasCredential(.copilotSDK)
         var isAsked = false
         var plan: [NodPlanLeft] = []
+        var hasCopilotFailed = false
         func tell() {
           continuation.yield(
             offers(
               engines, programs: cachedStates(), isAsked: isAsked, copilotPlan: plan,
+              newCopilotModels: NodNewModels.load()?.new(at: Date()) ?? [],
+              hasCopilotFailed: hasCopilotFailed,
               isSignedIn: hasCredential))
         }
         tell()
-        await withTaskGroup(of: [NodPlanLeft]?.self) { group in
+        await withTaskGroup(of: Answer.self) { group in
           if hasPrograms {
             group.addTask {
               await refresh()
-              return nil
+              return .other
             }
           }
-          if asksCopilot { group.addTask { await NodModelDiscovery.refreshCopilot() ?? [] } }
+          if asksCopilot { group.addTask { .copilot(await NodModelDiscovery.refreshCopilot()) } }
           group.addTask {
             await NodModelDiscovery.refreshClaude()
-            return nil
+            return .other
           }
           // Each answer shows as it comes: one slow provider holds up none of the others.
           for await found in group {
-            if let found { plan = found }
+            if case .copilot(let found) = found {
+              plan = found ?? []
+              hasCopilotFailed = found == nil
+            }
             if group.isEmpty { isAsked = true }
             tell()
           }
@@ -200,8 +228,11 @@ enum NodEngineOffers {
   }
 
   private static func hasCredential(_ engine: NodEngine) -> Bool {
-    NodCredentialStore.live.isSignedIn(engine)
+    let isFound =
+      NodCredentialStore.live.isSignedIn(engine)
       || (engine == .copilotSDK && NodCredentialStore.copilotCLISignInFound())
+    NodSignIns.noteFromApp(isFound, engine)
+    return isFound
   }
 
   private static func remember(_ states: [NodEngine: NodProgramState]) {

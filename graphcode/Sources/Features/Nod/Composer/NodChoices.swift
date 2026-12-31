@@ -15,9 +15,11 @@ struct NodChoices: View {
 
   var body: some View {
     let state = store.state
+    let shown = state.shownModel
     HStack(spacing: 2) {
       NodModelButton(
-        choice: state.shownChoice, name: state.shownModelName, level: state.shownLevel,
+        choice: state.shownChoice, name: shown.name, picked: shown.picked, level: state.shownLevel,
+        context: state.shownContext,
         problem: state.usedUp()[state.shownChoice.engine].map { NodPickerWords.usedUp(until: $0) },
         isCompact: paneWidth < NodTokens.Width.compactPaneBelow, isOpen: panel.isOpen,
         action: toggle
@@ -61,8 +63,9 @@ struct NodChoices: View {
     NodPickerActions(
       pick: { store.send(.modelMenu(.picked($0))) },
       pickLevel: { store.send(.modelMenu(.levelPicked($0, $1))) },
+      pickContext: { store.send(.modelMenu(.contextPicked($0, $1))) },
       setFavorites: { store.send(.modelMenu(.favoritesChanged($0))) },
-      useForNewLoops: { store.send(.modelMenu(.useForNewLoops($0, $1))) },
+      useForNewLoops: { store.send(.modelMenu(.useForNewLoops($0, $1, $2))) },
       signIn: { store.send(.message(.engineChosen($0))) },
       changeAccount: { _ in store.send(.settingsTapped) },
       openPage: { openURL($0) },
@@ -94,13 +97,20 @@ struct NodChoiceLabel: View {
 
 struct NodModeMenu: View {
   let store: StoreOf<NodChatFeature>
+  var copilotAsksNothing = SettingsModel.shared.settings.copilotAsksNothingInNod
   let onDone: () -> Void
 
   var body: some View {
+    let holdsOwnFolder =
+      store.hosted == nil && store.directory.map { NodOwnFolders.lie(in: $0) } == true
     VStack(alignment: .leading, spacing: 0) {
       ForEach(store.state.modes) { mode in
         NodChoiceRow(
-          title: mode.rawValue, detail: mode.detail(on: store.state.engine), detailLines: 3,
+          title: mode.rawValue,
+          detail: mode.detail(
+            on: store.state.engine, copilotAsksNothing: copilotAsksNothing,
+            holdsOwnFolder: holdsOwnFolder),
+          detailLines: 3,
           isOn: mode == store.state.mode
         ) {
           store.send(.card(.modeChosen(mode)))

@@ -3,8 +3,10 @@ import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import type { Engine, EngineFailure, EngineSession, EngineStart, ModelListing, TurnCallbacks, TurnResult } from "./engine";
+import { ConversationLost, type Engine, type EngineFailure, type EngineSession, type EngineStart, type ModelListing, type TurnCallbacks, type TurnResult } from "./engine";
 import type { NodAttachment, NodEffort, NodEngineKind } from "./protocol";
+import type { LeftOut } from "./instructionChoice";
+import type { McpMount } from "./mcpServers";
 import { supportDirectory } from "./settings";
 import { withDefaultLevel } from "./level";
 import { listedVersions } from "./testedVersions";
@@ -21,8 +23,10 @@ export interface Program {
   tested: string;
   install: string;
   signIn: string;
-  /** Not for loops of any kind, also not one a person watches. */
-  onlyChats?: boolean;
+  /** Answers only what is asked in a chat: titles, commit messages and goal checks go elsewhere. */
+  answersOnlyInChats?: boolean;
+  /** May run timed loops and loops in a group, where its questions wait as "Needs you". */
+  withNobodyThere?: boolean;
 }
 
 export const programs: Record<InstalledKind, Program> = {
@@ -49,7 +53,8 @@ export const programs: Record<InstalledKind, Program> = {
     tested: "1.6.4",
     install: "Install its command line, agy, from antigravity.google, then send your message again.",
     signIn: "agy acp --login",
-    onlyChats: true,
+    answersOnlyInChats: true,
+    withNobodyThere: true,
   },
 };
 
@@ -142,7 +147,7 @@ export async function readiness(kind: InstalledKind, unattended: boolean, at: Su
   const { name, command, oldest, install } = programs[kind];
   const refuse = (message: string): { failure: EngineFailure } => ({ failure: { kind: "engineUnavailable", message } });
   if (!at.isSwitchedOn(kind)) return refuse(turnedOff(kind));
-  if (unattended) return refuse(`${name} works only in chats where you are present. Choose GitHub Copilot or Claude for this loop.`);
+  if (unattended && !programs[kind].withNobodyThere) return refuse(`${name} works only in chats where you are present. Choose GitHub Copilot or Claude for this loop.`);
   const program = at.find(command);
   if (!program) return refuse(`${name} is not installed on this Mac. ${install}`);
   const version = await at.version(program);
@@ -178,6 +183,7 @@ export abstract class InstalledEngine implements Engine {
   abstract readonly canFork: boolean;
   readonly reportsHelpers: boolean = false;
   readonly countsTokens = true;
+  leftOut?: LeftOut;
   mark?: string;
   endMark?: string;
   protected model = "default";
@@ -186,6 +192,7 @@ export abstract class InstalledEngine implements Engine {
   protected program = "";
   private isOpen = false;
   private failure?: EngineFailure;
+  private hasLostConversation = false;
   private waking?: Promise<EngineSession | undefined>;
 
   constructor(protected readonly options: InstalledEngineOptions = {}) {}
@@ -194,6 +201,11 @@ export abstract class InstalledEngine implements Engine {
   protected abstract open(start: EngineStart): Promise<EngineSession>;
   protected abstract shut(): Promise<void>;
   protected abstract turn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult>;
+  /** Whether the provider refused to resume because it does not know the conversation. */
+  protected isLost(_error: unknown, _conversationID: string): boolean {
+    return false;
+  }
+
   abstract rewind(mark: string): Promise<EngineSession | undefined>;
   abstract restart(): Promise<EngineSession>;
   abstract interrupt(): Promise<void>;
@@ -208,6 +220,10 @@ export abstract class InstalledEngine implements Engine {
     return this.isOpen;
   }
 
+  get openConversation(): string | undefined {
+    return this.isOpen ? this.start_.resume : undefined;
+  }
+
   async stopHelpers(): Promise<void> {}
 
   async start(start: EngineStart): Promise<EngineSession> {
@@ -218,6 +234,7 @@ export abstract class InstalledEngine implements Engine {
     const session = await this.wake();
     // A copy that cannot be made is for the caller to know, not something to try again.
     if (start.forkFrom && this.failure?.kind === "engineError") throw new Error(this.failure.message);
+    if (this.hasLostConversation) throw new ConversationLost(this.failure?.message);
     return session ?? { conversationID: resume ?? `${NOTHING_YET}${randomUUID()}`, model: this.model };
   }
 
@@ -236,14 +253,16 @@ export abstract class InstalledEngine implements Engine {
   }
 
   /** For what needs the program outside a turn. */
-  protected async ready(): Promise<void> {
-    await this.wake();
+  protected async ready(): Promise<EngineSession | undefined> {
+    const session = await this.wake();
     if (!this.isOpen) throw new EngineStop(this.failure ?? { kind: "engineError", message: `${programs[this.kind].name} is not running.` });
+    return session;
   }
 
   private async wakeUp(): Promise<EngineSession | undefined> {
     if (this.isOpen) return undefined;
     this.failure = undefined;
+    this.hasLostConversation = false;
     try {
       await this.prepare();
       const session = await this.open(this.start_);
@@ -253,8 +272,25 @@ export abstract class InstalledEngine implements Engine {
     } catch (error) {
       await this.shut().catch(() => {});
       this.failure = failureOf(error);
+      this.hasLostConversation = this.start_.resume !== undefined && this.isLost(error, this.start_.resume);
       return undefined;
     }
+  }
+
+  async renew(servers: McpMount["servers"]): Promise<EngineSession | undefined> {
+    await this.waking;
+    if (this.start_.mcp) this.start_.mcp = { ...this.start_.mcp, servers };
+    if (!this.isOpen) return undefined;
+    const before = this.start_.resume;
+    const session = await this.openAgain();
+    return session?.conversationID === before ? undefined : session;
+  }
+
+  protected async openAgain(): Promise<EngineSession | undefined> {
+    this.start_.resumeMark = this.endMark;
+    this.lost();
+    await this.shut();
+    return this.wake();
   }
 
   /** The program ended by itself: the next message starts it again, in the same conversation. */

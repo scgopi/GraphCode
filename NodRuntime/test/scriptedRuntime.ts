@@ -1,16 +1,40 @@
 // The real `graphcode-nod` process with an engine that is a script, so a test can end it anywhere.
+// NOD_TEST_ENGINE: the provider it stands for. NOD_TEST_SHORTEN=held: shortening the chat takes until the process ends.
 // NOD_TEST_DIE is "<signal> before|after <n>|<type>": what the process does to itself at that log record.
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, utimesSync } from "node:fs";
 import { join } from "node:path";
-import type { EngineSession } from "../src/engine";
+import type { EngineSession, TurnResult } from "../src/engine";
 import { EventLog } from "../src/eventLog";
 import { main } from "../src/main";
+import type { NodEngineKind } from "../src/protocol";
 import { FakeEngine } from "./fakeEngine";
 
+/** Set where this is compiled, to stand for one version. "broken" cannot take over, and the file of "changing" is another one after its check. */
+declare const BUILD: string;
+const build = typeof BUILD === "string" ? BUILD : undefined;
+if (build && process.argv.includes("--check")) {
+  if (build === "broken") process.exit(1);
+  if (build === "changing") utimesSync(process.execPath, 1, 1);
+  process.stdout.write((build === "changing" ? "c".repeat(16) : build) + "\n");
+  process.exit(0);
+}
+
 const state = process.env.NOD_STATE!;
+if (build) appendFileSync(join(state, "builds"), `${build} ${process.pid} ${process.env.NOD_HANDED ? "handed" : "new"}\n`);
+const kind = (process.env.NOD_TEST_ENGINE ?? "claude") as NodEngineKind;
 const stuck = process.env.NOD_TEST_STUCK === "1";
 const received = join(state, "received.jsonl");
 const never = new Promise<never>(() => {});
+
+// A test run that is killed cleans up nothing.
+const parent = process.ppid;
+setInterval(() => {
+  try {
+    process.kill(parent, 0);
+  } catch {
+    process.exit(1);
+  }
+}, 1000).unref();
 
 const [signal, when, nth] = (process.env.NOD_TEST_DIE ?? "").split(" ");
 if (signal) {
@@ -28,11 +52,14 @@ if (signal) {
 
 class ScriptedEngine extends FakeEngine {
   isReady?: boolean;
+  readonly waitsForPerson = kind === "antigravity";
+  readonly keepsMail = kind === "antigravity";
+  private shortening?: ReturnType<typeof Promise.withResolvers<TurnResult>>;
   wake?: () => Promise<EngineSession | undefined>;
 
   /** NOD_TEST_WAKE: an engine that opens with a message. It "opens", "fails" to, or is "held" until the file "open" is there. */
   constructor(private how = process.env.NOD_TEST_WAKE) {
-    super();
+    super([], [], kind);
     if (!how) return;
     this.isReady = false;
     this.wake = async () => {
@@ -47,7 +74,15 @@ class ScriptedEngine extends FakeEngine {
   override async interrupt() {
     // Its program was ended together with this process.
     if (this.how) this.isReady = false;
+    this.shortening?.resolve({ lastMessage: "", interrupted: true });
     return super.interrupt();
+  }
+
+  override async compact(...args: Parameters<FakeEngine["compact"]>) {
+    if (process.env.NOD_TEST_SHORTEN !== "held") return super.compact(...args);
+    appendFileSync(join(state, "shortening"), "1\n");
+    this.shortening = Promise.withResolvers();
+    return this.shortening.promise;
   }
 
   override async start(...args: Parameters<FakeEngine["start"]>) {
@@ -61,6 +96,14 @@ class ScriptedEngine extends FakeEngine {
     this.queueTurn(async (cb) => {
       cb.usage({ inputTokens: 1, outputTokens: 1, costUSD: 0.6, contextUsed: text.includes("FULL") ? 0.96 : 0.1 });
       while (stuck && text.includes("STEER") && !cb.takeSteer()) await Bun.sleep(10);
+      if (text.includes("LEAVE")) {
+        cb.toolCall("c1", "Bash", { command: "sleep 60" });
+        // The shell stands for the engine's program.
+        Bun.spawn(["/bin/sh", "-c", `sleep 60 & echo $! >> '${join(state, "left")}'; wait`], { stdio: ["ignore", "ignore", "ignore"] });
+        await Bun.sleep(200);
+        cb.toolResult("c1", "ok", "");
+      }
+      while (text.includes("HOLD") && !existsSync(join(state, "go"))) await Bun.sleep(10);
       if (text.includes("ASK")) await cb.askQuestions([{ id: "1", text: "Which?", multiple: false, options: [{ label: "A" }] }]);
       if (text.includes("PERMIT")) await cb.authorize({ intent: { kind: "shell", command: "git push" } });
       if (stuck && text.includes("COMMAND")) {
@@ -79,7 +122,8 @@ class ScriptedEngine extends FakeEngine {
   override async ask(prompt: string): Promise<string> {
     appendFileSync(join(state, "judged"), "1\n");
     if (process.env.NOD_TEST_JUDGE === "stuck") return never;
-    return prompt.includes("The agent's last message") ? '{"clauses":[{"index":0,"met":true}]}' : "";
+    const isMet = process.env.NOD_TEST_JUDGE !== "no";
+    return prompt.includes("The agent's last message") ? `{"clauses":[{"index":0,"met":${isMet}}]}` : "";
   }
 }
 

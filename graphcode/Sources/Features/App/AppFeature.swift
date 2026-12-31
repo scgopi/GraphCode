@@ -308,7 +308,7 @@ struct AppFeature {
   @Dependency(\.loopHistoryStore) var loopHistoryStore
   @Dependency(\.remoteHostClient) var remoteHostClient
 
-  var body: some ReducerOf<Self> { HostGuard(base: online) }
+  var body: some ReducerOf<Self> { SideFilePageEnd(base: HostGuard(base: online)) }
 
   @ReducerBuilder<State, Action>
   private var online: some ReducerOf<Self> {
@@ -425,7 +425,7 @@ struct AppFeature {
         // Only the Windows shell learns about quick chats from the daemon; this app owns
         // them locally through `quickChatStore`, so the broadcast is redundant here.
         case .quickChatsListed, .quickChatChanged, .quickChatDeleted, .quickChatActivity,
-          .handover, .hostsChanged, .reply, .nod:
+          .handover, .hostsChanged, .reply, .nod, .nodModels:
           return .none
         }
 

@@ -83,12 +83,13 @@ public enum NodRuntimeLocator {
   }
 
   /// The copy `graphcoded` starts chats with, which the app installs from its bundle.
-  public static func daemonBinaryURL() -> URL? {
+  public static func daemonBinaryURL(in directory: URL = SupportDirectory.url) -> URL? {
     guard isRampedOn else { return nil }
     if let binary = binaryHere ?? binaryOverride { return binary }
     if let path = NodRuntimeLocation.developmentOverride {
       return URL(fileURLWithPath: path)
     }
+    if RemoteDaemons.isHost(directory: directory) { return binaryOnHost(in: directory) }
     guard !isTestHost else { return nil }
     let name = CLISessionBackendKind.nod.executableName ?? "graphcode-nod"
     let binary = SupportDirectory.binDirectory
@@ -132,10 +133,7 @@ public enum NodRuntimeLocator {
       let models = NodModelCatalog.listedModels(from: data)
       if !models.isEmpty { NodModelCatalog.discoveredClaudeModels = models }
     }
-    if let data = try? Data(contentsOf: copilot) {
-      let models = NodModelCatalog.listedModels(from: data)
-      if !models.isEmpty { NodModelCatalog.discoveredCopilotModels = models }
-    }
+    if let data = try? Data(contentsOf: copilot) { NodModelCatalog.takeUpCopilotModels(from: data) }
     if let models = (try? Data(contentsOf: programs)).flatMap(NodModelCatalog.programModels) {
       NodModelCatalog.discoveredProgramModels = models
     }
@@ -157,15 +155,25 @@ public enum NodRuntimeLocator {
   }
 
   /// The session's environment: its state directory, which node it is, and its project.
-  public static func environment(forNodeID nodeID: UUID, projectPath: String? = nil)
-    -> [String: String]
-  {
+  public static func environment(
+    forNodeID nodeID: UUID, projectPath: String? = nil, context: NodContext? = nil
+  ) -> [String: String] {
     var environment = [
       NodProtocol.stateDirectoryVariable: stateDirectory(forNodeID: nodeID).path,
       NodProtocol.nodeIDVariable: nodeID.uuidString,
     ]
     environment[NodProtocol.projectPathVariable] = projectPath
+    // Always set, or a loop started from inside another one would get that one's size.
+    environment[NodProtocol.contextVariable] = context?.rawValue ?? ""
     return environment
+  }
+
+  /// Runs the runtime itself with what the login shell set, for a caller that starts it as its
+  /// own child. Until the shell answered, Nod asks it and says in the chat that it waits.
+  public static func directEnvironment(for environment: [String: String]) -> [String: String] {
+    NodLoginVariables.shared.renew()
+    return environment.merging(NodLoginVariables.shared.environment) { $1 }
+      .merging([NodDirectStart.directVariable: "1"]) { $1 }
   }
 
   /// Runs the runtime under the person's login shell, as every session is, so it finds the

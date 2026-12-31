@@ -219,6 +219,29 @@ struct DaemonBootstrapTests {
   }
 
   @Test
+  func anUpdateWaitsUntilTheOldDaemonIsGone() {
+    var looks = 0
+    var starts: [Int32] = []
+    var asked: [String] = []
+    DaemonBootstrap.reloadDaemon(
+      serviceTarget: "gui/1/a", agentURL: URL(fileURLWithPath: "/nowhere/a.plist")
+    ) { arguments in
+      asked.append(arguments[0])
+      switch arguments[0] {
+      case "print":
+        looks += 1
+        return looks > 3 ? 113 : 0
+      case "bootstrap":
+        starts.append(looks > 3 ? 0 : 5)
+        return starts[0]
+      default: return 0
+      }
+    }
+    #expect(starts == [0])
+    #expect(asked == ["bootout", "print", "print", "print", "print", "bootstrap"])
+  }
+
+  @Test
   func launchctlReportsAMissingServiceAsAFailure() {
     // Pins the exit-code contract the check above rests on against the real tool: a
     // label no one has ever loaded must not come back as zero, or the self-heal is a

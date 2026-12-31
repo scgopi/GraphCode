@@ -131,7 +131,7 @@ struct NodWorkspaceDelegateTests {
             .createNode(NodeDraft(id: id, title: "Monetization fork", loopType: .goalBased)))
           return id
         },
-        runAsComposite: { plan, _, send in
+        runAsComposite: { plan, _, _, send in
           recorded.composites.withValue { $0.append(plan) }
           let id = UUID()
           try await send(.pilotComposite(id))

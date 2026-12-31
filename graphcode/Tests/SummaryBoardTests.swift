@@ -34,10 +34,8 @@ struct SummaryBoardTests {
     return graph
   }
 
-  private func attach(to store: GraphStore) async -> Int32 {
-    let descriptor = open("/dev/null", O_WRONLY)
-    await store.addConnection(id: UUID(), fileDescriptor: descriptor)
-    return descriptor
+  private func attach(to store: GraphStore) async -> HeldConnection {
+    await HeldConnection.toNowhere(from: store)
   }
 
   /// Records which loops were drawn, so "what does a tick cost" is a number.
@@ -88,8 +86,8 @@ struct SummaryBoardTests {
   func aPassIsDrawnOnceHoweverManyTimesThePollComesRound() async {
     let composer = Composer()
     let store = store([node("A", passes: 3)], composer: composer)
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     #expect(await composer.asked == ["A"])
@@ -108,8 +106,8 @@ struct SummaryBoardTests {
     let composer = Composer()
     await composer.answer("A", with: SummaryBoard?.none)
     let store = store([node("A", passes: 2)], composer: composer)
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     await store.pollPresence()
@@ -122,8 +120,8 @@ struct SummaryBoardTests {
     let composer = Composer()
     let nodes = (1...5).map { node("L\($0)", passes: 4) }
     let store = store(nodes, composer: composer)
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     #expect(await composer.asked.count == SummaryBoardComposer.maxPerTick)
@@ -140,8 +138,8 @@ struct SummaryBoardTests {
   func aLoopWithNoFinishedPassIsNeverACandidate() async {
     let composer = Composer()
     let store = store([node("A", passes: 1)], composer: composer)
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     #expect(await composer.asked.isEmpty)
@@ -155,8 +153,8 @@ struct SummaryBoardTests {
     let composer = Composer()
     let enabled = LockedBool(true)
     let store = store([node("A", passes: 3)], composer: composer, enabled: { enabled.value })
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     #expect(await store.graph.nodes.first?.board != nil)
@@ -178,8 +176,8 @@ struct SummaryBoardTests {
     var first = node("A", passes: 2)
     first.board = Self.flow(pass: 1)
     let store = store([first], composer: composer)
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     #expect(await store.graph.nodes.first?.board?.pass == 2)
@@ -194,8 +192,8 @@ struct SummaryBoardTests {
     let composer = Composer()
     let doomed = node("A", passes: 3)
     let store = store([doomed, node("B", passes: 3)], composer: composer)
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     #expect(await store.boardAttempts.count == 2)
@@ -211,8 +209,8 @@ struct SummaryBoardTests {
   func theAnswerReachesThePromptAndTheComposer() async {
     let composer = Composer()
     let store = store([node("A", passes: 3)], composer: composer)
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     // Nothing has fed this store a reading, so there is no answer to pass on — the point is
@@ -287,8 +285,8 @@ struct SummaryBoardTests {
       ],
       passes: [], currentPass: 40)
     let store = store([node], composer: composer)
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     #expect(await composer.asked == ["Heavy"])
@@ -309,8 +307,8 @@ struct SummaryBoardTests {
       ],
       passes: [], currentPass: 1)
     let store = store([node], composer: composer)
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     #expect(await composer.asked.isEmpty)

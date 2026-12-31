@@ -1,5 +1,6 @@
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import type { MailState } from "./mailStarts";
 import type { NodAttachment, NodTurnOrigin } from "./protocol";
 
 export interface Pending {
@@ -13,10 +14,16 @@ export interface Pending {
   isPersons?: boolean;
   /** Holds messages that each say who sent them. */
   isSigned?: boolean;
+  /** Sent, and not put into the queue: it goes as soon as it can, with all else that was sent, before the queue. */
+  isSent?: boolean;
+  /** When it was sent, never the same for two. In one turn they stand in this order. */
+  at?: number;
   /** Being changed by the person: it keeps its place and does not start. */
   held?: boolean;
   /** Takes up a turn that a restart cut. It does so once: cut as well, it is not taken up again. */
   carriesOn?: boolean;
+  /** The agent may have seen it in a turn that failed or was cut. */
+  isRepeated?: boolean;
 }
 
 export interface Steer {
@@ -25,29 +32,41 @@ export interface Steer {
   attachments: NodAttachment[];
   fromNodeID?: string;
   fromOthers?: boolean;
+  at?: number;
 }
 
 /** The turn at work. */
 export interface Current {
   turn: number;
+  /** Its turn is in the log, but it waits for a shortening: the agent has not got it. */
+  isHeld?: boolean;
   message: Pending;
   /** The note that went ahead of the message. */
   note?: string;
   /** What was handed over while it ran; for an engine that waits for the person, only the mail in it. */
   heard?: string;
+  /** The mail that waited and that the agent got in it. None of it is in `note` or `heard`. */
+  mail?: Pending[];
+  /** The messages after it in the queue that went along in this turn. */
+  joined?: Pending[];
   /** What this process had spent when the run began, so a run keeps its cap over a restart. */
   costBaseline: number;
 }
 
 /** What `conversation.json` keeps under `waiting` for the process after this one. */
 export interface Waiting {
+  /** Ids of the messages it has taken. One whose answer was lost comes again. */
+  taken?: string[];
   queue?: Pending[];
   steers?: Steer[];
-  /** Mail that goes along with the person's next message. */
+  /** Mail that goes along with the next turn. */
   forPerson?: Pending[];
+  mail?: MailState;
   current?: Current;
   /** The goal was being judged. */
   checking?: boolean;
+  /** The goal is not judged before a message comes. */
+  goalRests?: boolean;
   /** Nothing starts before the person says something. */
   paused?: boolean;
   lastRequest?: string;
@@ -109,6 +128,23 @@ export function together(messages: Said[]): string {
   const said = messages.filter(({ text }) => text);
   const needsNames = needNames(said);
   return said.map(({ text, fromOthers = false }) => (needsNames ? signed(text, fromOthers) : text)).join("\n\n");
+}
+
+const MOST_STEPS = 60;
+
+/** For a turn whose conversation was full: the summary that took the place of what came before may leave a step out. */
+export function goOnText(request: string, done: string[], isWhole = false): string {
+  const shown = done.slice(-MOST_STEPS).map((step) => `- ${step}`);
+  const leftOut = done.length - shown.length;
+  const steps = `Nod's log of the steps that are over in this turn, oldest first${leftOut > 0 ? ` (${leftOut} older left out)` : ""}:\n${shown.join("\n")}\n\nDo nothing that is marked done a second time: no command, no message, no edit.`;
+  const why = isWhole ? "Your turn was cut off in the middle." : "The conversation was full in the middle of your turn, so a summary took the place of what came before.";
+  return `[graphcode] ${why} Nobody said anything new. This is what the turn was asked:
+
+<request>
+${request}
+</request>
+
+${done.length > 0 ? `${steps} Go on from there.` : "No step was done yet."} Say nothing about the ${isWhole ? "cut" : "summary"}.`;
 }
 
 export function carryOnText(request: string): string {

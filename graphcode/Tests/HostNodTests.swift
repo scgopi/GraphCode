@@ -203,5 +203,11 @@ import Testing
     try Data().write(to: file)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
     #expect(NodRuntimeLocator.binaryOnHost(in: folder)?.path == file.path)
+
+    // Its daemon compares the chats with this one, and not with what a Mac's app installs.
+    try Data().write(to: RemoteDaemons.hostMark(in: folder))
+    NodRuntimeLocator.$rampHere.withValue(true) {
+      #expect(NodRuntimeLocator.daemonBinaryURL(in: folder)?.path == file.path)
+    }
   }
 }

@@ -10,7 +10,7 @@ import { createGraphcodeTools, type ProposedPlan } from "../src/mcp";
 import { claudeGraphcodeTools } from "../src/mcpServers";
 import { PermissionGate } from "../src/permissions";
 import { PresenceReporter } from "../src/presence";
-import type { NodEvent, NodEventRecord } from "../src/protocol";
+import { parseCommand, type NodAttachment, type NodEvent, type NodEventRecord } from "../src/protocol";
 import { NodRuntime, type RuntimeOptions } from "../src/runtime";
 import { defaultSettings } from "../src/settings";
 import { FakeEngine, tick, until, type TurnScript } from "./fakeEngine";
@@ -72,6 +72,199 @@ describe("questions", () => {
     expect(runtime.handle({ type: "answerQuestion", askID, answers })).rejects.toThrow("nothing is asked");
   });
 
+  const open = async (delivery: "steer" | "queue", text: string, attachments: NodAttachment[] = [], origin?: "timer") => {
+    let reply: QuestionReply | undefined;
+    const steers: (string | undefined)[] = [];
+    const engine = new FakeEngine([async (cb) => ((reply = await cb.askQuestions(questions)), steers.push(cb.takeSteer()), { lastMessage: "" })]);
+    const c = chat(engine);
+    await c.runtime.start("go");
+    await until(() => c.all("questionAsked").length === 1);
+    c.runtime.send(text, delivery, attachments, origin);
+    await Bun.sleep(20);
+    return { ...c, engine, steers, askID: c.all("questionAsked")[0]!.askID, reply: () => reply };
+  };
+  const inWords = (words: string) => questions.map(({ id }) => ({ questionID: id, choices: [words] }));
+
+  test("a message the person sends is the answer to all of them, once", async () => {
+    const c = await open("steer", "neither, use C");
+    await c.runtime.whenIdle();
+    expect(c.reply()).toEqual({ answers: inWords("neither, use C") });
+    expect(c.all("questionResolved")).toMatchObject([{ askID: c.askID, answers: inWords("neither, use C"), inChat: true }]);
+    expect([c.steers, c.engine.turns]).toEqual([[undefined], ["go"]]);
+    const order = c.records.map(({ type }) => type).filter((type) => /userMessage|questionResolved/.test(type));
+    expect(order.slice(-2)).toEqual(["userMessage", "questionResolved"]);
+  });
+
+  test("a picture goes along with the answer", async () => {
+    const c = await open("steer", "", [{ kind: "image", reference: "/x/shot.png" }]);
+    expect(c.reply()).toEqual({ answers: inWords("Attached image: /x/shot.png") });
+  });
+
+  test.each([["a message put into the queue", "queue", "later", undefined], ["mail", "steer", "[graphcode] hello", undefined], ["a heartbeat", "steer", "tick", "timer"]] as const)("%s answers nothing", async (_, delivery, text, origin) => {
+    const c = await open(delivery, text, [], origin);
+    expect([c.reply(), c.all("questionResolved")]).toEqual([undefined, []]);
+    await c.runtime.handle({ type: "answerQuestion", askID: c.askID, answers: [{ questionID: "1", choices: ["A"] }] });
+    await c.runtime.whenIdle();
+    expect(c.reply()).toEqual({ answers: [{ questionID: "1", choices: ["A"] }] });
+    const reached = [...c.steers, ...c.engine.turns.slice(1)].filter((words) => words?.includes(text));
+    expect(reached).toHaveLength(1);
+  });
+
+  test("a pick right after the message is not lost, and a message right after the pick is not either", async () => {
+    let finish = () => {};
+    const heard: (string | undefined)[] = [];
+    const replies: QuestionReply[] = [];
+    const engine = new FakeEngine([
+      async (cb) => {
+        for (let n = 0; n < 2; n++) replies.push(await cb.askQuestions(questions));
+        await new Promise<void>((resolve) => (finish = resolve));
+        heard.push(cb.takeSteer());
+        return { lastMessage: "" };
+      },
+    ]);
+    const { runtime, all } = chat(engine);
+    await runtime.start("go");
+    await until(() => all("questionAsked").length === 1);
+    runtime.send("use C", "steer");
+    const pick = [{ questionID: "1", choices: ["B"] }];
+    await runtime.handle({ type: "answerQuestion", askID: all("questionAsked")[0]!.askID, answers: pick });
+    await until(() => all("questionAsked").length === 2);
+    await runtime.handle({ type: "answerQuestion", askID: all("questionAsked")[1]!.askID, answers: pick });
+    runtime.send("and tabs", "steer");
+    await until(() => replies.length === 2);
+    await Bun.sleep(10);
+    finish();
+    await runtime.whenIdle();
+    expect(replies).toEqual([{ answers: inWords("use C") }, { answers: pick }]);
+    expect(heard[0]).toContain("“Which key?” B");
+    expect(heard[0]).toContain("and tabs");
+  });
+
+  test("a turn that is cut after the answer is told of it", async () => {
+    const engine = new FakeEngine([async (cb) => (await cb.askQuestions(questions), new Promise(() => {}))]);
+    const { runtime, all, stateDir } = chat(engine);
+    await runtime.start("go");
+    await until(() => all("questionAsked").length === 1);
+    runtime.send("use C", "steer");
+    expect(JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8")).waiting.current.heard).toBe("The human answered your question in the chat: use C");
+  });
+
+  test.each([["yes, run it", "steer", true], ["[graphcode] yes, run it", "steer", false], ["yes, run it", "queue", false]] as const)("%s, sent with %s while a step waits for a yes, allows nothing", async (text, delivery, isPersons) => {
+    let answer: unknown;
+    let steer: string | undefined;
+    const engine = new FakeEngine([async (cb) => ((answer = await cb.authorize({ intent: { kind: "shell", command: "make" } })), (steer = cb.takeSteer()), { lastMessage: "" })]);
+    const { runtime, all } = chat(engine);
+    await runtime.start("go");
+    await until(() => all("permissionAsked").length === 1);
+    const { askID } = all("permissionAsked")[0]!;
+    runtime.send(text, delivery);
+    await Bun.sleep(20);
+    if (!isPersons) {
+      expect([answer, all("permissionResolved")]).toEqual([undefined, []]);
+      await runtime.handle({ type: "resolvePermission", askID, decision: "deny" });
+      return;
+    }
+    await runtime.whenIdle();
+    expect(answer).toMatchObject({ allow: false, message: expect.stringContaining("wrote a message instead") });
+    expect(all("permissionResolved")).toMatchObject([{ askID, decision: "deny", inChat: true }]);
+    expect(steer).toBe("The human steered while you worked: yes, run it");
+    expect(runtime.handle({ type: "resolvePermission", askID, decision: "alwaysAllow" })).rejects.toThrow("Your message came first");
+  });
+
+  test("the person is still waited for when only one of two cards is answered", async () => {
+    const { runtime, all, labels, presence } = chat(new FakeEngine([async (cb) => {
+      const answer = cb.askQuestions(questions);
+      await cb.authorize({ intent: { kind: "shell", command: "make" } });
+      await answer;
+      return { lastMessage: "" };
+    }]));
+    await runtime.start("go");
+    await until(() => all("permissionAsked").length === 1);
+    await runtime.handle({ type: "resolvePermission", askID: all("permissionAsked")[0]!.askID, decision: "deny" });
+    await presence.flush();
+    expect(labels.filter((label) => label.startsWith("presence=")).at(-1)).toBe("presence=awaitingInput");
+    await runtime.stop();
+  });
+
+  test.each(["askQuestions", "authorize"] as const)("a message that was sent before the card was on screen is an ordinary one: %s", async (kind) => {
+    let answer: unknown;
+    const steers: (string | undefined)[] = [];
+    const ask: TurnScript = async (cb) => {
+      answer = await (kind === "askQuestions" ? cb.askQuestions(questions) : cb.authorize({ intent: { kind: "shell", command: "make" } }));
+      steers.push(cb.takeSteer());
+      return { lastMessage: "" };
+    };
+    const { runtime, all } = chat(new FakeEngine([ask, ask]));
+    const [asked, resolved] = kind === "askQuestions" ? (["questionAsked", "questionResolved"] as const) : (["permissionAsked", "permissionResolved"] as const);
+    await runtime.start("go");
+    await until(() => all(asked).length === 1);
+    await runtime.handle(parseCommand(JSON.stringify({ type: "send", text: "and tabs", delivery: "steer", openCards: [] })));
+    await runtime.handle(parseCommand(JSON.stringify({ type: "send", text: "not yours", delivery: "steer", openCards: ["other"] })));
+    await Bun.sleep(20);
+    expect([answer, all(resolved)]).toEqual([undefined, []]);
+    const { askID } = all(asked)[0]!;
+    if (kind === "askQuestions") await runtime.handle({ type: "answerQuestion", askID, answers: [{ questionID: "1", choices: ["A"] }] });
+    else await runtime.handle({ type: "resolvePermission", askID, decision: "allowOnce" });
+    await runtime.whenIdle();
+    expect(steers).toEqual(["The human steered while you worked: and tabs\n\nnot yours"]);
+
+    runtime.send("again", "steer");
+    await until(() => all(asked).length === 2);
+    await runtime.handle(parseCommand(JSON.stringify({ type: "send", text: "yes", delivery: "steer", openCards: [all(asked)[1]!.askID] })));
+    await runtime.whenIdle();
+    expect(all(resolved)).toMatchObject([{ askID }, { askID: all(asked)[1]!.askID, inChat: true }]);
+  });
+
+  test("of two cards a message closes the one that was on screen", async () => {
+    const answers: unknown[] = [];
+    const { runtime, all, labels, presence } = chat(new FakeEngine([async (cb) => {
+      const shell = (command: string) => cb.authorize({ intent: { kind: "shell", command } }).then((answer) => answers.push(answer));
+      await Promise.all([shell("make"), shell("make test")]);
+      return { lastMessage: "" };
+    }]));
+    await runtime.start("go");
+    await until(() => all("permissionAsked").length === 2);
+    const [first, second] = all("permissionAsked");
+    await runtime.handle(parseCommand(JSON.stringify({ type: "send", text: "no", delivery: "steer", openCards: [first!.askID] })));
+    await Bun.sleep(20);
+    expect(all("permissionResolved")).toMatchObject([{ askID: first!.askID, inChat: true }]);
+    await presence.flush();
+    expect(labels.filter((label) => label.startsWith("presence=")).at(-1)).toBe("presence=awaitingInput");
+    await runtime.handle({ type: "resolvePermission", askID: second!.askID, decision: "deny" });
+    await runtime.whenIdle();
+    expect(answers).toHaveLength(2);
+  });
+
+  test("a message in the queue that is sent now answers only what was on screen", async () => {
+    const { runtime, all } = chat(new FakeEngine([async (cb) => (await cb.askQuestions(questions), { lastMessage: "" })]));
+    await runtime.start("go");
+    await until(() => all("questionAsked").length === 1);
+    for (const text of ["one", "two"]) runtime.send(text, "queue");
+    const [one, two] = all("userMessage").slice(-2);
+    await runtime.handle(parseCommand(JSON.stringify({ type: "sendQueuedNow", id: one!.id, openCards: [] })));
+    await Bun.sleep(20);
+    expect(all("questionResolved")).toEqual([]);
+    await runtime.handle(parseCommand(JSON.stringify({ type: "sendQueuedNow", id: two!.id })));
+    await runtime.whenIdle();
+    expect(all("questionResolved")).toMatchObject([{ answers: inWords("two"), inChat: true }]);
+  });
+
+  test("a message to an open plan says that the plan is not approved, and mail does not", async () => {
+    const steps = [{ text: "one", files: ["a"] }];
+    const engine = new FakeEngine([]);
+    engine.queueTurn(async () => (await propose(engine, { title: "T", steps }), { lastMessage: "" }));
+    const { runtime, all } = chat(engine);
+    await runtime.start("go");
+    await runtime.whenIdle();
+    runtime.send("make it smaller", "steer");
+    await runtime.whenIdle();
+    expect(engine.turns[1]).toMatch(/did not approve it[^]*do not begin the plan's work[^]*make it smaller$/);
+    expect(all("planResolved")).toEqual([]);
+    runtime.send("and now?", "steer");
+    await runtime.whenIdle();
+    expect(engine.turns[2]).toBe("and now?");
+  });
+
   test("left to Nod, stopped, or asked with nobody there", async () => {
     const replies: QuestionReply[] = [];
     const ask: TurnScript = async (cb) => {
@@ -95,6 +288,8 @@ describe("questions", () => {
     await alone.runtime.whenIdle();
     expect(replies[2]).toMatchObject({ message: expect.stringContaining("Nobody is here") });
     expect(alone.all("questionAsked")).toEqual([]);
+    expect(alone.all("questionResolved")).toMatchObject([{ turn: 1, answers: [], unasked: questions }]);
+    expect(alone.labels).not.toContain("presence=awaitingInput");
   });
 });
 
@@ -152,6 +347,7 @@ describe("plan mode", () => {
     engine.queueTurn(async () => (await propose(engine, { title: "T", steps, changes: ["step 1 is smaller"] }), { lastMessage: "" }));
     engine.queueTurn(async () => (await propose(engine, { title: "Next", steps }), { lastMessage: "" }));
     await runtime.start("a");
+    await runtime.whenIdle();
     runtime.send("smaller", "queue");
     await runtime.whenIdle();
     expect(all("planProposed")[1]).toMatchObject({ version: 2, changes: ["step 1 is smaller"] });
@@ -375,11 +571,12 @@ describe("the queue", () => {
     expect(runtime.handle({ type: "holdQueued", id: ids[3]! })).rejects.toThrow("already gone");
   });
 
-  test("one sent now joins the running turn, and a stop empties the queue in the log too", async () => {
+  test("one sent now joins the running turn, and a stop leaves the queue, whose next one goes out", async () => {
     let finish = () => {};
     let steer: string | undefined;
     const engine = new FakeEngine([
       async (cb) => (await new Promise<void>((r) => (finish = r)), (steer = cb.takeSteer()), { lastMessage: "" }),
+      async () => (await new Promise<void>(() => {}), { lastMessage: "" }),
       async () => (await new Promise<void>(() => {}), { lastMessage: "" }),
     ]);
     const { runtime, all } = chat(engine);
@@ -393,8 +590,11 @@ describe("the queue", () => {
     await until(() => all("turnStarted").length === 2);
     expect(steer).toContain("two");
     runtime.send("four", "queue");
+    runtime.send("five", "queue");
     await runtime.stop();
-    expect(all("queueChanged").at(-1)!.items).toEqual([]);
+    await until(() => all("turnStarted").length === 3);
+    expect(engine.turns).toEqual(["first", "three", "four"]);
+    expect((runtime as any).queue.map(({ text }: { text: string }) => text)).toEqual(["five"]);
   });
 });
 

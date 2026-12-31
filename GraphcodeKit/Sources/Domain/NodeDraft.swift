@@ -83,6 +83,10 @@ public struct NodeDraft: Codable, Equatable, Sendable {
   /// True when the app created a blank-titled Claude loop and is running title suggestion,
   /// so the first session launch waits briefly for `--name` instead of starting unnamed.
   public var awaitsSuggestedTitle: Bool
+  /// A main loop from the command line starts on its note at once: nobody may be there to open
+  /// it. `nil` from the app, and from a command line that predates it. Only the creation reads
+  /// this, so a loop that was never opened does not start with a later daemon.
+  public var startsAtOnce: Bool?
 
   public init(
     id: UUID = UUID(),
@@ -104,7 +108,8 @@ public struct NodeDraft: Codable, Equatable, Sendable {
     createdFromTemplateID: UUID? = nil,
     templateFollow: TemplateFollow? = nil,
     lineage: LoopLineage? = nil,
-    awaitsSuggestedTitle: Bool = false
+    awaitsSuggestedTitle: Bool = false,
+    startsAtOnce: Bool? = nil
   ) {
     self.id = id
     self.title = title
@@ -126,6 +131,7 @@ public struct NodeDraft: Codable, Equatable, Sendable {
     self.templateFollow = templateFollow
     self.lineage = lineage
     self.awaitsSuggestedTitle = awaitsSuggestedTitle
+    self.startsAtOnce = startsAtOnce
   }
 
   /// docs/08-quality-and-token-budgets.md wants the cheap-to-ignore version of each
@@ -247,6 +253,7 @@ extension NodeDraft {
     case worktree, subGraph, createdBy, firstInstruction, pausesBeforeWritesOnly
     case heartbeatIntervalSeconds, attachments
     case createdFromTemplateID, templateFollow, lineage, awaitsSuggestedTitle, nodPick
+    case startsAtOnce
   }
 
   /// `id` is `decodeIfPresent` because drafts also arrive over the wire from a CLI that
@@ -285,5 +292,6 @@ extension NodeDraft {
     lineage = try? container.decodeIfPresent(LoopLineage.self, forKey: .lineage)
     awaitsSuggestedTitle =
       try container.decodeIfPresent(Bool.self, forKey: .awaitsSuggestedTitle) ?? false
+    startsAtOnce = try? container.decodeIfPresent(Bool.self, forKey: .startsAtOnce)
   }
 }

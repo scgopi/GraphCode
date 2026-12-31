@@ -30,7 +30,7 @@ struct SideBrowserPick: Equatable, Sendable {
 @MainActor
 @Observable
 final class SideBrowserPage: NSObject {
-  let webView: SideWebView
+  private(set) var webView: SideWebView
   private(set) var address = ""
   private(set) var title = ""
   private(set) var isLoading = false
@@ -40,23 +40,46 @@ final class SideBrowserPage: NSObject {
   private(set) var isPicking = false
   /// Chosen, and waiting for the person's words.
   var picked: SideBrowserPick?
+  /// Set for a file of this Mac. Its view shows nothing else, ever.
+  private(set) var file: SideFilePage?
 
   @ObservationIgnored var onMoved: ((URL, String?) -> Void)?
+  /// A person followed a link from a file to the web.
+  @ObservationIgnored var onWebLink: ((URL) -> Void)?
   @ObservationIgnored var onPicked: ((SideBrowserPick) -> Void)?
   @ObservationIgnored private var observations: [NSKeyValueObservation] = []
   @ObservationIgnored private let pictures: URL
+  @ObservationIgnored private var opening: Task<Void, Never>?
 
   private static let world = WKContentWorld.world(name: "graphcode")
   private static let pickMessage = "picked"
+  private static let pressMessage = "pressed"
+  /// The link a person pressed, from when the page got the press: on its way there it can wait
+  /// longer than it stays good.
+  @ObservationIgnored private var pressed: (link: String, at: TimeInterval)?
 
   init(dataStore: WKWebsiteDataStore, pictures: URL) {
+    self.pictures = pictures
+    webView = Self.view(dataStore)
+    super.init()
+    follow(webView)
+  }
+
+  private static func view(_ dataStore: WKWebsiteDataStore) -> SideWebView {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = dataStore
-    self.pictures = pictures
-    webView = SideWebView(frame: .zero, configuration: configuration)
-    super.init()
-    configuration.userContentController.add(
-      Relay(self), contentWorld: Self.world, name: Self.pickMessage)
+    return SideWebView(frame: .zero, configuration: configuration)
+  }
+
+  private func follow(_ webView: SideWebView) {
+    let content = webView.configuration.userContentController
+    for name in [Self.pickMessage, Self.pressMessage] {
+      content.add(Relay(self), contentWorld: Self.world, name: name)
+    }
+    content.addUserScript(
+      WKUserScript(
+        source: Self.pressScript, injectionTime: .atDocumentStart, forMainFrameOnly: false,
+        in: Self.world))
     webView.navigationDelegate = self
     webView.uiDelegate = self
     webView.allowsBackForwardNavigationGestures = true
@@ -70,10 +93,26 @@ final class SideBrowserPage: NSObject {
     ]
   }
 
+  /// A view keeps what it was once allowed to read.
+  private func startOver() {
+    let old = webView
+    observations = []
+    old.stopLoading()
+    old.navigationDelegate = nil
+    old.uiDelegate = nil
+    let new = Self.view(.nonPersistent())
+    new.frame = old.frame
+    new.autoresizingMask = old.autoresizingMask
+    new.onClicked = old.onClicked
+    old.superview?.replaceSubview(old, with: new)
+    webView = new
+    follow(new)
+  }
+
   /// WebKit changes these on the main thread, which key-value observing cannot say.
   private nonisolated func refresh() {
     MainActor.assumeIsolated {
-      let moved = webView.url?.absoluteString ?? address
+      let moved = file?.name ?? webView.url?.absoluteString ?? address
       let named = webView.title ?? ""
       let isNew = moved != address || named != title
       address = moved
@@ -91,8 +130,45 @@ final class SideBrowserPage: NSObject {
     webView.load(URLRequest(url: url))
   }
 
+  /// WebKit gives a page its whole folder even when asked for the one file, and a view keeps what
+  /// it was once given. So a page that may not read its folder is loaded as text, and every file
+  /// gets a view of its own.
+  func openFile(_ path: String) {
+    error = nil
+    address = (path as NSString).lastPathComponent
+    opening?.cancel()
+    opening = Task {
+      let (page, data) = await Task.detached {
+        let page = SideFilePage(path: path)
+        return (page, page.readsFolder ? nil : try? Data(contentsOf: page.file))
+      }.value
+      let rule = page.readsFolder ? await SideFilePage.hiddenFilesRule() : nil
+      guard !Task.isCancelled else { return }
+      let before = file
+      file = page
+      if before?.readsFolder == true {
+        if before == page, webView.url != nil {
+          webView.reload()
+          return
+        }
+        startOver()
+      }
+      if page.readsFolder, let rule {
+        webView.configuration.userContentController.add(rule)
+        webView.loadFileURL(
+          page.file, allowingReadAccessTo: page.file.deletingLastPathComponent())
+      } else if let data, let nowhere = URL(string: "about:blank") {
+        // Without a name for the encoding WebKit goes by what the page says.
+        webView.load(data, mimeType: "text/html", characterEncodingName: "", baseURL: nowhere)
+      } else {
+        error = "This file could not be opened as a page."
+      }
+    }
+  }
+
   func reload() {
     error = nil
+    if let file { return openFile(file.path) }
     if webView.url == nil, let url = URL(string: address) { open(url) } else { webView.reload() }
   }
 
@@ -113,7 +189,7 @@ final class SideBrowserPage: NSObject {
     guard let body = body as? [String: Any], let selector = body["selector"] as? String else {
       return
     }
-    let url = webView.url.flatMap(SideBrowserAddress.storable) ?? address
+    let url = file?.path ?? webView.url.flatMap(SideBrowserAddress.storable) ?? address
     var pick = SideBrowserPick(
       url: url, selector: selector, text: body["text"] as? String ?? "",
       html: body["html"] as? String ?? "")
@@ -151,8 +227,33 @@ final class SideBrowserPage: NSObject {
     weak var page: SideBrowserPage?
     init(_ page: SideBrowserPage) { self.page = page }
     func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
-      page?.received(message.body)
+      if message.name == SideBrowserPage.pressMessage {
+        guard let link = message.body as? String else { return }
+        page?.pressed = (link, ProcessInfo.processInfo.systemUptime)
+      } else {
+        page?.received(message.body)
+      }
     }
+  }
+
+  /// Return on a link is a click as well. Only a person's click is trusted.
+  private static let pressScript = """
+    addEventListener("click", (e) => {
+      const link = e.isTrusted && e.composedPath().find((each) =>
+        each instanceof Element && each.matches("a, area") && each.href);
+      if (!link) return;
+      // Only an HTML link spells its address as WebKit will open it.
+      const to = document.createElement("a");
+      to.href = link.href.baseVal ?? link.href;
+      webkit.messageHandlers.\(pressMessage).postMessage(to.href);
+    }, true);
+    """
+
+  /// Whether a person pressed this very link just now. One press opens it once.
+  private func takePress(of url: URL) -> Bool {
+    guard let pressed, pressed.link == url.absoluteString else { return false }
+    self.pressed = nil
+    return ProcessInfo.processInfo.systemUptime - pressed.at < 1
   }
 
   /// Runs in a world the page cannot reach. Scripts, typed values and anything named like a
@@ -268,7 +369,27 @@ extension SideBrowserPage: WKNavigationDelegate, WKUIDelegate {
     guard let url = action.request.url else { return .cancel }
     // Frames also load `data:`, `blob:` and `srcdoc`, which never leave the page.
     if action.targetFrame?.isMainFrame == false { return .allow }
+    if let file { return follow(url, from: file, action) }
     return SideBrowserAddress.mayOpen(url) ? .allow : .cancel
+  }
+
+  /// The file itself and places in it. A link to the web opens in the browser, when a person
+  /// followed it: a script can press links too.
+  private func follow(_ url: URL, from file: SideFilePage, _ action: WKNavigationAction)
+    -> WKNavigationActionPolicy
+  {
+    let isSamePage =
+      file.readsFolder
+      ? url.isFileURL && url.path == file.file.path
+      : url.absoluteString.prefix { $0 != "#" } == "about:blank"
+    if isSamePage, action.targetFrame != nil { return .allow }
+    guard action.navigationType == .linkActivated, takePress(of: url) else { return .cancel }
+    if ["http", "https"].contains(url.scheme?.lowercased()), SideBrowserAddress.mayOpen(url) {
+      onWebLink?(url)
+    } else {
+      error = "A page from this Mac cannot open other files. Open them from Files."
+    }
+    return .cancel
   }
 
   func webView(_: WKWebView, decidePolicyFor response: WKNavigationResponse) async
@@ -311,7 +432,7 @@ extension SideBrowserPage: WKNavigationDelegate, WKUIDelegate {
   private func ask(_ message: String, from frame: WKFrameInfo, canCancel: Bool) async -> Bool {
     guard let window = webView.window else { return false }
     let alert = NSAlert()
-    alert.messageText = "\(frame.securityOrigin.host) says"
+    alert.messageText = "\(file?.name ?? frame.securityOrigin.host) says"
     alert.informativeText = String(message.prefix(2000))
     alert.addButton(withTitle: "OK")
     if canCancel { alert.addButton(withTitle: "Cancel") }
@@ -399,6 +520,18 @@ final class SideBrowserStore {
     let page = SideBrowserPage(dataStore: Self.dataStore(for: projectPath), pictures: pictures)
     pages[id] = page
     if let url = url.flatMap(URL.init(string:)), SideBrowserAddress.mayOpen(url) { page.open(url) }
+    evict()
+    return page
+  }
+
+  /// A file a person opened as a page. It shares no cookies or sign-ins with any other page.
+  func page(for id: UUID, file path: String, pictures: URL) -> SideBrowserPage {
+    order.removeAll { $0 == id }
+    order.append(id)
+    if let page = pages[id] { return page }
+    let page = SideBrowserPage(dataStore: .nonPersistent(), pictures: pictures)
+    pages[id] = page
+    page.openFile(path)
     evict()
     return page
   }

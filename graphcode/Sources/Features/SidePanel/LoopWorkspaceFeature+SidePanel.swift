@@ -567,7 +567,9 @@ extension LoopWorkspaceFeature {
     case .terminal:
       terminalSurfaceClient.retire([id])
       terminalSurfaceClient.killSessions([id], state.projectPath)
-    case .diff, .files, .loop, .helper:
+    case .files:
+      if state.sideFiles?.page?.livePage != nil { effect = .send(.sideFiles(.pageClosed)) }
+    case .diff, .loop, .helper:
       break
     case .chat:
       effect = keepChat(tab, in: &state)
@@ -608,7 +610,7 @@ extension LoopWorkspaceFeature {
 
   private func defaultEngine(_ state: State) -> NodEngine {
     let settings = nodSettings.current()
-    return (state.node.loopType == .sketch ? settings : settings.withoutAPerson).engine
+    return settings.engine
   }
 
   private func startSideChat(_ id: UUID, _ state: inout State) -> Effect<Action> {
@@ -621,7 +623,7 @@ extension LoopWorkspaceFeature {
     let launch = SideChatLaunch(
       id: id, parentID: state.node.id, workingDirectory: state.workingDirectory,
       projectPath: state.projectPath, engine: main?.engine ?? defaultEngine(state),
-      model: main?.model,
+      model: main?.model, context: main?.transcript.options?.pickedContext,
       conversationID: knowsMain && main?.transcript.turns.isEmpty == false
         ? session?.conversationID : nil,
       history: knowsMain ? main?.transcript.history(goal: state.node.goal?.summary) ?? "" : "")

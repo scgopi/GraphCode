@@ -1,6 +1,6 @@
 import type { NodEngineKind, NodEventRecord } from "./protocol";
 
-const engineNames: Record<NodEngineKind, string> = {
+export const engineNames: Record<NodEngineKind, string> = {
   claude: "Claude Agent SDK",
   copilot: "GitHub Copilot SDK",
   codex: "Codex",
@@ -48,7 +48,7 @@ export class Transcript {
         this.line(`  ? Nod asks to ${record.kind === "shell" ? "run" : "use"} ${record.subject} — ${record.reason} Answer in the chat pane.`);
         return;
       case "permissionResolved":
-        this.line(`    ${record.decision === "deny" ? "denied" : "allowed"}`);
+        this.line(`    ${record.inChat ? "not done, you wrote a message instead" : record.decision === "deny" ? "denied" : "allowed"}`);
         return;
       case "permissionForgotten":
         this.line(`    asks again: ${record.subject}`);
@@ -75,7 +75,12 @@ export class Transcript {
         for (const { text, options } of record.questions) this.line(`  ? ${text} ${options.map((o) => o.label).join(" / ")} — Answer in the chat pane.`);
         return;
       case "questionResolved":
-        if (!record.stopped) this.line(`    ${record.answers.map((a) => a.choices.join(", ")).join(" · ") || "left to Nod"}`);
+        if ("unasked" in record) {
+          for (const { text } of record.unasked) this.line(`  ? ${text} — Nobody was asked, Nod decides.`);
+          return;
+        }
+        if (record.inChat) this.line("    answered in the chat");
+        else if (!record.stopped) this.line(`    ${record.answers.map((a) => a.choices.join(", ")).join(" · ") || "left to Nod"}`);
         return;
       case "conflictAsked":
         this.line(`  ? Another chat is editing ${record.file}. Change it here too? Answer in the chat pane.`);
@@ -90,7 +95,7 @@ export class Transcript {
         if (record.filesChanged > 0) this.line(`  ${record.filesChanged} file${record.filesChanged === 1 ? "" : "s"} · +${record.added} −${record.removed}`);
         return;
       case "compacted":
-        this.line(`  ── compacted turns ${record.fromTurn}–${record.throughTurn} ──`);
+        if (record.isAsked) this.line("  Older messages are summarised for the model.");
         return;
       case "failure":
         this.line(`  ! ${record.message}`);

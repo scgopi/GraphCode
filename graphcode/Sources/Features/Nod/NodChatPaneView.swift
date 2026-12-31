@@ -93,8 +93,8 @@ struct NodChatPaneView: View {
 
   private var input: NodRowInput {
     NodRowInput(
-      transcript: store.transcript, showsCompacted: store.isCompactedExpanded,
-      folds: store.folds, hasAfterTurn: slots.afterTurn != nil, style: style, files: facts,
+      transcript: store.transcript, folds: store.folds,
+      hasAfterTurn: slots.afterTurn != nil, style: style, files: facts,
       sideMarks: slots.sideMarks, gitNotes: slots.gitNotes, forks: slots.forks,
       shownVersions: store.shownVersions, leftAt: leftAt,
       notice: store.side.map { side in
@@ -106,7 +106,7 @@ struct NodChatPaneView: View {
     NodSignInView(
       model: NodSetupModel(), engine: store.signInEngine ?? store.engine,
       isEngineFixed: store.transcript.hasTurns || store.side != nil,
-      setsDefault: store.signInEngine == nil, isMainChat: store.loopType == .sketch,
+      setsDefault: store.signInEngine == nil,
       onSignedIn: { store.send(.signedIn) }, onLater: { store.send(.signInDeferred) }
     )
     .id(store.signInEngine)
@@ -135,7 +135,7 @@ struct NodChatPaneView: View {
           if let side = store.side {
             NodSideIntro(side: side)
           } else if NodChatPhase(store.state) == .starting {
-            NodStatusLine(text: "Starting Nod", since: .distantPast)
+            NodStatusLine(text: store.transcript.activity ?? "Starting Nod", since: .distantPast)
               .frame(maxWidth: NodTokens.Width.block)
               .padding(.bottom, 14)
               .nodSidePadding()
@@ -212,7 +212,6 @@ struct NodChatPaneView: View {
       return
     }
     guard let turn = store.transcript.turn(ofMessage: message) else { return }
-    if turn.isCompacted, !store.isCompactedExpanded { store.send(.compactedToggled) }
     let isPrompt = turn.prompt?.id == message
     let row = "\(turn.number)." + (isPrompt ? "prompt" : "\(message).0")
     // The rows of an older part of the chat are made after this.
@@ -266,7 +265,6 @@ struct NodChatPaneView: View {
   }
 
   private func show(_ match: NodSearch.Match) {
-    if match.isCompacted, !store.isCompactedExpanded { store.send(.compactedToggled) }
     for id in match.opens where store.folds[id] != true {
       store.send(.foldChanged(id: id, isOpen: true))
     }
@@ -309,11 +307,6 @@ struct NodChatPaneView: View {
     .frame(maxWidth: .infinity)
   }
 
-  private var hasCards: Bool {
-    slots.aboveComposer != nil || question != nil || NodNotice(store.state) != nil
-      || store.sendError != nil || (store.hosted != nil && store.hostAway != nil)
-  }
-
   private var cards: some View {
     VStack(spacing: 12) {
       slots.aboveComposer?()
@@ -322,6 +315,11 @@ struct NodChatPaneView: View {
       }
       if let notice = NodNotice(store.state) { NodNoticeCard(notice: notice, store: store) }
       hostNotice
+      if let server = store.transcript.shownToolServer {
+        NodToolServerView(server: server) { step in
+          store.send(.card(.signInServer(id: server.id, step)))
+        }
+      }
       if let error = store.sendError {
         HStack(spacing: 8) {
           Text(error).font(.nod(size: 13)).foregroundStyle(NodStyle.failed)
@@ -360,7 +358,7 @@ struct NodChatPaneView: View {
     case .previousQuestion: list.moveQuestion(-1)
     case .nextQuestion: list.moveQuestion(1)
     case .latest: list.scrollToBottom()
-    case .copy: return copyKeyedRow()
+    case .copy: return copyKeyedRow() || list.copySelection()
     case .look:
       guard list.keyRow != nil else { return false }
       return list.quickLook()
@@ -439,5 +437,13 @@ extension NodChatPaneView {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+  }
+}
+
+extension NodChatPaneView {
+  private var hasCards: Bool {
+    slots.aboveComposer != nil || question != nil || NodNotice(store.state) != nil
+      || store.transcript.shownToolServer != nil || store.sendError != nil
+      || (store.hosted != nil && store.hostAway != nil)
   }
 }

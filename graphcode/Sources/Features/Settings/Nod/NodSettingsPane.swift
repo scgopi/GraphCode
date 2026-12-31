@@ -8,6 +8,7 @@ struct NodSettingsPane: View {
   @Binding var settings: NodSettings
   @Bindable var setup: NodSetupModel
   var mcpServers: [NodMCPServer]
+  var readInstructions: @Sendable () async -> [NodInstructionFile] = NodInstructionFile.all
 
   @State private var newPattern = ""
   @State private var showsSetup = false
@@ -16,6 +17,7 @@ struct NodSettingsPane: View {
     Form {
       engineSection
       modelsSection
+      NodInstructionsSection(settings: $settings, read: readInstructions)
       permissionsSection
       allowlistSection
       spendSection
@@ -34,7 +36,7 @@ struct NodSettingsPane: View {
       ForEach(NodEngine.offered, id: \.self) { engine in
         HStack(spacing: 10) {
           Image(systemName: settings.engine == engine ? "largecircle.fill.circle" : "circle")
-            .foregroundStyle(settings.engine == engine ? Color.accentColor : .secondary)
+            .foregroundStyle(settings.engine == engine ? NodStyle.action : .secondary)
           VStack(alignment: .leading, spacing: 1) {
             Text(engine.displayName)
             Text(
@@ -46,7 +48,7 @@ struct NodSettingsPane: View {
           }
           Spacer()
           if setup.isSignedIn(engine) {
-            Text("signed in").font(.caption).foregroundStyle(NodSetupInk.ok)
+            Text("signed in").font(.caption).foregroundStyle(NodStyle.met)
             if engine == .codex {
               Button("Sign out") { Task { await setup.signOutOfChatGPT() } }
             } else if !engine.isInstalledProgram {
@@ -82,11 +84,11 @@ struct NodSettingsPane: View {
     }
   }
 
-  private var isOnlyForChats: Bool { settings.engine.isOnlyForChats }
+  private var judgesGoals: Bool { !settings.engine.answersOnlyInChats }
 
   private var modelsSection: some View {
     Section {
-      ForEach(isOnlyForChats ? [.sketch] : LoopType.allCases, id: \.self) { loopType in
+      ForEach(LoopType.allCases, id: \.self) { loopType in
         Picker(loopType.displayName, selection: startBinding(for: loopType)) {
           ForEach(
             NodSavedStartOption.all(for: loopType, in: settings.offering(loopType)), id: \.start
@@ -95,14 +97,14 @@ struct NodSettingsPane: View {
           }
         }
       }
-      if !settings.engine.isInstalledProgram {
+      if settings.engine.runsWithNobodyThere {
         Picker("Composite children", selection: $settings.compositeChildModel) {
           modelOptions(
             stored: settings.compositeChildModel,
             otherwise: settings.wordsWithoutChoice(for: .goalBased, isCompositeChild: true))
         }
       }
-      if !isOnlyForChats {
+      if judgesGoals {
         Picker("Goal evaluator", selection: $settings.goalEvaluatorModel) {
           modelOptions(
             stored: settings.goalEvaluatorModel,
@@ -116,8 +118,9 @@ struct NodSettingsPane: View {
     } footer: {
       Text(
         "Each provider keeps its own models. A model picked in the new-loop menu wins."
-          + (isOnlyForChats
-            ? ""
+          + (!judgesGoals
+            ? " Antigravity checks no goals: its goal loops end with graphcode node done or "
+              + "their check command."
             : " The goal evaluator checks each clause of a goal every time Nod tries to stop, so "
               + "a fast model is usually enough.")
       )
@@ -192,8 +195,10 @@ struct NodSettingsPane: View {
       Text("Shell allowlist")
     } footer: {
       Text(
-        "Not used any more, only kept for older versions. You allow a command when it asks, "
-          + "once or for that chat. Unattended types (Timed, and Composite children) can't stop to "
+        "With Claude on Ask, commands matching a pattern run without asking. In Auto, and with "
+          + "Copilot, Codex and Antigravity, this list does not count: there you allow a command "
+          + "when it asks, once or for that chat. A * never covers a private place, a file being "
+          + "written or a second command. Unattended types (Timed, and Composite children) can't stop to "
           + "ask. A command they'd have to ask about fails the run and shows up on the card. "
           + "It never waits silently."
       )
@@ -258,7 +263,7 @@ struct NodSettingsPane: View {
             Text("always on").font(.caption).foregroundStyle(.secondary)
           case .project:
             if server.needsSignIn {
-              Text("needs sign-in").font(.caption).foregroundStyle(NodSetupInk.warning)
+              Text("needs sign-in").font(.caption).foregroundStyle(NodStyle.attentionInk)
               Button("Connect") {}
                 .disabled(true)
                 .help("Nod runs the server's sign-in the first time it starts in that project.")
@@ -266,6 +271,7 @@ struct NodSettingsPane: View {
             Toggle("", isOn: mcpBinding(server.name))
               .labelsHidden()
               .toggleStyle(.switch)
+              .tint(NodStyle.muted)
               .controlSize(.small)
           }
         }
@@ -341,6 +347,7 @@ struct NodSavedStartOption: Equatable {
     var words = (model ?? NodModelCatalog.copilotModel(id: id)).displayName
     if saved.engine != settings.engine { words = "\(saved.engine.title), \(words)" }
     if let level = saved.level { words += ", \(level.title)" }
+    if let context = saved.context { words += ", \(context.title)" }
     return model == nil ? "\(words), not offered at the moment" : words
   }
 }
@@ -357,12 +364,8 @@ extension NodSettings {
     let alone = start(for: .goalBased, isCompositeChild: true).engine
     let whenAlone =
       " Timed loops and composite children run without you, so they use \(alone.displayName)."
-    if engine.isOnlyForChats {
-      return "New Main chats use \(engine.displayName). Every other loop goes on without you, so "
-        + "it uses \(attended.displayName)." + (alone == attended ? "" : whenAlone) + kept
-    }
     return "New loops use the model chosen for them below, then the one used last, then the "
-      + "selected engine." + (engine.isInstalledProgram ? whenAlone : "") + kept
+      + "selected engine." + (alone == attended ? "" : whenAlone) + kept
   }
 
   /// What starts a loop of this type while nothing is chosen for it.
@@ -405,9 +408,12 @@ extension NodSettings.EditPolicy {
       "Edits are staged, not written. A hunk lands in the loop's worktree only when you "
         + "accept it."
     case .auto:
-      "Edits arrive already accepted and stay reviewable until the turn ends. The "
-        + "provider decides itself when to ask you about a command, and stays on Ask unless "
-        + "messages to other loops are set to Send. \(NodChatMode.costOfClaudesChecks)"
+      "Edits arrive already accepted and stay reviewable until the turn ends. Copilot asks "
+        + "nothing while its permissions in Settings › Agents › Copilot CLI are on YOLO, and a "
+        + "command can then write outside the worktree too. Otherwise, or with commands or the "
+        + "network on Never, Copilot decides itself when to ask you, as Claude, Codex and "
+        + "Antigravity do. All of them stay on Ask unless messages to other loops are set to "
+        + "Send. \(NodChatMode.costOfClaudesChecks)"
     }
   }
 }

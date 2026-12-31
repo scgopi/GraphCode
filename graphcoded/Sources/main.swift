@@ -300,6 +300,7 @@ import GraphcodeKit
   SupportDirectory.prepare()
   NodRuntimeLocator.installAvailability()
   ZmxLocator.warm()
+  NodLoginVariables.warmForSessions()
   let supportDirectory = SupportDirectory.url
 
   let socketURL = DaemonSocketPath.url
@@ -453,13 +454,26 @@ import GraphcodeKit
   signal(SIGTERM, SIG_IGN)
   signal(SIGINT, SIG_IGN)
 
-  func makeShutdownSource(for signalNumber: Int32) -> DispatchSourceSignal {
-    let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
-    source.setEventHandler {
+  /// launchd kills this agent 5 seconds after SIGTERM (`exit timeout` in `launchctl print`), a
+  /// host after 15. The whole end has to fit, also when a message being typed hangs.
+  let isLeaving = DispatchSemaphore(value: 1)
+  @Sendable func endDaemon() {
+    guard isLeaving.wait(timeout: .now()) == .success else { return }
+    let leave: @Sendable () -> Void = {
       registry.flushPersistence()
       removeSocketPath()
       exit(0)
     }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: leave)
+    Task.detached {
+      await registry.prepareToEnd(within: .seconds(2))
+      DispatchQueue.main.async(execute: leave)
+    }
+  }
+
+  func makeShutdownSource(for signalNumber: Int32) -> DispatchSourceSignal {
+    let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
+    source.setEventHandler { endDaemon() }
     source.resume()
     return source
   }
@@ -489,9 +503,7 @@ import GraphcodeKit
       guard let current = ExecutableIdentity.of(path: executablePath), current != launchIdentity
       else { return }
       DaemonLog.shared.record("shutdown", [("reason", "binary-replaced")])
-      registry.flushPersistence()
-      removeSocketPath()
-      exit(0)
+      endDaemon()
     }
     timer.resume()
     return timer
@@ -503,21 +515,6 @@ import GraphcodeKit
     let planService = isHostWithOwnDaemon ? nil : PlanService(isChat: registry.isAttendedNodChat)
     planService?.start()
   #endif
-
-  /// Bridges a blocking socket read onto a background queue so the `Task` awaiting it
-  /// never blocks Swift concurrency's cooperative thread pool — the whole connection
-  /// handler below is otherwise just async/await hops (this, plus actor calls).
-  @Sendable func readFrameAsync(from fileDescriptor: Int32) async throws -> Data {
-    try await withCheckedThrowingContinuation { continuation in
-      DispatchQueue.global().async {
-        do {
-          continuation.resume(returning: try FramedMessageIO.readFrame(from: fileDescriptor))
-        } catch {
-          continuation.resume(throwing: error)
-        }
-      }
-    }
-  }
 
   /// A counter safe to bump from the accept loop's thread while connection tasks read it.
   final class ManagedAtomic: @unchecked Sendable {
@@ -551,7 +548,9 @@ import GraphcodeKit
   /// carries, short enough to read and stable for the daemon's lifetime.
   let connectionCounter = ManagedAtomic(0)
 
-  func handleConnection(_ fileDescriptor: Int32) {
+  let clientPlaces = ClientPlaces()
+
+  func handleConnection(_ fileDescriptor: Int32, at clientPlace: ClientPlaces.Place) {
     Task {
       let connectionID = UUID()
       let connection = connectionCounter.next()
@@ -578,7 +577,7 @@ import GraphcodeKit
       while true {
         let data: Data
         do {
-          data = try await readFrameAsync(from: fileDescriptor)
+          data = try await FramedMessageIO.nextFrame(from: fileDescriptor)
         } catch {
           break
         }
@@ -636,6 +635,7 @@ import GraphcodeKit
       // it. `close` tears the socket down, which is also what unblocks a writer parked on a
       // peer that stopped reading.
       OutboundChannels.close(fileDescriptor)
+      clientPlace.leave()
       DaemonLog.shared.record(
         "disconnect",
         [
@@ -653,7 +653,7 @@ import GraphcodeKit
   let firstFrameTimeout: TimeInterval = 10
   let stalledFrameTimeout: TimeInterval = 60
 
-  func handleNegotiatedConnection(_ fileDescriptor: Int32) {
+  func handleNegotiatedConnection(_ fileDescriptor: Int32, at clientPlace: ClientPlaces.Place) {
     handshakePlaces.wait()
     let place = HandshakePlace(handshakePlaces)
     let connection = BufferedUnixSocketConnection(
@@ -720,6 +720,7 @@ import GraphcodeKit
       await registry.removeConnection(connection.id)
       if outcome == .refused { await connection.flush(timeout: 2) }
       connection.closeDescriptor()
+      clientPlace.leave()
       DaemonLog.shared.record(
         "disconnect",
         [
@@ -742,7 +743,11 @@ import GraphcodeKit
     while true {
       let clientDescriptor =
         reclaimingListener?.accept() ?? accept(boundDescriptor, nil, nil)
-      guard clientDescriptor >= 0 else { continue }
+      guard clientDescriptor >= 0 else {
+        // Without a free file this fails at once, again and again.
+        if errno != EINTR { usleep(100_000) }
+        continue
+      }
       // Belt and braces beside the process-wide ignore above: this socket raises no
       // SIGPIPE whatever any library does to the signal disposition later.
       #if canImport(Darwin)
@@ -755,14 +760,19 @@ import GraphcodeKit
         isServing = RemoteDaemons.isServing
         asked = .now
       }
+      guard let clientPlace = clientPlaces.take() else {
+        DaemonLog.shared.record("client-refused", [("clients", String(ClientPlaces.most))])
+        clientPlaces.refuse(clientDescriptor)
+        continue
+      }
       if isServing {
         if replayCleanup == nil {
           listen(boundDescriptor, Int32(SOMAXCONN))
           replayCleanup = replayStore.startCleanup()
         }
-        handleNegotiatedConnection(clientDescriptor)
+        handleNegotiatedConnection(clientDescriptor, at: clientPlace)
       } else {
-        handleConnection(clientDescriptor)
+        handleConnection(clientDescriptor, at: clientPlace)
       }
     }
   }

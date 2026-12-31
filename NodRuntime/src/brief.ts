@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { efforts, type NodAttachment, type NodEffort } from "./protocol";
+import { contextNamed } from "./contextSize";
+import { efforts, type NodAttachment, type NodContext, type NodEffort } from "./protocol";
 
 /** `--inherit <path>`: the brief a composite child, fork or side chat starts from (PROTOCOL.md, Inherited briefs). */
 export interface NodBrief {
@@ -7,6 +8,8 @@ export interface NodBrief {
   fromNodeID?: string;
   text: string;
   attachments: NodAttachment[];
+  /** The size of the chat this one comes from. It counts for the same provider only. */
+  context?: { engine: string; size: NodContext };
   fork?: { conversationID?: string; messageID: string; mark?: string; effort?: NodEffort; history?: string };
 }
 
@@ -14,6 +17,8 @@ export function readBrief(path: string): NodBrief {
   const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   if (typeof raw.text !== "string") throw new Error(`brief ${path} has no text`);
   const fork = raw.fork as Record<string, unknown> | undefined;
+  const context = raw.context as Record<string, unknown> | undefined;
+  const size = contextNamed(context?.size);
   return {
     kind: typeof raw.kind === "string" ? raw.kind : "handoff",
     fromNodeID: typeof raw.fromNodeID === "string" ? raw.fromNodeID : undefined,
@@ -21,6 +26,7 @@ export function readBrief(path: string): NodBrief {
     attachments: Array.isArray(raw.attachments)
       ? (raw.attachments as NodAttachment[]).filter((a) => typeof a?.kind === "string" && typeof a?.reference === "string")
       : [],
+    ...(size && typeof context?.engine === "string" ? { context: { engine: context.engine, size } } : {}),
     fork:
       fork && typeof fork.messageID === "string"
         ? {

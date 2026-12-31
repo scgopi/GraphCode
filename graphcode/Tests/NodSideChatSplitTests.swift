@@ -297,7 +297,8 @@ struct NodSideChatSplitTests {
     #expect(store.state.nodChat?.quotes.isEmpty == true)
     let sent = NodCommand.send(
       .init(
-        text: "From a side chat, \"\(title)\":\n> Two\n>\n> widths\n\nUse this", delivery: .queue))
+        text: "From a side chat, \"\(title)\":\n> Two\n>\n> widths\n\nUse this", delivery: .steer,
+        openCards: ["a1"]))
     await store.receive(\.nodChat.commandFinished, .sent(sent))
   }
 

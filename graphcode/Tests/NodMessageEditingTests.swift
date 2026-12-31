@@ -115,6 +115,12 @@ struct NodMessageEditingTests {
     unmarked.endTurn(4)
     state.transcript = unmarked.transcript
     #expect(!state.canEdit(4))
+    var ofLoop = Self.threeTurns()
+    ofLoop.user("[graphcode] Pricing: done", id: "u9")
+    ofLoop.turn(4)
+    ofLoop.endTurn(4, mark: "k4")
+    state.transcript = ofLoop.transcript
+    #expect(!state.canEdit(4))
   }
 
   // MARK: Versions
@@ -122,7 +128,7 @@ struct NodMessageEditingTests {
   private func rows(_ log: NodLog, _ shown: [Int: Int] = [:]) -> [NodRow] {
     NodRowBuilder().allRows(
       NodRowInput(
-        transcript: log.transcript, showsCompacted: false, hasAfterTurn: false,
+        transcript: log.transcript, hasAfterTurn: false,
         style: NodMarkdownStyle(), shownVersions: shown))
   }
 
@@ -192,13 +198,35 @@ struct NodMessageEditingTests {
       id: UUID(), title: "Spike2", at: log.transcript.turns[1].startedAt.addingTimeInterval(1))
     let rows = NodRowBuilder().allRows(
       NodRowInput(
-        transcript: log.transcript, showsCompacted: false, hasAfterTurn: false,
+        transcript: log.transcript, hasAfterTurn: false,
         style: NodMarkdownStyle(), forks: [fork]))
     let index = rows.firstIndex { $0.id == "fork.\(fork.id)" }
     #expect(index.map { rows[$0].turn } == 2)
   }
 
   // MARK: Commands
+
+  @Test(arguments: [
+    ("/review", true), ("/review\nthis", true), ("  /plugin:do-it.now_2 this", true),
+    ("/Users/me/pic.png look at this", false), ("/tmp/a", false), ("/review/this", false),
+    ("/ review", false), ("//", false), ("/2", false), ("look at /review", false),
+  ])
+  func onlyOneWordAfterTheSlashIsACommand(text: String, isCommand: Bool) {
+    #expect(NodSlashCommand.begins(text) == isCommand)
+  }
+
+  @Test
+  func aMessageThatBeginsWithAPathIsSent() async {
+    let sent = LockIsolated<[NodCommand]>([])
+    let store = store(Self.threeTurns(), sent: sent)
+    await store.send(.draftChanged("/Users/me/pic.png look at this"))
+    await store.send(.returnPressed)
+    await store.finish()
+    #expect(
+      sent.value == [
+        .send(.init(text: "/Users/me/pic.png look at this", delivery: .steer, openCards: []))
+      ])
+  }
 
   @Test
   func slashPlanChangesTheModeAndSendsTheWords() async {
@@ -210,7 +238,8 @@ struct NodMessageEditingTests {
     await store.finish()
     #expect(
       sent.value == [
-        .setMode(.init(mode: .plan)), .send(.init(text: "Move the cap", delivery: .queue)),
+        .setMode(.init(mode: .plan)),
+        .send(.init(text: "Move the cap", delivery: .steer, openCards: [])),
       ])
     #expect(store.state.draft == "")
   }
@@ -231,7 +260,7 @@ struct NodMessageEditingTests {
     func make() -> TestStoreOf<NodChatFeature> {
       store(Self.threeTurns()) {
         $0.nodSettings.isSignedIn = { _ in isSignedIn.value }
-        $0.nodSettings.chooseEngine = { engine, _, _, _ in chosen.withValue { $0.append(engine) } }
+        $0.nodSettings.chooseEngine = { pick, _ in chosen.withValue { $0.append(pick.engine) } }
       }
     }
     let ready = make()

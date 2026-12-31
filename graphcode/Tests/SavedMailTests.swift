@@ -23,6 +23,7 @@ struct SavedMailTests {
   private let target = LoopNode(title: "Target", loopType: .turnBased, checkDescription: "?")
   private let worker = LoopNode(title: "Worker", loopType: .turnBased, checkDescription: "?")
   private let path = "/tmp/saved-mail"
+  private let runs = DaemonRuns()
 
   private var graph: LoopGraph {
     LoopGraph(
@@ -45,9 +46,16 @@ struct SavedMailTests {
 
   /// A store wired to disk as `ProjectRegistry` wires one. Dropping it and calling this
   /// again is a restart that flushes nothing.
-  private func store(_ directory: URL, _ world: SavedMailWorld) -> GraphStore {
+  private func store(
+    _ directory: URL, _ world: SavedMailWorld, late: LateSave? = nil
+  ) -> GraphStore {
     let persistence = ProjectPersistence(baseDirectory: directory)
-    let writer = GraphWriter(persistence: persistence)
+    let run = runs.next()
+    let writer = GraphWriter(persistence: persistence) { graph, durably in
+      late?.waitIfHeld()
+      defer { late?.isDone() }
+      return run.write { persistence.saveGraph(graph, durably: durably) }
+    }
     return GraphStore(
       graph: persistence.loadGraph(path: path) ?? graph,
       onGraphChanged: { writer.save($0) },
@@ -109,13 +117,23 @@ struct SavedMailTests {
   func eachTypedMessageIsOffTheDiskBeforeTheNextIsTyped() async throws {
     try await RemoteDaemons.$rampOverride.withValue(true) {
       try await withDirectory { directory in
-        let queueing = store(directory, SavedMailWorld())
+        let late = LateSave()
+        let queueing = store(directory, SavedMailWorld(), late: late)
         for text in ["one", "two"] {
           await queueing.handle(.messageNode(target.id, text: text, from: nil, followUp: true))
         }
+        late.hold()
+        await queueing.handle(.memoNode(target.id, text: "late", from: nil))
+        await wait { late.isWaiting }
+        #expect(late.isWaiting)
+
         let seen = LockedStrings()
         let persistence = ProjectPersistence(baseDirectory: directory)
-        let writer = GraphWriter(persistence: persistence)
+        let run = runs.next()
+        let writer = GraphWriter(persistence: persistence) { graph, durably in
+          defer { if graph.savedMail?.followUps.count == 1 { late.letGoAndWait() } }
+          return run.write { persistence.saveGraph(graph, durably: durably) }
+        }
         let loaded = try #require(persistence.loadGraph(path: path))
         let store = GraphStore(
           graph: loaded,
@@ -367,6 +385,44 @@ struct SavedMailTests {
   }
 }
 
+extension SavedMailTests {
+  /// What was typed must leave the file even when the save that takes it out fails.
+  @Test(arguments: [false, true])
+  func aTypedFollowUpWhoseSaveFailedIsNotTypedAfterARestart(stops: Bool) async throws {
+    try await withDirectory { directory in
+      try await RemoteDaemons.$rampOverride.withValue(true) {
+        let persistence = ProjectPersistence(baseDirectory: directory)
+        let (world, disk) = (SavedMailWorld(), HeldDisk())
+        let pause: Duration = stops ? .seconds(3600) : .milliseconds(50)
+        let writer = GraphWriter(persistence: persistence, pauses: pause...pause) {
+          disk.write($1) && persistence.saveGraph($0, durably: $1)
+        }
+        let store = GraphStore(
+          graph: graph, onGraphChanged: { writer.save($0) },
+          onSaveDurably: { writer.saveDurably($0, completion: $1) },
+          onDeliverMessage: { _, text, _ in MessageDelivery(await world.deliver(text)) },
+          onReadPresence: { _, _ in await world.read() },
+          onMailroomEnabled: { true }, followUpPollInterval: .milliseconds(30))
+        await store.handle(.messageNode(target.id, text: "one", from: nil, followUp: true))
+        await wait { onDisk(directory)?.savedMail?.followUps.count == 1 }
+        disk.fail()
+        await world.set(.idle)
+        await wait { await !world.delivered.isEmpty }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(onDisk(directory)?.savedMail != nil, "the save did not fail")
+
+        disk.fail(false)
+        if stops { writer.flush() } else { await wait { onDisk(directory)?.savedMail == nil } }
+
+        let next = self.store(directory, world)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await world.delivered == ["[graphcode] one"])
+        #expect(await next.graph.nodes.count == 2)
+      }
+    }
+  }
+}
+
 /// Posts, which are answered once they are in the file.
 extension SavedMailTests {
   private func posting(
@@ -576,7 +632,7 @@ private final class HeldDisk: @unchecked Sendable {
   var isWaiting: Bool { condition.withLock { waiting } }
   var isHeld: Bool { condition.withLock { isHolding } }
   func hold() { condition.withLock { isHolding = true } }
-  func fail() { condition.withLock { isFailing = true } }
+  func fail(_ fails: Bool = true) { condition.withLock { isFailing = fails } }
   func release() {
     condition.withLock {
       isHolding = false
@@ -591,6 +647,54 @@ private final class HeldDisk: @unchecked Sendable {
       waiting = false
       sawFlush = sawFlush || durably
       return !isFailing
+    }
+  }
+}
+
+/// The daemons that have the files one after another. `DaemonInstanceLock` lets the next one in
+/// only when the last has ended, so nothing of the last is written from then on.
+private final class DaemonRuns: @unchecked Sendable {
+  struct Run: Sendable {
+    let runs: DaemonRuns
+    let number: Int
+    func write(_ save: () -> Bool) -> Bool {
+      runs.lock.withLock { number == runs.latest ? save() : true }
+    }
+  }
+  private let lock = NSLock()
+  private var latest = 0
+  func next() -> Run {
+    lock.withLock {
+      latest += 1
+      return Run(runs: self, number: latest)
+    }
+  }
+}
+
+/// A save that is on its way when the next daemon starts.
+private final class LateSave: @unchecked Sendable {
+  private let condition = NSCondition()
+  private var isHeld = false
+  private var waiting = false
+  var isWaiting: Bool { condition.withLock { waiting } }
+  func hold() { condition.withLock { isHeld = true } }
+  func waitIfHeld() {
+    condition.withLock {
+      waiting = isHeld
+      while isHeld { condition.wait() }
+    }
+  }
+  func isDone() {
+    condition.withLock {
+      waiting = false
+      condition.broadcast()
+    }
+  }
+  func letGoAndWait() {
+    condition.withLock {
+      isHeld = false
+      condition.broadcast()
+      while waiting { condition.wait() }
     }
   }
 }

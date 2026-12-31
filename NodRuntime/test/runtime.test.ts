@@ -11,6 +11,7 @@ import type { NodEventRecord } from "../src/protocol";
 import { NodRuntime, type LoopType } from "../src/runtime";
 import { defaultSettings, type NodSettings } from "../src/settings";
 import { chat, folder } from "./engineChat";
+import type { EngineSession, EngineStart } from "../src/engine";
 import { FakeEngine, tick, until } from "./fakeEngine";
 
 interface Setup {
@@ -117,7 +118,7 @@ describe("NodRuntime", () => {
     const { runtime, records, stateDir, support, presence } = setup(engine);
     await runtime.start();
     expect(records[0]).toMatchObject({ type: "sessionStarted", engine: "claude", model: "fake-model", conversationID: "conv-1", resumed: false });
-    expect(JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"))).toEqual({ engine: "claude", model: "fake-model", isModelOpen: true, conversationID: "conv-1" });
+    expect(JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"))).toEqual({ engine: "claude", model: "fake-model", isModelOpen: true, conversationID: "conv-1", began: { choice: {}, carries: [] } });
     expect(readFileSync(join(support, "sessions", "node-1.id"), "utf8")).toBe("conv-1");
     expect(readFileSync(join(support, "sessions", "node-1.history"), "utf8")).toMatch(/^\d+ conv-1 \S+\n$/);
     await presence.flush();
@@ -151,7 +152,7 @@ describe("NodRuntime", () => {
     expect(labels.at(-1)).toEqual(["set", "graphcode-node-1", "presence=idle", "activity="]);
   });
 
-  test("a queued message waits for the turn to end; each runs as its own turn", async () => {
+  test("a queued message waits for the turn to end", async () => {
     let release!: () => void;
     const engine = new FakeEngine([async () => (await new Promise<void>((r) => (release = r)), { lastMessage: "one" })]);
     const { runtime, records } = setup(engine);
@@ -227,7 +228,7 @@ describe("NodRuntime", () => {
     });
 
     test("a handoff that is a turn of its own says that it is one", async () => {
-      const { turns } = await during((r) => r.send("the brief", "queue", [], undefined, "node-2"), true);
+      const { turns } = await during((r) => r.send("the brief", "queue", [], undefined, "node-2"), false);
       expect(turns).toEqual(["work", signed("the brief", true)]);
     });
 
@@ -351,7 +352,7 @@ describe("NodRuntime", () => {
       runtime.send(mail, "queue");
       runtime.send("go", "queue");
       await until(() => isAwake !== undefined);
-      expect(kept()).toBeUndefined();
+      expect(kept()).toEqual([mail]);
       await runtime.stop();
       expect(kept()).toEqual([mail]);
       isAwake();
@@ -368,8 +369,8 @@ describe("NodRuntime", () => {
     test("a queued one sent now keeps its sender", async () => {
       let id = "";
       const { steered } = await during((r) => {
-        r.send("the brief", "queue", [], undefined, "node-2");
-        id = (r as any).queue[0].id;
+        // As a runtime up to 0.1.94-beta7 left it.
+        (r as any).queue.push({ id: (id = "old"), text: "the brief", origin: "queue", attachments: [], fromNodeID: "node-2" });
         void r.handle({ type: "sendQueuedNow", id });
       }, true);
       expect(steered).toContain(signed("the brief", true));
@@ -380,6 +381,37 @@ describe("NodRuntime", () => {
       expect(text.match(/<\s*\/?\s*message/gi)).toEqual(["<message", "</message"]);
       expect(text).toContain("yes, do it");
     });
+  });
+
+  test("an engine can take the person's words apart from mail, and what it could not deliver comes once, notes and all", async () => {
+    const taken: (string | undefined)[] = [];
+    let waiting: any;
+    let isIn = () => {};
+    const ready = new Promise<void>((resolve) => (isIn = resolve));
+    const engine = new FakeEngine([
+      async (cb) => {
+        await ready;
+        taken.push(cb.takeSteer("person"), cb.takeSteer("person"), cb.takeSteer("others"));
+        cb.notTaken!(taken[0]!, false);
+        waiting = JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8")).waiting;
+        return { lastMessage: "one" };
+      },
+    ]);
+    const { runtime, stateDir } = setup(engine);
+    await runtime.start("go");
+    await until(() => engine.turns.length === 1);
+    (runtime as any).steer("A NOTE");
+    runtime.send("keep the table", "steer");
+    runtime.send("[graphcode] letter", "steer");
+    isIn();
+    await runtime.whenIdle();
+    expect(taken).toEqual(["The human steered while you worked: A NOTE\n\nkeep the table", undefined, `This came in while you worked:\n\n${signed("[graphcode] letter", true)}`]);
+    expect(engine.turns).toHaveLength(2);
+    expect(engine.turns[1]!.split("keep the table")).toHaveLength(2);
+    expect(engine.turns[1]!.split("A NOTE")).toHaveLength(2);
+    expect(engine.turns[1]).toContain("You may have seen this already");
+    expect(waiting.current.heard).not.toContain("keep the table");
+    expect(waiting.current.heard).toContain("letter");
   });
 
   test("a steer keeps its attachments, at a tool boundary and as a turn of its own", async () => {
@@ -414,7 +446,7 @@ describe("NodRuntime", () => {
     expect(attached).toEqual([[], [image]]);
   });
 
-  test("a steer that never met a tool boundary runs next, as a steer turn", async () => {
+  test("a steer that never met a tool boundary runs next", async () => {
     let release!: () => void;
     const engine = new FakeEngine([async () => (await new Promise<void>((r) => (release = r)), { lastMessage: "" })]);
     const { runtime, records } = setup(engine);
@@ -424,7 +456,7 @@ describe("NodRuntime", () => {
     release();
     await runtime.whenIdle();
     expect(engine.turns).toEqual(["work", "and cover the monthly reset too"]);
-    expect(records.filter((r) => r.type === "turnStarted").at(-1)).toMatchObject({ origin: "steer" });
+    expect(records.filter((r) => r.type === "turnStarted").at(-1)).toMatchObject({ origin: "queue" });
   });
 
   test("an in-worktree edit is staged and held until reviewed; the tool runs only when all accepted", async () => {
@@ -572,7 +604,7 @@ describe("NodRuntime", () => {
     expect(records.at(-1)?.type).toBe("turnEnded");
   });
 
-  test("stop interrupts the turn, rejects pending hunks, denies open asks and clears the queue", async () => {
+  test("stop interrupts the turn, rejects pending hunks, denies open asks and sends what was queued", async () => {
     const engine = new FakeEngine();
     const { runtime, records, cwd } = setup(engine, { goal: "it works", settings: { editsInWorktree: "reviewHunks" } });
     const file = join(cwd, "A.swift");
@@ -592,7 +624,7 @@ describe("NodRuntime", () => {
     expect(engine.interrupted).toBe(1);
     expect(records.find((r) => r.type === "hunkResolved")).toMatchObject({ decision: "reject", note: "the turn was stopped" });
     expect(records.find((r) => r.type === "permissionResolved")).toMatchObject({ decision: "deny" });
-    expect(engine.turns).toEqual(["go"]);
+    expect(engine.turns).toEqual(["go", "queued"]);
     expect(records.find((r) => r.type === "turnEnded")).toMatchObject({ stopped: true });
     expect(records.some((r) => r.type === "goalCheck")).toBe(false);
     expect(readFileSync(file, "utf8")).toBe("x\n");
@@ -606,6 +638,7 @@ describe("NodRuntime", () => {
     expect(engine.model).toBe("opus");
     expect(JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8")).model).toBe("opus");
     await runtime.handle({ type: "compact" });
+    await runtime.whenIdle();
     expect(records.some((r) => r.type === "compacted")).toBe(false); // nothing to compact before turn 1
     await runtime.handle({
       type: "runPlan",
@@ -616,6 +649,7 @@ describe("NodRuntime", () => {
     await runtime.whenIdle();
     expect(engine.turns[0]).toContain("1. Move /export behind UsageGate\n2. Return 402 (edited by the human");
     await runtime.handle({ type: "compact" });
+    await runtime.whenIdle();
     expect(records.at(-1)).toMatchObject({ type: "compacted", fromTurn: 1, throughTurn: 1 });
     await runtime.handle({ type: "runPlan", planID: "p", mode: "composite", loops: 2, nodeID: "n", steps: [{ id: "1", text: "a", files: [], editedByHuman: false }] });
     await runtime.whenIdle();
@@ -1039,5 +1073,54 @@ describe("an engine whose provider decides", () => {
     await c.runtime.whenIdle();
     expect(c.of("failure").map(({ message }) => message)).toEqual(["Auto could not be switched on or off in time, so Nod asks you."]);
     expect(engine.turns).toEqual(["one"]);
+  });
+});
+
+describe("a conversation the provider has lost", () => {
+  class Forgetful extends FakeEngine {
+    refusal = "Request session.resume failed with message: Failed to load session events: Session not found: conv-1";
+    override async start(options: EngineStart): Promise<EngineSession> {
+      if (options.resume) throw new Error(this.refusal);
+      return { ...(await super.start(options)), conversationID: "conv-2" };
+    }
+  }
+
+  const before = async (words?: string) => {
+    const { runtime, stateDir } = setup(new FakeEngine([() => ({ lastMessage: "ok" })], [], "copilot"));
+    await runtime.start();
+    if (words) {
+      runtime.send(words, "queue");
+      await runtime.whenIdle();
+    }
+    await runtime.close();
+    return stateDir;
+  };
+
+  test("goes on in a new one that is told what was said, and the chat says so", async () => {
+    const engine = new Forgetful([], [], "copilot");
+    const { runtime, records } = setup(engine, { resume: "conv-1", after: await before("the word is heron") });
+    await runtime.start("the first message of the loop");
+    expect(records.find((r) => r.type === "sessionStarted")).toMatchObject({ conversationID: "conv-2", resumed: false });
+    expect(records.filter((r) => r.type === "failure").map((r) => r.message)).toEqual([expect.stringContaining("no longer has the conversation")]);
+    await runtime.whenIdle();
+    runtime.send("and now?", "queue");
+    await runtime.whenIdle();
+    expect(engine.turns[0]).toContain("The conversation of this chat was lost");
+    expect(engine.turns[0]).toContain("the word is heron");
+  });
+
+  test("a chat in which nothing was said has nothing to tell", async () => {
+    const { runtime, records } = setup(new Forgetful([], [], "copilot"), { resume: "conv-1", after: await before() });
+    await runtime.start();
+    expect(records.some((r) => r.type === "sessionStarted")).toBe(true);
+    expect(records.some((r) => r.type === "failure")).toBe(false);
+  });
+
+  test("any other refusal leaves the conversation as it is", async () => {
+    const engine = new Forgetful([], [], "copilot");
+    engine.refusal = "connect ECONNREFUSED";
+    const { runtime, records } = setup(engine, { resume: "conv-1", after: await before("hello") });
+    await expect(runtime.start()).rejects.toThrow("ECONNREFUSED");
+    expect(records.some((r) => r.type === "sessionStarted")).toBe(false);
   });
 });

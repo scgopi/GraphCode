@@ -73,7 +73,7 @@ extension NSAttributedString.Key {
   static let nodMarked = NSAttributedString.Key("nodMarked")
   /// The level of the heading a paragraph is.
   static let nodHeadingLevel = NSAttributedString.Key("nodHeadingLevel")
-  /// The `NodCellSource` a piece of a cell was drawn from.
+  /// The `NodCellSource` a piece of a cell or of prose was drawn from.
   static let nodCellSource = NSAttributedString.Key("nodCellSource")
   /// What a copy takes instead of the characters on screen.
   static let nodCopyAs = NSAttributedString.Key("nodCopyAs")

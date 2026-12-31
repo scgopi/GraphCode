@@ -9,10 +9,10 @@ struct NodModelPickerView: View {
   var height: CGFloat?
 
   /// Four rows of the list.
-  static let minimumHeight: CGFloat = 370
+  static let minimumHeight: CGFloat = 390
 
   static func size(isNarrow: Bool, scale: CGFloat = 1) -> CGSize {
-    let size = isNarrow ? CGSize(width: 348, height: 460) : CGSize(width: 480, height: 440)
+    let size = isNarrow ? CGSize(width: 348, height: 504) : CGSize(width: 480, height: 484)
     return CGSize(width: size.width * scale, height: size.height * scale)
   }
 
@@ -29,7 +29,8 @@ struct NodModelPickerView: View {
       line
       list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).clipped()
       levels
-      foot
+      contexts
+      if let question = picker.question { tooLong(question) } else { foot }
     }
     .frame(width: size.width, height: height ?? size.height)
     .background(NodTokens.Palette.surfaceMenu)
@@ -40,6 +41,7 @@ struct NodModelPickerView: View {
     )
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Model")
+    .onAppear { model.sayNote() }
   }
 
   private var line: some View {
@@ -86,6 +88,8 @@ struct NodModelPickerView: View {
           ForEach(picker.sections) { section in
             if let engine = section.engine {
               NodPickerHeading(title: engine.title, detail: NodPickerWords.billed(engine))
+            } else if let title = section.title {
+              NodPickerHeading(title: title, detail: section.detail)
             }
             rows(section.rows)
           }
@@ -120,12 +124,20 @@ struct NodModelPickerView: View {
       if let message = picker.message {
         NodPickerMessageView(message: message, model: model)
       }
+      if let note = NodPickerWords.note(picker.tab, in: picker) { noteLine(note) }
       if !picker.rows.isEmpty {
         if picker.message != nil {
           line.padding(.horizontal, 10)
           Color.clear.frame(height: 6)
         }
-        scroll { rows(picker.rows) }
+        scroll {
+          ForEach(picker.sections) { section in
+            if let title = section.title {
+              NodPickerHeading(title: title, detail: section.detail, inset: 14)
+            }
+            rows(section.rows)
+          }
+        }
       }
     }
   }
@@ -162,6 +174,14 @@ struct NodModelPickerView: View {
     .padding(EdgeInsets(top: 7, leading: 14, bottom: 5, trailing: 14))
   }
 
+  private func noteLine(_ words: String) -> some View {
+    Text(words)
+      .font(.nod(size: 12))
+      .foregroundStyle(NodStyle.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(EdgeInsets(top: 0, leading: 14, bottom: 7, trailing: 14))
+  }
+
   private func loading(_ engine: NodEngine) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 10) {
@@ -173,7 +193,7 @@ struct NodModelPickerView: View {
       .frame(height: 30)
       .padding(.leading, 16)
       ForEach([92, 118, 104, 132, 86] as [CGFloat], id: \.self) { width in
-        RoundedRectangle(cornerRadius: 5).fill(NodTokens.Palette.lineStrong)
+        RoundedRectangle(cornerRadius: 5).fill(NodTokens.Palette.surfaceTinted)
           .frame(width: width, height: 9)
           .frame(height: 30)
           .padding(.leading, 36)
@@ -190,7 +210,9 @@ struct NodModelPickerView: View {
   }
 
   private func scroll<Rows: View>(@ViewBuilder _ content: () -> Rows) -> some View {
-    let rows = VStack(alignment: .leading, spacing: 0) { content() }.padding(.bottom, 6)
+    let rows = VStack(alignment: .leading, spacing: 0) { content() }
+      .padding(.bottom, picker.question == nil ? 6 : NodPickerRow.height)
+      .id("top")
     return ScrollViewReader { proxy in
       ScrollView { rows }
         .scrollBounceBehavior(.basedOnSize)
@@ -200,8 +222,24 @@ struct NodModelPickerView: View {
         .onChange(of: picker.marked) { before, marked in
           if let marked { proxy.scrollTo(row(beyond: marked, from: before)) }
         }
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { height in
+          if picker.question != nil { standOnWholeRow(proxy, height: height) }
+        }
     }
     .id(picker.isSearching ? nil : picker.tab)
+  }
+
+  /// The question takes room from the list, which then ends just below the marked model.
+  private func standOnWholeRow(_ proxy: ScrollViewProxy, height: CGFloat) {
+    let rows = picker.rows.map(\.choice)
+    guard let here = picker.marked.flatMap(rows.firstIndex(of:)) else { return }
+    let fitting = Int(height / (NodPickerRow.height * max(NodTextSize.shared.scale, 1)))
+    let first = here - max(fitting, 1) + 1
+    if first > 0 {
+      proxy.scrollTo(rows[first], anchor: .top)
+    } else {
+      proxy.scrollTo("top", anchor: .top)
+    }
   }
 
   /// The neighbor in the direction of the step, so that what comes next is in sight.
@@ -291,6 +329,92 @@ struct NodModelPickerView: View {
       .padding(EdgeInsets(top: 9, leading: 10, bottom: 10, trailing: 10))
     }
   }
+}
+
+extension NodModelPickerView {
+  // MARK: How much it holds
+
+  @ViewBuilder
+  private var contexts: some View {
+    switch picker.contexts {
+    case .none: EmptyView()
+    case .one(let size):
+      contextSection(NodPickerWords.oneSize, isEnabled: true) {
+        if let size {
+          Text(NodPickerWords.size(size)).font(.nod(size: 12.5)).foregroundStyle(NodStyle.body)
+            .padding(.trailing, 4)
+        }
+      }
+    case .strip(let engine, let sizes, let selected, let isEnabled):
+      let note = selected.map {
+        NodPickerWords.context(
+          $0, on: engine,
+          longCostsMore: model.picker.longCostsMore(
+            model.picker.marked ?? model.picker.facts.inUse),
+          isNarrow: isNarrow)
+      }
+      contextSection(note ?? "", isEnabled: isEnabled) {
+        NodPickerContexts(
+          sizes: sizes, selected: selected, isEnabled: isEnabled, isNarrow: isNarrow,
+          hasRing: model.stop == .context
+        ) { model.pickContext($0, closes: true) }
+      }
+    }
+  }
+
+  private func contextSection<Content: View>(
+    _ note: String, isEnabled: Bool, @ViewBuilder _ content: () -> Content
+  ) -> some View {
+    VStack(spacing: 0) {
+      if picker.levels == .unknown { line.padding(.bottom, 10) }
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
+          Text("Context").font(.nod(size: 12, weight: .semibold))
+            .foregroundStyle(isEnabled ? NodStyle.body : NodStyle.secondary)
+            .frame(minHeight: 17)
+            .accessibilityAddTraits(.isHeader)
+          if !note.isEmpty {
+            Text(note).font(.nod(size: 12)).foregroundStyle(NodStyle.secondary).lineLimit(1)
+              .frame(minHeight: 17)
+          }
+        }
+        .padding(.leading, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        content()
+      }
+      .frame(minHeight: 34)
+      .padding(EdgeInsets(top: 0, leading: 10, bottom: 10, trailing: 10))
+    }
+  }
+
+  private func tooLong(_ question: NodModelPicker.Question) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      line
+      VStack(alignment: .leading, spacing: 0) {
+        Text(question.title).font(.nod(size: 13, weight: .semibold)).foregroundStyle(NodStyle.ink)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(minHeight: 19)
+          .accessibilityAddTraits(.isHeader)
+        Text(question.text).font(.nod(size: 12.5)).foregroundStyle(NodStyle.body)
+          .lineSpacing(3)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(minHeight: 18)
+          .padding(.top, 3)
+        HStack(spacing: 8) {
+          NodPickerButton(
+            title: question.yes, isMain: true, hasRing: model.stop == .answer(isYes: true)
+          ) { model.answer(isYes: true) }
+          NodPickerButton(title: question.keep, hasRing: model.stop == .answer(isYes: false)) {
+            model.answer(isYes: false)
+          }
+        }
+        .padding(.top, 10)
+      }
+      .padding(EdgeInsets(top: 11, leading: 14, bottom: 13, trailing: 14))
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(question.title)
+  }
 
   // MARK: The foot
 
@@ -352,10 +476,14 @@ struct NodModelPickerView: View {
           model.useForNewLoops()
         }
       }
-      Text(isNarrow && !newLoops.isDone ? newLoops.shortDetail : newLoops.detail)
-        .font(.nod(size: 12))
-        .foregroundStyle(NodStyle.secondary)
-        .fixedSize(horizontal: false, vertical: true)
+      ViewThatFits(in: .horizontal) {
+        let detail = isNarrow && !newLoops.isDone ? newLoops.shortDetail : newLoops.detail
+        Text(detail).lineLimit(1)
+        Text(isNarrow ? detail : newLoops.tightDetail ?? detail)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .font(.nod(size: 12))
+      .foregroundStyle(NodStyle.secondary)
     }
   }
 }

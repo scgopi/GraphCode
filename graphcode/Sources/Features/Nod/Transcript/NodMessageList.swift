@@ -39,6 +39,16 @@ final class NodListModel {
     NodMarks(query: query, current: match?.row == row ? match?.occurrence : nil)
   }
 
+  /// Grows with each change of a selection that reaches over several rows.
+  var selectionChanges = 0
+  @ObservationIgnored var selectedPart: (String) -> Range<Int>? = { _ in nil }
+  @ObservationIgnored var copySelection: () -> Bool = { false }
+
+  func selected(in row: String) -> Range<Int>? {
+    _ = selectionChanges
+    return selectedPart(row)
+  }
+
   @ObservationIgnored var scrollToBottom: () -> Void = {}
   /// Puts a row this far under the top, once there is such a row.
   @ObservationIgnored var scrollToRow: (String, CGFloat) -> Void = { _, _ in }
@@ -96,7 +106,8 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
   var links = NodLinkHandler()
   var makeRow: (NodRow) -> AnyView = { _ in AnyView(EmptyView()) }
 
-  private(set) var rows: [NodRow] = []
+  private(set) var rows: [NodRow] = [] { didSet { selection.rowsChanged() } }
+  private(set) lazy var selection = NodSelection(list: self)
   private var paneWidth: CGFloat = 0
   private var scale: CGFloat = 1
   private var heights: [String: (row: NodRow, height: CGFloat)] = [:]
@@ -162,6 +173,9 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
       guard let self, let id = self.model.keyRow else { return nil }
       return self.rows.first { $0.id == id }
     }
+    table.selection = selection
+    model.selectedPart = { [weak self] in self?.selection.part(of: $0) }
+    model.copySelection = { [weak self] in self?.selection.copy() ?? false }
     followMarks()
     addBar()
   }
@@ -271,6 +285,7 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
   }
 
   private func settle(_ anchor: Anchor?) {
+    selection.check()
     table.layoutSubtreeIfNeeded()
     if followsEnd {
       goToEnd()
@@ -444,13 +459,15 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
   }
 
   private func fill(_ cell: NodRowCell, with row: NodRow) {
+    if cell.row != row.id { cell.forgetSelection() }
+    cell.row = row.id
     cell.gap = row.gap
     cell.contentWidth = contentWidth(row)
     cell.leading = max((paneWidth - columnWidth) / 2, 0) + row.indent
-    cell.alphaValue = row.isDimmed ? 0.6 : 1
     if case .prose(let text) = row.content {
       cell.showText(text, links: links)
       cell.showMarks(model.marks(for: row.id))
+      cell.showSelection(selection.part(of: row.id))
     } else {
       let id = row.id
       let width = contentWidth(row)
@@ -491,6 +508,17 @@ extension NodMessageListController {
         let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NodRowCell
       else { return }
       cell.showMarks(model.marks(for: rows[index].id))
+    }
+  }
+
+  /// Prose rows are told of a selection by hand too.
+  func showSelection() {
+    model.selectionChanges += 1
+    table.enumerateAvailableRowViews { [weak self] _, index in
+      guard let self, rows.indices.contains(index), rows[index].isProse,
+        let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NodRowCell
+      else { return }
+      cell.showSelection(selection.part(of: rows[index].id))
     }
   }
 
@@ -626,6 +654,8 @@ extension NodMessageListController {
       return CGFloat(min(table.rows.count, NodTable.foldAbove) + 1) * 40
     case .prompt(let message, _, _, _, _):
       return CGFloat(1 + message.text.count * 7 / Int(width)) * 22 + 22 + NodPromptBand.barHeight
+    case .sent(let message, _, _):
+      return CGFloat(1 + message.text.count * 7 / Int(width)) * 22 + 22
     case .rule: return 1
     case .activity, .note, .stopped, .status, .divider, .sources: return 22
     case .changedFiles(let changes):
@@ -649,6 +679,7 @@ extension NodMessageListController {
     switch item {
     case .permission: return 190
     case .conflict: return 170
+    case .question(let card) where card.isUnasked: return 22
     case .question(let card):
       guard let first = card.asked.questions.first else { return 22 }
       return 150 + CGFloat(first.options.count) * 58
@@ -689,10 +720,33 @@ final class NodListTableView: NSTableView {
     true
   }
 
-  override var acceptsFirstResponder: Bool { false }
+  weak var selection: NodSelection?
+
+  /// The table itself takes the keyboard only for a selection over several rows.
+  override var acceptsFirstResponder: Bool { selection?.range != nil }
+
+  override func mouseDown(with event: NSEvent) { selection?.track(event, in: self) }
+
+  override func keyDown(with event: NSEvent) { interpretKeyEvents([event]) }
+
+  @objc func copy(_ sender: Any?) { _ = selection?.copy() }
+
+  override func selectAll(_ sender: Any?) {}
+
+  override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+    if item.action == #selector(copy(_:)) { return selection?.range != nil }
+    if item.action == #selector(selectAll(_:)) { return false }
+    return super.validateUserInterfaceItem(item)
+  }
+
+  override func cancelOperation(_ sender: Any?) {
+    selection?.clear()
+    window?.makeFirstResponder(nil)
+  }
 }
 
 final class NodRowCell: NSView {
+  var row: String?
   var gap: CGFloat = 0
   var leading: CGFloat = 0
   var contentWidth: CGFloat = 0
@@ -709,6 +763,14 @@ final class NodRowCell: NSView {
   required init?(coder: NSCoder) { nil }
 
   func showMarks(_ marks: NodMarks) { text?.marks = marks }
+
+  func showSelection(_ part: Range<Int>?) { text?.share(part) }
+
+  /// The view goes on to show another row, where other words stand in its place.
+  func forgetSelection() {
+    text?.share(nil)
+    text?.setSelectedRange(NSRange(location: 0, length: 0))
+  }
 
   func look(at character: Int) { text?.look(at: character) }
 

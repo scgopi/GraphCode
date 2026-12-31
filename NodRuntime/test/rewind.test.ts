@@ -202,7 +202,7 @@ describe("starting fresh", () => {
     engine.queueTurn(() => new Promise(() => {}));
     await send("three");
     await until(() => all("turnStarted").at(-1)?.origin === "user" && engine.turns.at(-1) === "three");
-    await send("STOPPED");
+    await send("AFTER THE STOP");
     await runtime.handle({ type: "stop" });
     await runtime.whenIdle();
     await say("four");
@@ -210,7 +210,7 @@ describe("starting fresh", () => {
     await runtime.handle({ type: "startFresh" });
     await until(() => all("compacted").length === 1);
     const words = /<earlier_messages>\n([^]*)\n<\/earlier_messages>/.exec(kept().note)![1]!;
-    expect(words.split("\n\n")).toEqual(["one", "LAST WORDS", "two", "STEERED", "three", "four"]);
+    expect(words.split("\n\n")).toEqual(["one", "LAST WORDS", "two", "STEERED", "three", "AFTER THE STOP", "four"]);
   });
 
   test("does not tell what was taken back while a loop's message was answered", async () => {
@@ -223,9 +223,9 @@ describe("starting fresh", () => {
     await send("one");
     await until(() => finish.length === 1);
     await send("[graphcode] Pricing: mail");
-    await send("REMOVED");
     finish[0]!();
     await until(() => finish.length === 2);
+    await send("REMOVED");
     await runtime.handle({ type: "removeQueued", id: all("userMessage").at(-1)!.id });
     finish[1]!();
     await runtime.whenIdle();
@@ -233,6 +233,19 @@ describe("starting fresh", () => {
     await runtime.handle({ type: "startFresh" });
     await until(() => all("compacted").length === 1);
     expect(/<earlier_messages>\n([^]*)\n<\/earlier_messages>/.exec(kept().note)![1]).toBe("one");
+  });
+
+  test("tells all of what shared one turn", async () => {
+    const engine = new FakeEngine();
+    const { runtime, all, kept } = chat(engine);
+    for (const text of ["one", "two", "three"]) runtime.send(text, "steer");
+    await runtime.start();
+    await runtime.whenIdle();
+    expect(engine.turns).toHaveLength(1);
+    engine.queueTurn(() => ({ lastMessage: "SUMMARY" }));
+    await runtime.handle({ type: "startFresh" });
+    await until(() => all("compacted").length === 1);
+    expect(/<earlier_messages>\n([^]*)\n<\/earlier_messages>/.exec(kept().note)![1]!.split("\n\n")).toEqual(["one", "two", "three"]);
   });
 
   test("tells what the agent got while its engine woke up", async () => {
@@ -365,10 +378,68 @@ describe("forks and side chats", () => {
   });
 });
 
+test("a system that refuses the handover leaves the chat as it was, and it is not tried again at once", async () => {
+  const steps: string[] = [];
+  let isThere = true;
+  const successor = { isThere: () => isThere, isReady: async () => true, take: () => void steps.push("take"), failed: () => void (steps.push("failed"), (isThere = false)) };
+  const engine = new FakeEngine();
+  engine.close = async () => void steps.push("close");
+  const it = chat(engine, { successor, onLeaving: async () => void steps.push("leaving"), onStaying: async () => void steps.push("staying") });
+  await it.runtime.start();
+  await it.say("one");
+  await it.say("two");
+  expect(steps).toEqual(["leaving", "close", "take", "failed", "staying"]);
+  expect(engine.turns).toEqual(["one", "two"]);
+  expect(engine.started?.resume).toBe("conv-1");
+  expect(it.all("sessionStarted").map(({ sameRun }) => sameRun)).toEqual([undefined, true]);
+  expect(it.all("failure")).toEqual([]);
+});
+
+test("while somebody waits for an answer, nothing is handed over", async () => {
+  const steps: string[] = [];
+  const engine = new FakeEngine();
+  engine.close = async () => void steps.push("close");
+  const it = chat(engine, {
+    successor: { isThere: () => true, isReady: async () => true, take: () => void steps.push("take"), failed: () => {} },
+    onLeaving: async () => false,
+    onStaying: async () => void steps.push("staying"),
+  });
+  await it.runtime.start();
+  await it.say("one");
+  expect(steps).toEqual(["staying"]);
+  expect(engine.turns).toEqual(["one"]);
+});
+
+test.each(["before it is asked", "during the look at the new one", "while nobody is let in any more"])("shortening an idle chat is not cut: %s", async (when) => {
+  const steps: string[] = [];
+  let shortened = () => {};
+  const engine = new FakeEngine();
+  engine.close = async () => void steps.push("close");
+  engine.compact = () => (steps.push("shorten"), new Promise((resolve) => (shortened = () => resolve({ lastMessage: "" }))));
+  const compact = () => void it.runtime.handle({ type: "compact" });
+  const successor = {
+    isThere: () => false,
+    isReady: async () => (steps.push("look"), when.startsWith("during") && compact(), true),
+    take: () => void steps.push("take"),
+    failed: () => {},
+  };
+  const it = chat(engine, { successor, onLeaving: async () => void (when.startsWith("while") && compact()), onStaying: async () => void steps.push("staying") });
+  await it.runtime.start();
+  await it.say("one");
+  if (when.startsWith("before")) compact();
+  await it.runtime.handle({ type: "renew" });
+  await until(() => steps.includes("shorten"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(steps).toEqual({ b: ["shorten"], d: ["look", "shorten"], w: ["look", "shorten", "staying"] }[when[0]!]!);
+  shortened();
+  await it.say("two");
+  expect(engine.turns.at(-1)).toContain("two");
+});
+
 describe("undoing a stopped turn", () => {
-  async function stopped(setup: (cwd: string) => { file: string; after: string }) {
+  async function stopped(setup: (cwd: string) => { file: string; after: string }, options = {}) {
     const engine = new FakeEngine();
-    const it = chat(engine, { settings: { ...defaultSettings, editsInWorktree: "auto" } });
+    const it = chat(engine, { settings: { ...defaultSettings, editsInWorktree: "auto" }, ...options });
     const { file, after } = setup(it.cwd);
     engine.queueTurn(writes(file, after));
     await it.runtime.start();
@@ -378,6 +449,17 @@ describe("undoing a stopped turn", () => {
     await it.runtime.whenIdle();
     return { ...it, engine, file };
   }
+
+  test("an installed Nod waits, because only this process can still undo them", async () => {
+    let asked = 0;
+    const successor = { isThere: () => false, isReady: async () => (asked++, false), take: () => {}, failed: () => {} };
+    const it = await stopped((cwd) => ({ file: join(cwd, "A.swift"), after: "new\n" }), { successor });
+    await it.runtime.handle({ type: "renew" });
+    expect(asked).toBe(0);
+    await it.runtime.handle({ type: "undoEdits", turn: 1 });
+    await it.runtime.handle({ type: "renew" });
+    await until(() => asked === 1);
+  });
 
   test("puts the file back and tells the agent", async () => {
     const it = await stopped((cwd) => {

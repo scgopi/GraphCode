@@ -165,7 +165,7 @@ extension CLISessionBackend {
       },
       sendInput: { node, text, projectPath in
         if kind == .nod, let delivered = await NodSessionLog.deliver(text, to: node) {
-          return delivered ? .typed : .notTyped
+          return delivered
         }
         return await ZmxSessionLauncher.send(text, to: node, projectPath: projectPath)
       },
@@ -329,7 +329,15 @@ extension CLISessionBackend {
   /// spawning. Routing through `backend(for:)` is what makes a node's chosen backend
   /// mean something at runtime rather than only in the picker.
   public static let ensureSession: @Sendable (LoopNode, String?) -> Void = { node, path in
-    detached.run(path) { await backend(for: node).launch(node, path) }
+    // A start on another machine opens its terminal there, and may wait long for the machine.
+    let isRemote = path.flatMap(RemoteProjectLocation.parse(projectPath:)) != nil
+    let isStillWanted = isRemote ? nil : LaunchTurns.isStillWanted
+    detached.run(path) {
+      guard let isStillWanted else { return await backend(for: node).launch(node, path) }
+      await LaunchTurns.shared.run(if: isStillWanted) {
+        await backend(for: node).launch(node, path)
+      }
+    }
   }
 
   public static let restoreRebootedSessions: @Sendable ([LoopNode], String) async -> Void = {
@@ -340,7 +348,8 @@ extension CLISessionBackend {
   static let recoverSession:
     @Sendable (LoopNode, String?, Bool) async -> ZmxSessionLauncher.StartOutcome = {
       node, path, resumeOnly in
-      await ZmxSessionLauncher.start(node, projectPath: path, resumeOnly: resumeOnly)
+      await ZmxSessionLauncher.start(
+        node, projectPath: path, resumeOnly: resumeOnly, isPatient: false)
     }
 
   public static let terminateSession: @Sendable (LoopNode, String?) -> Void = { node, path in
@@ -382,6 +391,15 @@ extension CLISessionBackend {
     {
       node, text, path in
       await backend(for: node).sendInput(node, text, path)
+    }
+
+  /// A heartbeat into a local Nod loop, marked as a timer turn so its runtime keeps one
+  /// waiting at most. `nil` leaves the heartbeat to `deliverMessage`.
+  public static let deliverHeartbeat:
+    @Sendable (LoopNode, String, String?) async -> MessageDelivery? = { node, text, path in
+      guard node.backend == .nod, RemoteProjectLocation.parse(projectPath: path ?? "") == nil
+      else { return nil }
+      return await NodSessionLog.deliver(text, to: node, origin: .timer)
     }
 
   /// The usage-reading hook `GraphStore` is wired with.

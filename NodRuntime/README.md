@@ -81,10 +81,16 @@ bun src/main.ts -p "hello"     # from source
 
 **How the pieces behave**
 
-- **Turns** run one at a time. `send {queue}` waits for the turn to end; `send {steer}` is
-  delivered at the next tool boundary through the engine's PostToolUse `additionalContext`,
-  and a steer that never meets a tool boundary runs next as a `steer` turn. `stop` interrupts
-  the turn, rejects its pending hunks, denies its open asks and clears the queue.
+- **Turns** run one at a time. `send {steer}` is delivered at the next tool boundary, as a
+  message of the person and never inside a tool's result: Codex, Antigravity and Copilot take
+  one into a running turn, once Copilot runs no other tool. Claude Code would put it into the
+  result, so Nod ends Claude Code's turn after the step (`PostToolBatch`, `continue: false`)
+  and sends the message as the next one, inside the same turn of Nod. Mail of other loops
+  rides `additionalContext` in Claude and Copilot, and is named as mail everywhere. A helper
+  gets none of it: it waits until the helper is done. What meets no tool boundary goes
+  out in the next turn, all of it together. `send {queue}` makes a row with a turn of its own
+  after that. `stop` interrupts the turn, rejects its pending hunks and denies its open asks;
+  then what waits goes out.
 - **Edits** are held until every hunk of the edit has a decision. All accepted, the agent's
   own tool writes the edit; some accepted, the runtime writes those to the file as it is now
   and the tool is refused with the reviewer's notes. In Auto mode hunks arrive accepted; a
@@ -93,7 +99,7 @@ bun src/main.ts -p "hello"     # from source
   review mode rather than written unreviewed.
 - **The gate** is authoritative: the Claude engine forces every Bash/edit/web/MCP call
   through `canUseTool` with a PreToolUse `ask`, so the human's own Claude Code allow rules
-  can't bypass it; Copilot routes every shell/write/url/mcp request through one handler.
+  can't bypass it; Copilot routes every shell/write/url/mcp request through one handler, and Nod's `onPreToolUse` hook has it ask about every command, also one it takes for a read.
   Allowlisted commands run; compound commands must be allowlisted in every part, and
   command substitutions never are. A network command is asked about as `network`. Timed
   loops (and `--unattended` composite children) fail the run with `permissionUnavailable`
@@ -139,7 +145,7 @@ Settings › Agents › Nod:
 | Account | Used as |
 |---|---|
 | `anthropic-api-key` | the Claude engine's only credential, passed to Claude Code as `ANTHROPIC_API_KEY` |
-| `github-token` | the Copilot SDK's `gitHubToken`; without it, the Copilot CLI's own GitHub login |
+| `github-token` | the Copilot SDK's `github.token`; without it, the Copilot CLI's own GitHub login |
 
 The Claude engine never uses a claude.ai login (policy, mailroom #1190). Claude Code runs
 with every inherited credential variable stripped and `CLAUDE_CONFIG_DIR` set to
@@ -158,7 +164,7 @@ of sitting in Claude Code's retry backoff.
 |---|---|---|
 | `graphcode-nod` | ~64 MB | `bun build --compile` (no Node or Bun needed) |
 | `claude` | ~228 MB | the Claude Code the Agent SDK bundles (keeps Anthropic's signature) |
-| `copilot-runtime`, `runtime.node` | ~86 MB | the Copilot SDK's runtime (keeps GitHub's signature) |
+| `copilot-runtime`, `runtime.node` | ~197 MB | the Copilot SDK's runtime, always a process of its own (keeps GitHub's signature) |
 | `ripgrep/bin/<platform>/rg` | ~4 MB | the ripgrep the Copilot SDK brings, which its runtime starts for `grep` and `glob` (keeps GitHub's signature) |
 
 With `SIGN_IDENTITY` set it signs `graphcode-nod` with the hardened runtime and

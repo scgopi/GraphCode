@@ -12,7 +12,7 @@ import Foundation
 ///   session recalled facts from before the move).
 /// - **Copilot** transplants its whole `session-state/<id>/` directory under a fresh
 ///   id, text files rewritten. `--resume` restores from exactly that directory. If a
-///   given Copilot build refuses the transplant, the ensure dial's resume-dead
+///   given Copilot build refuses the transplant, the ensure dial's resume-gone
 ///   fallback already starts the loop fresh — degradation, not breakage.
 /// - **Codex cannot resume at all** (`supportsResume` is false), so its rollout rides
 ///   along as carried history — readable in the bundle, installed under

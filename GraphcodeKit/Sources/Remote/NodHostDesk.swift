@@ -48,7 +48,7 @@ actor NodHostDesk {
         path: try Self.keep(data, of: id, name: name, at: at, isLast: isLast, in: state))
     case .card:
       let log = state.appendingPathComponent(NodProtocol.eventsFileName)
-      return .card(NodSessionFold(records: NodSessionLog.records(inLogAt: log)).cardState)
+      return .card(NodSessionLog.fold(ofLogAt: log).cardState)
     }
   }
 

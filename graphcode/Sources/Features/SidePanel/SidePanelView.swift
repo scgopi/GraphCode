@@ -115,8 +115,11 @@ struct SidePanelView<Terminal: View, Loop: View>: View {
       }
     case .files:
       if let files = store.scope(state: \.sideFiles, action: \.sideFiles) {
-        SideFilesView(store: files, actions: fileActions) { store.send(.side(.fileQuoted($0))) }
-          .simultaneousGesture(TapGesture().onEnded { store.send(.side(.focused)) })
+        SideFilesView(
+          store: files, actions: fileActions, onQuote: { store.send(.side(.fileQuoted($0))) },
+          livePage: livePage
+        )
+        .simultaneousGesture(TapGesture().onEnded { store.send(.side(.focused)) })
       } else {
         Color.clear.onAppear { store.send(.side(.opened(.files))) }
       }
@@ -161,11 +164,24 @@ struct SidePanelView<Terminal: View, Loop: View>: View {
     return store.graph.nodes[id: id]?.title
   }
 
+  private var pagePictures: URL {
+    NodRuntimeLocator.stateDirectory(forNodeID: store.node.id)
+      .appendingPathComponent("pages", isDirectory: true)
+  }
+
+  private func livePage(_ id: UUID, _ path: String) -> SideBrowserView {
+    let page = SideBrowserStore.shared.page(for: id, file: path, pictures: pagePictures)
+    page.onWebLink = { store.send(.side(.linkOpened(.page($0)))) }
+    page.onPicked = { store.send(.side(.elementPicked($0))) }
+    return SideBrowserView(
+      page: page, suggestions: [], onFocused: { store.send(.side(.focused)) },
+      onSource: { store.send(.sideFiles(.pageClosed)) })
+  }
+
   private func browser(_ tab: SidePanelTab) -> some View {
     let page = SideBrowserStore.shared.page(
       for: tab.id, projectPath: store.projectPath, url: tab.url,
-      pictures: NodRuntimeLocator.stateDirectory(forNodeID: store.node.id)
-        .appendingPathComponent("pages", isDirectory: true))
+      pictures: pagePictures)
     return SideBrowserView(
       page: page, suggestions: store.localServers, sessionName: sessionName,
       onFocused: { store.send(.side(.focused)) }

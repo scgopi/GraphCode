@@ -16,6 +16,9 @@ struct NodTranscript: Equatable {
     var conversationID: String
     /// Which Nod it runs. `nil` from releases that did not say.
     var program: String?
+    /// It takes up the installed Nod itself.
+    var renews = false
+    var instructions: [NodEvent.Instructions] = []
   }
 
   struct Turn: Equatable, Identifiable {
@@ -24,13 +27,13 @@ struct NodTranscript: Equatable {
     var startedAt: Date
     var prompt: NodEvent.UserMessage?
     var items: [Item] = []
+    /// Sent into this turn, and not read by Nod yet.
+    var unread: Set<String> = []
     var ended: NodEvent.TurnEnded?
     var endedAt: Date?
     /// Closed by the next turn starting without ever writing `turnEnded` — the runtime was
     /// stopped or killed mid-turn.
     var wasInterrupted = false
-    /// Folded into a "Compacted N turns" divider; the originals stay readable.
-    var isCompacted = false
     /// The turn whose message was sent again as this one's.
     var replaces: Int?
 
@@ -59,6 +62,7 @@ struct NodTranscript: Equatable {
     case helpers(HelperGroup)
     case question(QuestionCard)
     case conflict(ConflictCard)
+    case serverLine(ServerLine)
 
     var id: String {
       switch self {
@@ -77,6 +81,7 @@ struct NodTranscript: Equatable {
       case .conflict(let card): return "conflict:\(card.asked.askID)"
       case .mailDraft(let draft): return "draft:\(draft.draftID)"
       case .mailSent(let sent): return "sent:\(sent.mail.messageID)"
+      case .serverLine(let line): return "server:\(line.seq):\(line.server.id)"
       }
     }
   }
@@ -114,6 +119,8 @@ struct NodTranscript: Equatable {
     var decidedAt: Date?
     /// The turn ended before anybody answered.
     var isDropped = false
+    /// The person sent a message instead.
+    var isInChat = false
     /// Which run of the runtime asked. Each one counts its asks from the start.
     var run = 0
     /// "Always" was taken back.
@@ -136,9 +143,24 @@ struct NodTranscript: Equatable {
     var at: Date
   }
 
+  struct ServerLine: Equatable {
+    var seq: Int
+    var server: NodToolServer
+    /// The session it speaks of goes on, so it still changes.
+    var isCurrent = true
+  }
+
   private(set) var session: Session?
   private(set) var runs = 0
   var turns: [Turn] = []
+  /// The model has these turns only as a summary, so it cannot go back into them. They look like
+  /// all others.
+  var compactedThrough = 0
+  /// The turns after which somebody typed `/compact`.
+  var compactAnswers: Set<Int> = []
+
+  func isCompacted(_ turn: Turn) -> Bool { turn.number <= compactedThrough }
+
   /// What the chat went back over, by the number of its first turn.
   private(set) var replaced: [Int: [Turn]] = [:]
   private var nextReplaces: Int?
@@ -147,6 +169,10 @@ struct NodTranscript: Equatable {
   var queued: [NodEvent.UserMessage] = []
   /// From other loops, and starts no turn: it goes along with the person's next message.
   var forPerson: [NodEvent.UserMessage] = []
+  var waitsBecause: String?
+  /// Came while nothing ran and nothing waited, so it begins the next turn and is no row in the queue.
+  var beginsNext: String?
+  var waitsUntil: String?
   /// The message of the running turn, when the turn is in the log before it.
   private var awaited: String?
   /// The queued message the person is changing: it keeps its place and does not start.
@@ -169,6 +195,7 @@ struct NodTranscript: Equatable {
   private var finishedCostUSD: Double = 0
   private var finishedPremiumRequests = 0
   private(set) var activity: String?
+  var toolServers: [NodToolServer] = []
   private(set) var failure: NodEvent.Failure?
   private(set) var lastSeq = 0
   private(set) var lastAt = Date.distantPast
@@ -214,12 +241,15 @@ struct NodTranscript: Equatable {
   private mutating func applyLifecycle(_ record: NodEventRecord) -> Bool {
     switch record.event {
     case .sessionStarted(let started): startSession(started, at: record.at)
-    case .turnStarted(let started): startTurn(started, at: record.at)
+    case .turnStarted(let started):
+      startTurn(started, at: record.at)
+      replaceToolServers(toolServers)
     case .turnEnded(let ended): endTurn(ended, at: record.at)
     case .usage(let usage): self.usage = usage
     case .compacted(let compacted): compact(compacted)
     case .rewound(let rewound): rewind(rewound)
     case .activity(let activity): self.activity = activity.line
+    case .toolServers(let list): replaceToolServers(list.servers)
     case .options(let options): self.options = options
     case .queueChanged(let queue): replaceQueue(queue)
     case .failure(let failure): self.failure = failure
@@ -235,6 +265,7 @@ struct NodTranscript: Equatable {
     case .hunkResolved(let resolved): resolveHunk(resolved)
     case .permissionResolved(let resolved): resolvePermission(resolved)
     case .permissionForgotten(let forgotten): forgetPermission(forgotten)
+    case .questionResolved(let resolved) where resolved.unasked != nil: return false
     case .planResolved, .questionResolved, .conflictResolved, .helperText: resolveCard(event)
     default: return false
     }
@@ -265,6 +296,7 @@ struct NodTranscript: Equatable {
     case .helper(let helper): updateHelper(helper)
     case .questionAsked(let asked):
       append(.question(QuestionCard(asked: asked, askedAt: lastAt)), toTurn: asked.turn)
+    case .questionResolved(let resolved): appendUnasked(resolved, inTurn: openTurn)
     case .conflictAsked(let asked):
       append(.conflict(ConflictCard(asked: asked, askedAt: lastAt)), toTurn: asked.turn)
     case .mailDraft(let draft): append(.mailDraft(draft), toTurn: openTurn)
@@ -286,9 +318,11 @@ struct NodTranscript: Equatable {
       forgetMarks()
       usage?.planLeft = nil
     }
+    closeServerLines()
     session = Session(
       engine: started.engine, model: started.model, conversationID: started.conversationID,
-      program: started.program)
+      program: started.program, renews: started.renews == true,
+      instructions: started.instructions ?? [])
     clearFailure([.signInExpired, .engineError, .engineUnavailable])
   }
 
@@ -297,8 +331,17 @@ struct NodTranscript: Equatable {
     var turn = Turn(number: started.turn, origin: started.origin, startedAt: date)
     turn.prompt = takePrompt(of: started)
     awaited = turn.prompt == nil ? started.messageID : nil
+    // A restart came before the agent got the message, so its turn begins again.
+    if let id = started.messageID, let last = turns.last, last.wasCut, last.prompt?.id == id,
+      last.items.allSatisfy({ if case .steer = $0 { true } else { false } })
+    {
+      turns.removeLast()
+    }
     turn.items = forPerson.map { .steer($0) }
     forPerson = []
+    beginsNext = nil
+    waitsBecause = nil
+    waitsUntil = nil
     if turn.prompt != nil {
       if turn.prompt?.id == heldMessage { heldMessage = nil }
       turn.replaces = nextReplaces
@@ -317,10 +360,8 @@ struct NodTranscript: Equatable {
   }
 
   private mutating func compact(_ compacted: NodEvent.Compacted) {
-    let range = compacted.fromTurn...compacted.throughTurn
-    for index in turns.indices where range.contains(turns[index].number) {
-      turns[index].isCompacted = true
-    }
+    compactedThrough = max(compactedThrough, compacted.throughTurn)
+    if compacted.isAsked == true, let last = turns.last { compactAnswers.insert(last.number) }
     clearFailure([.contextFull])
   }
 
@@ -360,6 +401,7 @@ extension NodTranscript {
       item = .tool(card)
       return true
     }
+    if let index = turns.indices.last { turns[index].readIfStepIsOver() }
   }
 
   private mutating func resolveHunk(_ resolved: NodEvent.HunkResolved) {
@@ -381,6 +423,7 @@ extension NodTranscript {
   private mutating func receive(_ message: NodEvent.UserMessage) {
     if message.delivery == .steer, let index = runningTurnIndex {
       turns[index].items.append(.steer(message))
+      turns[index].unread.insert(message.id)
       return
     }
     if let index = runningTurnIndex, turns[index].prompt == nil,
@@ -391,9 +434,11 @@ extension NodTranscript {
       awaited = nil
       return
     }
-    if session?.engine == .antigravity, message.isFromOthers {
+    // Sent, so it is no row in the queue.
+    if message.delivery == .steer || session?.engine == .antigravity && message.isFromOthers {
       forPerson.append(message)
     } else {
+      if runningTurnIndex == nil, queued.isEmpty { beginsNext = message.id }
       queued.append(message)
     }
   }

@@ -305,7 +305,7 @@ describe("a turn", () => {
 
   test("a steer that comes too late for the turn is said in one of its own", async () => {
     const c = codex({ refuses: { "turn/steer": "no active turn" }, turn: async ({ command, say, text }) => void (text.includes("LATE") ? say("heard") : await command("c", "touch a")) }, {
-      permission: () => (c.runtime.send("LATE", "steer"), "allowOnce"),
+      permission: () => "allowOnce", afterPermission: () => c.runtime.send("LATE", "steer"),
     });
     const engine = c.engine as any;
     const call = engine.call.bind(engine);
@@ -320,6 +320,52 @@ describe("a turn", () => {
     expect(c.of("turnEnded").length).toBe(1);
     expect(c.of("turnEnded")[0]?.summary).toBe("heard");
   }, 30_000);
+
+  test("a steer that Codex never answers for is said again, as something it may have seen", async () => {
+    const c = codex({ silent: ["turn/steer"], turn: async ({ command, say, text }) => void (text.includes("LATE") ? say("heard") : await command("c", "touch a")) }, {
+      permission: () => "allowOnce", afterPermission: () => c.runtime.send("LATE", "steer"),
+    });
+    await said(c);
+    expect(c.sent("turn/start")).toHaveLength(2);
+    expect(c.sent("turn/start")[1].input.map(({ text }: any) => text).join("\n")).toContain("[graphcode] You may have seen this already:\n");
+    expect(JSON.stringify(c.sent("turn/start")[1].input).split("LATE")).toHaveLength(2);
+    expect(c.of("turnEnded").length).toBe(1);
+  }, 30_000);
+
+  test.each([
+    ["refused before a stop", "goes on", true],
+    ["refused before a stop", "is resumed", true],
+    ["never answered before a stop", "is resumed", true],
+    ["refused before the process ended", "is resumed", false],
+  ])("what Codex %s is said once when the chat %s", async (what, how, isStopped) => {
+    const c = codex({
+      ...(what.startsWith("never") ? { silent: ["turn/steer", "turn/interrupt"] } : { refuses: { "turn/steer": "no active turn" } }),
+      turn: async ({ command, sleep, text }) => {
+        if (!/\bgo\b/.test(text)) return;
+        await command("c", "touch a");
+        await sleep(20_000);
+      },
+    }, { permission: () => "allowOnce", afterPermission: () => c.runtime.send("[graphcode] letter", "steer") });
+    await c.runtime.start("go");
+    await until(() => c.sent("turn/steer").length === 1, 10_000);
+    if (isStopped) {
+      await c.runtime.stop();
+      await c.runtime.whenIdle();
+    }
+    let next = c;
+    if (how === "is resumed") {
+      await c.runtime.close();
+      next = codex({}, undefined, { cwd: c.cwd, stateDir: c.stateDir, resume: c.of("sessionStarted")[0]!.conversationID });
+      await next.runtime.start();
+      await next.runtime.whenIdle();
+      expect(next.sent("turn/start")).toHaveLength(isStopped ? 0 : 1);
+    }
+    const before = next === c ? 1 : 0;
+    await next.say("next");
+    await next.say("and on");
+    const letters = next.sent("turn/start").slice(before).map((sent) => JSON.stringify(sent.input).split("letter").length - 1);
+    expect(letters).toEqual(isStopped ? [1, 0] : [1, 0, 0]);
+  }, 40_000);
 
   test("counts only what this chat used, and never less than before", async () => {
     const c = codex({
@@ -413,11 +459,24 @@ describe("a turn", () => {
     expect(c.sent("turn/start").at(-1)).toMatchObject({ threadId: "fork-2" });
   });
 
-  test("a conversation Codex lost is said, not begun anew in silence", async () => {
-    const c = codex({ refuses: { "thread/resume": "no rollout found for thread id x" } }, {}, { resume: "x" });
-    writeFileSync(join(c.stateDir, "events.jsonl"), JSON.stringify({ v: 1, seq: 1, at: "2026-01-01T00:00:00Z", type: "turnEnded", turn: 1, filesChanged: 0, added: 0, removed: 0, summary: "", mark: "beginning", endMark: "turn-9" }) + "\n");
-    await said(c);
-    expect(c.of("failure")[0]?.message).toContain("no rollout found");
+  test("a conversation Codex lost goes on in a new one, and the chat says so", async () => {
+    const before = await said(codex(), "the word is heron");
+    await before.runtime.close();
+    const c = codex({ refuses: { "thread/resume": "no rollout found for thread id thread-1" } }, {}, { cwd: before.cwd, stateDir: before.stateDir, resume: "thread-1" });
+    await said(c, "and now?");
+    expect(c.of("failure").map((r) => r.message)).toEqual([expect.stringContaining("no longer has the conversation")]);
+    expect(c.sent("thread/start").length).toBe(1);
+    expect(c.of("sessionStarted").at(-1)).toMatchObject({ resumed: false });
+    expect(JSON.stringify(c.sent("turn/start").at(-1))).toContain("the word is heron");
+    expect(c.of("turnEnded").length).toBeGreaterThan(0);
+  });
+
+  test("any other refusal leaves the conversation as it is", async () => {
+    const before = await said(codex(), "the word is heron");
+    await before.runtime.close();
+    const c = codex({ refuses: { "thread/resume": "the disk is full" } }, {}, { cwd: before.cwd, stateDir: before.stateDir, resume: "thread-1" });
+    await said(c, "and now?");
+    expect(c.of("failure").at(-1)?.message).toContain("the disk is full");
     expect(c.sent("thread/start")).toEqual([]);
   });
 
@@ -444,6 +503,28 @@ describe("a question without a chat", () => {
     await c.engine.setModel("default");
     await c.say("two");
     expect(c.sent("turn/start").at(-1).model).toBe("model-b");
+  });
+
+  test("tells the agent its real model with the first message, and again after a change or when it may be lost", async () => {
+    const told = (c: ReturnType<typeof codex>) => c.sent("turn/start").map(({ model, input }) => {
+      const notes = input.filter(({ text }: any) => text.startsWith("[graphcode]"));
+      expect(input.at(-1).text).not.toContain("[graphcode]");
+      for (const { text } of notes) expect(text).toContain(`${model}.`);
+      return notes.length === 0 ? "" : /was changed/.test(notes[0].text) ? "changed" : "is";
+    });
+    const c = await said(codex({ turn: ({ notify, say }, index) => (index === 3 ? notify("item/completed", { item: { type: "contextCompaction", id: "c" } }) : say("ok")) }));
+    await c.say("two");
+    await c.engine.setModel("model-b");
+    await c.say("three");
+    await c.say("four, which is compacted");
+    await c.say("five");
+    await c.engine.rewind(c.engine.mark!);
+    await c.say("six");
+    expect(told(c)).toEqual(["is", "", "changed", "", "is", "is"]);
+    expect(c.of("userMessage").every(({ text }) => !text.includes("graphcode"))).toBe(true);
+    const refused = await said(codex({ refuses: { "turn/start": "not now" } }));
+    await refused.say("again");
+    expect(told(refused)).toEqual(["is", "is"]);
   });
 
   test("a sign-in that ended has the same words however Codex says it", () => {

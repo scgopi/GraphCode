@@ -51,7 +51,7 @@ struct SideChatTests {
     let script = folder.appendingPathComponent("graphcode-nod")
     try """
     #!/bin/sh
-    printf '%s\\n' "$NOD_NODE_ID" "${ZMX_SESSION-none}" "$@" > "$NOD_STATE/ran"
+    printf '%s\\n' "$NOD_NODE_ID" "${ZMX_SESSION-none}" "$@" "direct=$NOD_DIRECT" > "$NOD_STATE/ran"
     cat > /dev/null
     touch "$NOD_STATE/ended"
     """.write(to: script, atomically: true, encoding: .utf8)
@@ -71,11 +71,15 @@ struct SideChatTests {
     try processes.start(launch)
     try processes.start(launch)
     let ran = state.appendingPathComponent("ran")
-    #expect(await until { (try? Data(contentsOf: ran))?.isEmpty == false })
+    let brief = state.appendingPathComponent("side-chat.json")
+    #expect(
+      await until {
+        (try? String(contentsOf: ran, encoding: .utf8))?.contains(brief.path + "\n") == true
+      })
     let lines = try String(contentsOf: ran, encoding: .utf8).split(separator: "\n").map(String.init)
     #expect(Array(lines.prefix(2)) == [launch.parentID.uuidString, "none"])
-    let brief = state.appendingPathComponent("side-chat.json")
     #expect(lines.contains(brief.path))
+    #expect(lines.last == "direct=1")
     #expect(try Data(contentsOf: brief).range(of: Data("sideChat".utf8)) != nil)
     #expect(processes.isRunning(launch.id))
 

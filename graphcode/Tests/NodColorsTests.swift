@@ -14,10 +14,6 @@ struct NodColorsTests {
     return [color.redComponent, color.greenComponent, color.blueComponent].map(Double.init)
   }
 
-  private func hex(_ color: Color) throws -> String {
-    try parts(NSColor(color)).map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
-  }
-
   /// WCAG 2.
   private func contrast(_ words: NSColor, _ fill: NSColor) throws -> Double {
     func light(_ color: NSColor) throws -> Double {
@@ -31,27 +27,66 @@ struct NodColorsTests {
   }
 
   @Test
-  func nothingIsBlue() throws {
-    let colours = [
+  func graysHaveNoTint() throws {
+    let grays = [
+      Palette.textStrong, Palette.textBody, Palette.textSecondary, Palette.textQuiet,
+      Palette.surfaceGround, Palette.surfaceSidebar, Palette.surfaceRaised, Palette.surfaceMenu,
+      Palette.surfaceBox, Palette.surfaceControl, Palette.surfacePressed, Palette.surfaceQuietHover,
+      Palette.lineQuiet, Palette.lineStrong,
       Palette.actionFill, Palette.textLink, Palette.surfaceSelected, Palette.surfaceTinted,
       Palette.actionFillHover, Palette.actionFillPressed, Palette.actionOnFill,
-      Palette.lineTyping, Palette.focusRing,
+      Palette.lineTyping, Palette.lineBoxTyping, Palette.focusRing,
     ]
-    for colour in colours {
-      let levels = try parts(NSColor(colour))
+    for gray in grays.map({ NSColor($0) }) + [NodMarks.hit] {
+      let levels = try parts(gray)
       let highest = try #require(levels.max())
       let lowest = try #require(levels.min())
-      let name = try hex(colour)
-      #expect(highest - lowest < 0.05, "\(name) has a colour")
+      #expect(highest - lowest < 0.002, "\(levels) has a tint")
     }
+  }
+
+  /// An answer is read for longer than anything else here, and bold words in it still stand out.
+  @Test
+  func answersAreBright() throws {
+    let answer = try contrast(NSColor(Palette.textBody), NSColor(Palette.surfaceGround))
+    let bold = try contrast(NSColor(Palette.textStrong), NSColor(Palette.surfaceGround))
+    #expect(answer >= 15)
+    #expect(bold >= answer + 2)
   }
 
   /// WCAG 2 asks 3 to 1 of a line that says where the keyboard is.
   @Test
   func theKeyboardCanBeFound() throws {
-    for fill in [Palette.surfaceGround, Palette.surfaceRaised, Palette.surfaceMenu] {
+    for fill in [Palette.surfaceGround, Palette.surfaceBox, Palette.surfaceMenu] {
       #expect(try contrast(NSColor(Palette.lineTyping), NSColor(fill)) >= 3)
       #expect(try contrast(NSColor(Palette.focusRing), NSColor(fill)) >= 3)
+    }
+  }
+
+  /// Each kind of surface is a step lighter than the one it sits on. No shadow says it.
+  @Test
+  func boxesAreLifted() throws {
+    let ground = NSColor(Palette.surfaceGround)
+    let steps = try [Palette.surfaceRaised, Palette.surfaceBox, Palette.surfaceMenu].map {
+      try contrast(NSColor($0), ground)
+    }
+    #expect(steps == steps.sorted())
+    #expect(steps[0] >= 1.15)
+    #expect(steps[1] >= 1.25)
+    #expect(steps[2] >= steps[1] * 1.1)
+    #expect(try contrast(NSColor(Palette.lineBoxTyping), ground) >= 3)
+  }
+
+  /// A changed line must show against the card around it, and its number and words on it.
+  @Test
+  func changedLinesStandOut() throws {
+    let pairs = [
+      (Palette.surfaceAdded, Palette.textAdded), (Palette.surfaceRemoved, Palette.textRemoved),
+    ]
+    for (fill, words) in pairs {
+      #expect(try contrast(NSColor(fill), NSColor(Palette.surfaceBox)) >= 1.2)
+      #expect(try contrast(NSColor(words), NSColor(fill)) >= 4.5)
+      #expect(try contrast(NSColor(Palette.textQuiet), NSColor(fill)) >= 4.5)
     }
   }
 
@@ -72,7 +107,9 @@ struct NodColorsTests {
       ("button under the pointer", Palette.actionOnFill, Palette.actionFillHover),
       ("button pressed", Palette.actionOnFill, Palette.actionFillPressed),
       ("link", Palette.textLink, Palette.surfaceGround),
-      ("link on a card", Palette.textLink, Palette.surfaceRaised),
+      ("link on a card", Palette.textLink, Palette.surfaceBox),
+      ("quiet words on a menu", Palette.textQuiet, Palette.surfaceMenu),
+      ("orange words on a card", Palette.textNeedsYou, Palette.surfaceBox),
     ]
     for (name, words, fill) in pairs {
       let found = try contrast(NSColor(words), NSColor(fill))
