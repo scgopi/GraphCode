@@ -506,10 +506,10 @@ describe("the real Copilot in Ask", () => {
     expect(c.has("x.txt")).toBe(true);
   });
 
-  const always = (calls: Parameters<typeof copilot>[0], current?: () => NodSettings) => {
+  const always = (calls: Parameters<typeof copilot>[0]) => {
     let answers = 0;
     const permission = () => (answers++ === 0 ? "alwaysAllow" : "deny") as "alwaysAllow" | "deny";
-    return copilot(calls, undefined, { permission }, { ...ask, ...(current ? { currentSettings: current } : {}) });
+    return copilot(calls, undefined, { permission }, ask);
   };
 
   test("an \"always\" is for exactly this command, until it is taken back", async () => {
@@ -531,10 +531,15 @@ describe("the real Copilot in Ask", () => {
 
   test("\"never\" wins over an \"always\", also in the middle of a turn", async () => {
     const settings: NodSettings = { ...defaultSettings, editsInWorktree: "reviewHunks" };
-    const c = always([shell("echo x >> p.txt"), shell("sleep 1"), shell("echo x >> p.txt"), "done", shell("echo x >> p.txt")], () => settings);
+    let asked = 0;
+    const permission = () => {
+      if (asked++ === 0) return "alwaysAllow";
+      settings.shell = "never";
+      return "deny";
+    };
+    const c = copilot([shell("echo x >> p.txt"), shell("mkdir b"), shell("echo x >> p.txt"), "done", shell("echo x >> p.txt")], undefined, { permission }, { ...ask, currentSettings: () => settings });
     void c.runtime.start("go");
     await until(() => c.of("permissionAsked").length === 2);
-    settings.shell = "never";
     await c.runtime.whenIdle();
     await c.say("again");
     expect(c.read("p.txt")).toBe("x\n");

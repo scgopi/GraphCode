@@ -83,6 +83,7 @@ import PackageDescription
       "Sessions/PiPresenceExtension.swift",
       "Sessions/ProviderPath.swift",
       "Sessions/SessionIDStore.swift",
+      "Sessions/SessionEnding.swift",
       "Sessions/SessionLedger.swift",
       "Sessions/SessionNaming.swift",
       "Sessions/SessionTransplant.swift",

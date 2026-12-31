@@ -17,7 +17,7 @@ import { homedir } from "node:os";
 import { homePlace, instructionRows } from "./homeWords";
 import { engineState, isInstalledKind, programs, type InstalledEngine, type InstalledEngineOptions, type InstalledKind } from "./installedEngine";
 import { listed } from "./level";
-import { ALONE_MS, applyWhole, FIRST_MS, keep, readLoginVariables, takeVariables } from "./loginVariables";
+import { applyWhole, FIRST_MS, firstTurnWait, keep, readLoginVariables, takeVariables } from "./loginVariables";
 import { loadProjectMcpServers } from "./mcpServers";
 import { failureSinceStart } from "./past";
 import { PresenceReporter } from "./presence";
@@ -242,6 +242,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const stateDir = process.env.NOD_STATE || join(supportDirectory(), "nod", nodeID);
   mkdirSync(stateDir, { recursive: true });
   const leaving = join(stateDir, "handover");
+  const running = join(stateDir, "running");
   const times = new StartTimes(stateDir);
   times.mark("nodUp");
 
@@ -304,6 +305,8 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   const shutdown = async (code: number) => {
     if (closing) return;
     closing = true;
+    // Left behind by a crash alone: graphcoded starts a loop again only when this names its process.
+    rmSync(running, { force: true });
     // An engine that was ended together with this process never answers. What has to outlive it
     // is saved, and a late write would go over that of the next process.
     setTimeout(() => process.exit(code), 3000);
@@ -316,6 +319,7 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
   process.on("SIGHUP", () => void shutdown(0));
   // Ctrl-C in an attached terminal stops the turn first, as Esc does in the chat pane.
   process.on("SIGINT", () => void (runtime.isBusy ? runtime.stop() : shutdown(0)));
+  writeFileSync(running, String(process.pid));
 
   if (variables.later) {
     const answered = variables.later.then((found) => {
@@ -324,8 +328,9 @@ export async function main(argv: string[], makeEngine = engineFor): Promise<numb
       void runtime.renewEngine(() => (applyWhole(found, variables.names ?? []) ? { mcpServers: loadProjectMcpServers(cwd, settings.disabledMCPServers) } : undefined));
     });
     const isAlone = values.unattended ?? loopType === "timed";
-    // It waited already where nothing was kept.
-    runtime.holdFirstTurn(answered, isAlone ? ALONE_MS : variables.from === "none" ? 0 : FIRST_MS, variables.from === "given");
+    const wait = firstTurnWait(variables, isAlone);
+    const isGiven = variables.from === "given";
+    runtime.holdFirstTurn(answered, wait, isGiven, isGiven ? Math.max(wait, FIRST_MS) : wait);
   }
   if (values["instead-of"] && !values.resume) {
     log.append({ type: "failure", kind: "engineError", message: `The model picked for this loop, ${values["instead-of"]}, cannot be used now, so it starts on ${model ?? "the provider's own choice"} instead. You can change it in the model menu.` });

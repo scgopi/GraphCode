@@ -36,6 +36,11 @@ setInterval(() => {
   }
 }, 1000).unref();
 
+if (process.env.NOD_TEST_THROW)
+  setInterval(() => {
+    if (existsSync(join(state, "throw"))) throw new Error("nobody catches this");
+  }, 20);
+
 const [signal, when, nth] = (process.env.NOD_TEST_DIE ?? "").split(" ");
 if (signal) {
   let count = 0;
@@ -127,4 +132,5 @@ class ScriptedEngine extends FakeEngine {
   }
 }
 
-await main(process.argv.slice(2), () => new ScriptedEngine());
+// Not awaited, as in main.ts: under a top-level await Bun lives on after an error nobody caught.
+void main(process.argv.slice(2), () => new ScriptedEngine());

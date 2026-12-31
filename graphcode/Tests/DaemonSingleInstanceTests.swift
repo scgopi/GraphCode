@@ -188,4 +188,195 @@ struct DaemonSingleInstanceTests {
     listener.removePath()
     #expect(FileManager.default.fileExists(atPath: sock.path))
   }
+
+  @Test
+  func startupLockIsAcquiredWhenRemoteDaemonsIsOff() throws {
+    let dir = try makeTempSupportDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let sock = dir.appendingPathComponent("graphcoded.sock")
+
+    RemoteDaemons.$rampOverride.withValue(false) {
+      RemoteDaemons.$servingOverride.withValue(false) {
+        var sleeps: [TimeInterval] = []
+        let firstOutcome = DaemonStartup.acquireInstanceLock(
+          supportDirectory: dir,
+          socketURL: sock,
+          sleep: { sleeps.append($0) })
+        guard case .acquired(let first, let firstWaited) = firstOutcome else {
+          Issue.record("Expected acquired lock, got \(firstOutcome)")
+          return
+        }
+        defer { first.release() }
+        #expect(first.isHeld)
+        #expect(firstWaited == 0)
+        #expect(sleeps.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: first.lockURL.path))
+
+        let secondOutcome = DaemonStartup.acquireInstanceLock(
+          supportDirectory: dir, socketURL: sock, waitLimit: 0)
+        guard case .alreadyRunning(let blockingPath, let secondWaited) = secondOutcome else {
+          Issue.record("Expected alreadyRunning, got \(secondOutcome)")
+          return
+        }
+        #expect(blockingPath == first.lockURL.path)
+        #expect(secondWaited == 0)
+      }
+    }
+  }
+
+  @Test
+  func startupLockContinuesWithoutLockWhenLockFileCannotBeCreated() throws {
+    let readOnlyDir = try makeTempSupportDir()
+    let socketDir = try makeTempSupportDir()
+    defer {
+      _ = chmod(readOnlyDir.path, 0o700)
+      try? FileManager.default.removeItem(at: readOnlyDir)
+      try? FileManager.default.removeItem(at: socketDir)
+    }
+    #expect(chmod(readOnlyDir.path, 0o500) == 0)
+    let sock = socketDir.appendingPathComponent("graphcoded.sock")
+
+    let outcome = DaemonStartup.acquireInstanceLock(
+      supportDirectory: readOnlyDir, socketURL: sock, waitLimit: 0)
+    guard case .unavailable(let reason) = outcome else {
+      Issue.record("Expected unavailable lock, got \(outcome)")
+      return
+    }
+    #expect(!reason.isEmpty)
+  }
+
+  @Test
+  func startupLockStillRejectsLiveSocketWhenLockFileCannotBeCreated() throws {
+    let readOnlyDir = try makeTempSupportDir()
+    let socketDir = try makeTempSupportDir()
+    defer {
+      _ = chmod(readOnlyDir.path, 0o700)
+      try? FileManager.default.removeItem(at: readOnlyDir)
+      try? FileManager.default.removeItem(at: socketDir)
+    }
+    #expect(chmod(readOnlyDir.path, 0o500) == 0)
+    let sock = socketDir.appendingPathComponent("graphcoded.sock")
+    let liveFD = try bindUnixSocket(at: sock, listenSocket: true)
+    defer { close(liveFD) }
+
+    let outcome = DaemonStartup.acquireInstanceLock(
+      supportDirectory: readOnlyDir, socketURL: sock, waitLimit: 0)
+    guard case .alreadyRunning(let blockingPath, _) = outcome else {
+      Issue.record("Expected alreadyRunning, got \(outcome)")
+      return
+    }
+    #expect(blockingPath == sock.path)
+  }
+
+  @Test
+  func startupLockWaitsAndAcquiresWhenFreedWithinLimit() throws {
+    let dir = try makeTempSupportDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let sock = dir.appendingPathComponent("graphcoded.sock")
+
+    let first = try DaemonInstanceLock(supportDirectory: dir, socketURL: sock)
+    defer { first.release() }
+
+    var clock: TimeInterval = 100
+    var sleeps: [TimeInterval] = []
+    let outcome = DaemonStartup.acquireInstanceLock(
+      supportDirectory: dir,
+      socketURL: sock,
+      waitLimit: 5,
+      pollInterval: 0.1,
+      now: { clock },
+      sleep: { duration in
+        sleeps.append(duration)
+        clock += duration
+        if sleeps.count == 3 {
+          first.release()
+        }
+      })
+
+    guard case .acquired(let second, let waited) = outcome else {
+      Issue.record("Expected acquired lock after wait, got \(outcome)")
+      return
+    }
+    defer { second.release() }
+    #expect(second.isHeld)
+    #expect(sleeps.count == 3)
+    #expect(abs(waited - 0.3) < 0.001)
+  }
+
+  @Test
+  func startupLockWaitsAndFailsWhenTakenForWholeLimit() throws {
+    let dir = try makeTempSupportDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let sock = dir.appendingPathComponent("graphcoded.sock")
+
+    let first = try DaemonInstanceLock(supportDirectory: dir, socketURL: sock)
+    defer { first.release() }
+
+    var clock: TimeInterval = 50
+    var sleeps: [TimeInterval] = []
+    let outcome = DaemonStartup.acquireInstanceLock(
+      supportDirectory: dir,
+      socketURL: sock,
+      waitLimit: 5,
+      pollInterval: 0.1,
+      now: { clock },
+      sleep: { duration in
+        sleeps.append(duration)
+        clock += duration
+      })
+
+    guard case .alreadyRunning(let blockingPath, let waited) = outcome else {
+      Issue.record("Expected alreadyRunning after full wait, got \(outcome)")
+      return
+    }
+    #expect(blockingPath == first.lockURL.path)
+    #expect(sleeps.count == 50)
+    #expect(abs(waited - 5.0) < 0.001)
+  }
+
+  @Test
+  func startupLockOnHostDoesNotWaitAndRefusesUnwritableLockDir() throws {
+    let dir = try makeTempSupportDir()
+    let readOnlyDir = try makeTempSupportDir()
+    let socketDir = try makeTempSupportDir()
+    defer {
+      _ = chmod(readOnlyDir.path, 0o700)
+      try? FileManager.default.removeItem(at: dir)
+      try? FileManager.default.removeItem(at: readOnlyDir)
+      try? FileManager.default.removeItem(at: socketDir)
+    }
+
+    let sock = dir.appendingPathComponent("graphcoded.sock")
+    let first = try DaemonInstanceLock(
+      supportDirectory: dir, socketURL: sock, lockOutranksSocket: true)
+    defer { first.release() }
+
+    var sleeps: [TimeInterval] = []
+    let contended = DaemonStartup.acquireInstanceLock(
+      supportDirectory: dir,
+      socketURL: sock,
+      lockOutranksSocket: true,
+      waitLimit: 5,
+      pollInterval: 0.1,
+      sleep: { sleeps.append($0) })
+    guard case .alreadyRunning(let blockingPath, let waited) = contended else {
+      Issue.record("Expected alreadyRunning on host, got \(contended)")
+      return
+    }
+    #expect(blockingPath == first.lockURL.path)
+    #expect(waited == 0)
+    #expect(sleeps.isEmpty)
+
+    #expect(chmod(readOnlyDir.path, 0o500) == 0)
+    let unwritable = DaemonStartup.acquireInstanceLock(
+      supportDirectory: readOnlyDir,
+      socketURL: socketDir.appendingPathComponent("graphcoded.sock"),
+      lockOutranksSocket: true,
+      waitLimit: 5)
+    guard case .failed(let reason) = unwritable else {
+      Issue.record("Expected failed on host with unwritable lock dir, got \(unwritable)")
+      return
+    }
+    #expect(!reason.isEmpty)
+  }
 }

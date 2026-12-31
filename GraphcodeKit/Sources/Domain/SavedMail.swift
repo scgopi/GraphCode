@@ -13,10 +13,12 @@ public struct SavedMail: Codable, Equatable, Sendable {
     public let watchedPostID: Int?
     public let recorded: Bool
     public let resumesIfAbsent: Bool
+    /// When it was sent. Absent in what 0.1.94-beta11 and older saved.
+    public let sentAt: Date?
 
     public init(
       id: UUID, nodeID: UUID, text: String, watchedPostID: Int?, recorded: Bool,
-      resumesIfAbsent: Bool
+      resumesIfAbsent: Bool, sentAt: Date? = nil
     ) {
       self.id = id
       self.nodeID = nodeID
@@ -24,6 +26,16 @@ public struct SavedMail: Codable, Equatable, Sendable {
       self.watchedPostID = watchedPostID
       self.recorded = recorded
       self.resumesIfAbsent = resumesIfAbsent
+      self.sentAt = sentAt
+    }
+
+    /// The words to type. Nobody should take one that waited over a day for new.
+    func textToType(now: Date = Date()) -> String {
+      let days = sentAt.map { Int(now.timeIntervalSince($0) / 86400) } ?? 0
+      guard days >= 1 else { return text }
+      let tag = "[graphcode] "
+      let words = text.hasPrefix(tag) ? String(text.dropFirst(tag.count)) : text
+      return "\(tag)(sent \(days) day\(days == 1 ? "" : "s") ago) \(words)"
     }
   }
 

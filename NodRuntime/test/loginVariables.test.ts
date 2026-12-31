@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { apply, applyWhole, keep, keptFile, readKept, readLoginVariables, takeVariables, withoutSecrets, type Variables } from "../src/loginVariables";
+import { ALONE_MS, apply, applyWhole, FIRST_MS, firstTurnWait, GIVEN_MS, keep, keptFile, readKept, readLoginVariables, takeVariables, withoutSecrets, type Variables } from "../src/loginVariables";
 import { isPrivatePath } from "../src/privatePlaces";
 import { chat, folder } from "./engineChat";
 import { FakeEngine, until } from "./fakeEngine";
@@ -166,6 +166,34 @@ describe("the start", () => {
     expect(env).toEqual({ NOD_STATE: "/mine", ZMX_SESSION: "mine", PATH: "/a" });
   });
 
+  const ago = (seconds: number) => String(Math.floor(Date.now() / 1000) - seconds);
+
+  test.each([
+    ["just read", ago(0), 0],
+    ["nine minutes old", ago(540), 0],
+    ["eleven minutes old", ago(660), GIVEN_MS],
+    ["from a clock that was ahead", ago(-60), GIVEN_MS],
+    ["of an unknown age", undefined, GIVEN_MS],
+    ["with an empty time", "", GIVEN_MS],
+    ["with no time in it", "soon", GIVEN_MS],
+  ])("the first message waits for the shell only as long as what was given may be old: %s", async (_, at, wait) => {
+    const env = direct({ NOD_VARIABLES: given({ PATH: "/mine" }), ...(at === undefined ? {} : { NOD_VARIABLES_AT: at }) });
+    const start = await takeVariables({ env, file: keptFile(folder()), read: never });
+    expect([firstTurnWait(start, false), firstTurnWait(start, true)]).toEqual([wait, ALONE_MS]);
+    expect("NOD_VARIABLES_AT" in env).toBe(false);
+  });
+
+  test("a time without variables shortens no wait", async () => {
+    const file = keptFile(folder());
+    const start = (more = {}) => takeVariables({ env: direct({ NOD_VARIABLES_AT: ago(0), ...more }), file, read: never, firstMs: 20 });
+    expect(firstTurnWait(await start(), false)).toBe(0);
+    keep({ PATH: "/kept" }, file);
+    for (const more of [{}, { NOD_VARIABLES: "%%%" }]) {
+      const kept = await start(more);
+      expect([kept.from, firstTurnWait(kept, false), firstTurnWait(kept, true)]).toEqual(["kept", FIRST_MS, ALONE_MS]);
+    }
+  });
+
   test("after a login shell nothing is changed or asked", async () => {
     const file = keptFile(folder());
     keep({ PATH: "/kept" }, file);
@@ -233,12 +261,11 @@ describe("what the shell says later", () => {
   }
   const servers = { one: { command: "x" } };
 
-  function held(mostMs: number, longMs?: number, hasKeys?: boolean) {
+  function held(mostMs: number, longMs?: number, hasKeys?: boolean, sayAfterMs?: number, engine = new Renewable()) {
     const answer = Promise.withResolvers<void>();
-    const engine = new Renewable();
     const c = chat(engine, undefined, longMs ? { longMs } : {});
     closing.push(() => c.runtime.close());
-    c.runtime.holdFirstTurn(answer.promise.then(() => void c.runtime.renewEngine(() => ({ mcpServers: servers }))), mostMs, hasKeys);
+    c.runtime.holdFirstTurn(answer.promise.then(() => void c.runtime.renewEngine(() => ({ mcpServers: servers }))), mostMs, hasKeys, sayAfterMs);
     return { ...c, engine, answer };
   }
 
@@ -265,11 +292,34 @@ describe("what the shell says later", () => {
     expect(engine.turns).toEqual(["go", "two"]);
   });
 
-  test("a chat nobody wrote in says nothing about it", async () => {
-    const { runtime, of } = held(60);
-    await runtime.start();
-    await Bun.sleep(120);
+  const slow = () => new Renewable([async () => (await Bun.sleep(500), { lastMessage: "ok" })]);
+
+  test.each([0, 50])("a message that did not wait for it to the end says nothing when it answers soon after (%i ms)", async (mostMs) => {
+    const { engine, answer, runtime, of } = held(mostMs, undefined, true, 300, slow());
+    await runtime.start("go");
+    await until(() => engine.turns.length === 1);
+    answer.resolve();
+    await runtime.whenIdle();
     expect(of("activity")).toEqual([]);
+    expect(engine.renewed).toEqual([servers]);
+  });
+
+  test.each([0, 50])("one that is still silent later is spoken of once, in the turn that runs (%i ms)", async (mostMs) => {
+    const { engine, runtime, of } = held(mostMs, undefined, true, 300, slow());
+    await runtime.start("go");
+    await until(() => engine.turns.length === 1);
+    expect(of("activity")).toEqual([]);
+    await runtime.whenIdle();
+    expect(of("activity").map(({ line }) => line)).toEqual(["Your login shell has not answered yet. Until it does, this chat runs with the settings and keys it gave before"]);
+  });
+
+  test("a chat nobody wrote in says nothing about it", async () => {
+    for (const [mostMs, sayAfterMs] of [[60, 60], [0, 60]]) {
+      const { runtime, of } = held(mostMs!, undefined, true, sayAfterMs);
+      await runtime.start();
+      await Bun.sleep(120);
+      expect(of("activity")).toEqual([]);
+    }
   });
 
   test("a first message that waits for it can be stopped", async () => {
@@ -435,6 +485,20 @@ describe("the program itself", () => {
     expect(JSON.parse(readFileSync(join(c.state, "starts.jsonl"), "utf8"))).toMatchObject({ variables: "kept", nodUp: expect.any(Number), programUp: expect.any(Number) });
   });
 
+  test("says in its folder that it runs, and leaves that behind only when it is killed", async () => {
+    await Promise.all((["SIGTERM", "SIGINT", "SIGHUP", "SIGKILL"] as const).map(async (signal) => {
+      const support = folder("nod-home-");
+      keep({ PATH: "/usr/bin:/bin" }, keptFile(support));
+      const c = run({}, support);
+      const running = join(c.state, "running");
+      await until(() => existsSync(running));
+      expect(readFileSync(running, "utf8")).toBe(String(c.child.pid));
+      c.child.kill(signal);
+      await c.child.exited;
+      expect(existsSync(running)).toBe(signal === "SIGKILL");
+    }));
+  });
+
   test("the first message waits three seconds where a person waits, and longer in a loop nobody watches", async () => {
     const lines = await Promise.all(["false", "true"].map(async (unattended) => {
       const support = folder("nod-home-");
@@ -446,6 +510,24 @@ describe("the program itself", () => {
       return c.log().filter(({ line }) => line?.includes("login shell")).map(({ line }) => line);
     }));
     expect(lines).toEqual([["Your login shell has not answered yet. Until it does, this chat runs without the keys it sets"], ["Waiting for your login shell"]]);
+  }, 20_000);
+
+  test("the first message goes out at once with variables read minutes ago, after a second with older ones", async () => {
+    const waits = await Promise.all([60, 3600].map(async (age) => {
+      const support = folder("nod-home-");
+      hanging(support);
+      const c = run({ NOD_VARIABLES: given({ PATH: "/usr/bin:/bin" }), NOD_VARIABLES_AT: String(Math.floor(Date.now() / 1000) - age) }, support, ["--prompt", "go"]);
+      const seen = async (kind: string) => {
+        while (!c.log().some(({ type }) => type === kind)) await Bun.sleep(10);
+        return Date.now();
+      };
+      const up = await seen("sessionStarted");
+      return { ms: (await seen("turnStarted")) - up, said: c.log().some(({ line }) => line?.includes("login shell")) };
+    }));
+    expect(waits.map(({ said }) => said)).toEqual([false, false]);
+    expect(waits[0]!.ms).toBeLessThan(500);
+    expect(waits[1]!.ms).toBeGreaterThan(500);
+    expect(waits[1]!.ms).toBeLessThan(2000);
   }, 20_000);
 
   test("with nothing kept it waits three seconds, and the chat says for what", async () => {

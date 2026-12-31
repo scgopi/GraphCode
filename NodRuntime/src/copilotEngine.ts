@@ -49,6 +49,8 @@ interface ActiveTurn {
   streamed: Set<string>;
   failure?: EngineFailure;
   interrupted: boolean;
+  /** Copilot has taken the abort, and begins nothing more in this turn. */
+  isAborted?: boolean;
   premiumCounted: boolean;
   /** What the person said meanwhile, until Copilot has it in the conversation. */
   unheard: string[];
@@ -93,7 +95,7 @@ export interface CopilotEngineOptions {
   env?: () => Record<string, string | undefined>;
   /** Keeps a tool server's sign-in for later chats, where Copilot CLI keeps its own. Needs a Keychain: without one it would lie in a plain file. */
   keepsSignIns?: boolean;
-  serverWaits?: { message?: number; start?: number; hung?: number; tool?: number };
+  serverWaits?: { message?: number; first?: number; start?: number; hung?: number; tool?: number };
   /** Where it is kept which tool servers hung. Without it each one starts by itself. */
   hungServers?: string;
   /** A folder of Nod's own for the hooks in the person's Copilot settings. Without it only their hook files run. */
@@ -159,6 +161,8 @@ export class CopilotEngine implements Engine {
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
   /** Servers that were not started, until the agent has heard of it. */
   private untold: string[] = [];
+  /** Resolves with the first message of the session. */
+  private comes = Promise.withResolvers<void>();
   /** Those the agent was told are still starting, and has not waited for since. */
   private readonly toldComing = new Set<string>();
   private readonly serverStates = new Map<string, string>();
@@ -275,6 +279,7 @@ export class CopilotEngine implements Engine {
     this.forgetRetries();
     this.toldComing.clear();
     this.serverStates.clear();
+    this.comes = Promise.withResolvers();
     const names = this.config.mcp?.disabledServers;
     if (!names?.length) return;
     const { mcp, tools } = session.rpc;
@@ -304,10 +309,14 @@ export class CopilotEngine implements Engine {
   private async letGo(): Promise<void> {
     const { turn, session } = this;
     const patience = this.options.serverWaits?.message ?? 4000;
+    let stoppedAt: number | undefined;
     while (turn && this.turn === turn && this.session === session) {
       const { waitsSince } = turn;
+      if (turn.interrupted) stoppedAt ??= Date.now();
       const isLate = (since?: number) => since !== undefined && Date.now() - since > patience;
-      if (turn.interrupted || (waitsSince !== undefined && (this.strays.size > 0 || !this.starting || isLate(waitsSince) || [...this.pending.values()].some(isLate)))) await session?.rpc.mcp.moveLoadingToBackground().catch(() => {});
+      // Let go before it has the abort, Copilot asks the model once more and can run what that answers.
+      const canEnd = turn.isAborted || (stoppedAt !== undefined && Date.now() - stoppedAt > 1000);
+      if (turn.interrupted ? canEnd : (waitsSince !== undefined && (this.strays.size > 0 || !this.starting || isLate(waitsSince) || [...this.pending.values()].some(isLate)))) await session?.rpc.mcp.moveLoadingToBackground().catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
@@ -336,9 +345,11 @@ export class CopilotEngine implements Engine {
     this.starting?.again(name);
   }
 
-  private whenMessageIsOut(): Promise<void> | undefined {
+  /** The first message can come just after Copilot is ready. Where none comes, the servers start without it. */
+  private async whenMessageIsOut(): Promise<void> {
+    if (!this.turn) await Promise.race([this.comes.promise, new Promise((resolve) => setTimeout(resolve, this.options.serverWaits?.first ?? 2000).unref())]);
     const { turn } = this;
-    return turn && !turn.isOut ? turn.out.promise : undefined;
+    if (turn && !turn.isOut) await turn.out.promise;
   }
 
   /** Tool servers whose tools may still come by themselves. */
@@ -493,6 +504,7 @@ export class CopilotEngine implements Engine {
     return new Promise<TurnResult>((resolve) => {
       const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], isOut: false, waitsSince: Date.now(), out: Promise.withResolvers(), stopped: new AbortController(), onTheWay: new Set(), isIdle: false, heardIdle: [], resolve };
       this.turn = turn;
+      this.comes.resolve();
       const send = () =>
         void session
           .send({ prompt: withNotes(text, attachments), attachments: fileAttachments(attachments, this.start_!.cwd) })
@@ -773,7 +785,7 @@ export class CopilotEngine implements Engine {
 
   private async onPermission(request: PermissionRequest): Promise<PermissionRequestResult> {
     const turn = this.turn;
-    if (!turn) return { kind: "reject", feedback: "No turn is running." } as PermissionRequestResult;
+    if (!turn || turn.interrupted) return { kind: "reject", feedback: "No turn is running." } as PermissionRequestResult;
     const asked = toolRequest(request, this.start_!.cwd, this.servers);
     if (!asked) return { kind: "reject", feedback: `Nod does not know this kind of request (${request.kind}), so it was not run.` } as PermissionRequestResult;
     if (request.kind === "hook" && asked.intent.kind === "shell") {
@@ -945,6 +957,9 @@ export class CopilotEngine implements Engine {
         if (turn) turn.failure = sessionFailure(String(data.errorType ?? ""), String(data.message ?? "Copilot reported an error."));
         return;
       }
+      case "abort":
+        if (turn?.interrupted) turn.isAborted = true;
+        return;
       case "session.idle":
         if (turn && data.aborted === true) turn.interrupted = true;
         if (turn && !turn.interrupted && !turn.failure && turn.unheard.length > 0) {

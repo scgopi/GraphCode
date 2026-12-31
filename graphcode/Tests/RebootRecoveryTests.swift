@@ -7,20 +7,24 @@ import Testing
 /// What a reboot of this Mac ends, `graphcoded` brings back — with no app attached.
 @Suite
 struct RebootRecoveryTests {
-  private struct Launch: Equatable {
+  struct Launch: Equatable {
     let id: UUID
     let resumeOnly: Bool
   }
 
   /// A workspace on disk with one open project, and a registry whose `zmx` is `alive`.
-  private final class Machine: @unchecked Sendable {
+  final class Machine: @unchecked Sendable {
     let support: URL
     let project: URL
+    let isGlobal: Bool
     let alive = LockIsolated<Set<UUID>>([])
     let launches = LockIsolated<[Launch]>([])
     let outcome = LockIsolated<ZmxSessionLauncher.StartOutcome>(.settled)
+    let ending = LockIsolated(SessionEnding.crashed)
+    let whileStarting = LockIsolated<(@Sendable (ProjectRegistry) async -> Void)?>(nil)
 
-    init(nodes: [LoopNode]) throws {
+    init(nodes: [LoopNode], isGlobal: Bool = false) throws {
+      self.isGlobal = isGlobal
       let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
         .appendingPathComponent("graphcode-reboot-\(UUID().uuidString)", isDirectory: true)
       support = root.appendingPathComponent("support", isDirectory: true)
@@ -32,22 +36,26 @@ struct RebootRecoveryTests {
       var graph = LoopGraph(scope: LoopGraphScope(projectPath: path, name: "project"))
       for node in nodes { graph.nodes.append(node) }
       persistence.saveGraph(graph)
-      persistence.saveOpenProjects([path])
+      if !isGlobal { persistence.saveOpenProjects([path]) }
     }
 
     deinit { try? FileManager.default.removeItem(at: support.deletingLastPathComponent()) }
 
     var path: String {
-      ProjectRegistry.canonicalize(project.path, platformPaths: CurrentPlatformPaths.value)
+      isGlobal
+        ? LoopGraphScope.globalPath
+        : ProjectRegistry.canonicalize(project.path, platformPaths: CurrentPlatformPaths.value)
     }
 
     func boot(_ identity: String) async -> ProjectRegistry {
       let registry = ProjectRegistry(
-        persistenceDirectory: support, ensureSession: nil, terminateSession: nil,
+        persistenceDirectory: support, ensureSession: nil,
+        terminateSession: { [alive] node, _ in alive.withValue { _ = $0.remove(node.id) } },
         persistsSynchronously: true)
       await registry.setRecoveryHooks(
-        recover: { [self] node, _, resumeOnly in
+        recover: { [self, unowned registry] node, _, resumeOnly in
           launches.withValue { $0.append(Launch(id: node.id, resumeOnly: resumeOnly)) }
+          await whileStarting.value?(registry)
           let result = outcome.value
           if result == .settled { alive.withValue { _ = $0.insert(node.id) } }
           return result
@@ -56,7 +64,8 @@ struct RebootRecoveryTests {
           let running = alive.value
           return Dictionary(
             uniqueKeysWithValues: ids.map { ($0, running.contains($0) ? .alive : .gone) })
-        })
+        },
+        ending: { [self] _ in ending.value })
       await registry.adoptLedger(boot: identity)
       return registry
     }

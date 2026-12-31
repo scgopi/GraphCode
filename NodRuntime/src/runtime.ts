@@ -803,17 +803,17 @@ export class NodRuntime {
     if (this.busy || this.running || (this.queue.length > 0 && !this.paused)) throw new Error("Nod is still working. Stop it first.");
   }
 
-  /** Called before the start. The program starts meanwhile, so most chats lose no time by it. */
-  holdFirstTurn(answered: Promise<unknown>, mostMs: number, hasKeys = true): void {
+  /** Called before the start. The program starts meanwhile, so most chats lose no time by it. `sayAfterMs`: a message that went out before is no reason to speak of the shell sooner. */
+  holdFirstTurn(answered: Promise<unknown>, mostMs: number, hasKeys = true, sayAfterMs = mostMs): void {
+    if (sayAfterMs <= 0) return;
+    const isSilent = setTimeout(() => {
+      if ((this.opening || this.busy) && !this.closed) this.options.log.append({ type: "activity", line: `Your login shell has not answered yet. Until it does, this chat runs ${hasKeys ? "with the settings and keys it gave before" : "without the keys it sets"}` });
+    }, sayAfterMs);
+    void answered.finally(() => clearTimeout(isSilent));
     if (mostMs <= 0) return;
     const said = mostMs > (this.options.longMs ?? LONG_MS) ? this.sayIfLong("Waiting for your login shell") : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const tooLong = new Promise<void>((resolve) => {
-      timer = setTimeout(() => {
-        if (this.opening && !this.closed) this.options.log.append({ type: "activity", line: `Your login shell has not answered yet. Until it does, this chat runs ${hasKeys ? "with the settings and keys it gave before" : "without the keys it sets"}` });
-        resolve();
-      }, mostMs);
-    });
+    const tooLong = new Promise<void>((resolve) => (timer = setTimeout(resolve, mostMs)));
     this.shell = Promise.race([answered, tooLong]).then(() => {
       clearTimeout(timer);
       said?.();

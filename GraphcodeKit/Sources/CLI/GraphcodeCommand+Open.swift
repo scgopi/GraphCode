@@ -27,6 +27,7 @@ extension GraphcodeCommand {
         return "this is a composite, which has no session of its own"
       }
       guard node.state == .stopped else { return nil }
+      if how == .open, node.launchFailure == nil { return nil }
       let reason = node.launchFailure.map { ": \($0.title)" } ?? ""
       return "this loop is stopped\(reason); restart it to run it again"
     }

@@ -9,6 +9,7 @@ next goal check pass. argv.json in $NOD_STATE records how it was launched.
 
 import json
 import os
+import signal
 import socket
 import sys
 import threading
@@ -138,6 +139,19 @@ def serve():
                                      args=(command.get("text", ""), command.get("delivery", "queue"))).start()
 
 
+running = os.path.join(state, "running")
+
+
+def end(*_):
+    if os.path.exists(running):
+        os.unlink(running)
+    os._exit(0)
+
+
+for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    signal.signal(number, end)
+with open(running, "w") as out:
+    out.write(str(os.getpid()))
 threading.Thread(target=serve, daemon=True).start()
 if "prompt" in args:
     run_turn(args["prompt"], "user")

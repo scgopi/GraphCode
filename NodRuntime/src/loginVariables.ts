@@ -7,6 +7,8 @@ type Environment = Record<string, string | undefined>;
 
 /** Everything the person's shell sets, as the app or `graphcoded` last read it. Only ever in memory. */
 export const GIVEN = "NOD_VARIABLES";
+/** When the shell said them, in seconds since 1970. */
+export const GIVEN_AT = "NOD_VARIABLES_AT";
 /** Set where no login shell ran before Nod, so that the variables of this process are not the person's. */
 export const DIRECT = "NOD_DIRECT";
 
@@ -14,6 +16,9 @@ export const DIRECT = "NOD_DIRECT";
 export const MOST_MS = 180_000;
 /** On the very first start, when no copy is kept, the chat waits this long. With one only its first message does. */
 export const FIRST_MS = 3_000;
+/** What was given is whole, so only a change since then is missed by not waiting. */
+export const GIVEN_MS = 1_000;
+const FRESH_MS = 600_000;
 /** Nobody waits for such a loop, and a command of it that misses a key fails. */
 export const ALONE_MS = 30_000;
 
@@ -217,6 +222,23 @@ export interface Start {
   later?: Promise<Variables | undefined>;
   /** All there were at the start. */
   names?: string[];
+  /** Given, and read from the shell only minutes ago. */
+  isFresh?: boolean;
+}
+
+/** How long the first message waits for the shell. */
+export function firstTurnWait({ from, isFresh }: Start, isAlone: boolean): number {
+  if (isAlone) return ALONE_MS;
+  // It waited already where nothing was kept.
+  if (from === "none") return 0;
+  if (from === "given") return isFresh ? 0 : GIVEN_MS;
+  return FIRST_MS;
+}
+
+function takeIsFresh(env: Environment): boolean {
+  const age = Date.now() - Number(env[GIVEN_AT] || Number.NaN) * 1000;
+  delete env[GIVEN_AT];
+  return age >= 0 && age < FRESH_MS;
 }
 
 /**
@@ -227,6 +249,7 @@ export interface Start {
 export async function takeVariables({ env = process.env, file = keptFile(), read, firstMs = FIRST_MS, onWait }: StartOptions = {}): Promise<Start> {
   const isDirect = env[DIRECT] !== undefined;
   delete env[DIRECT];
+  const isFresh = takeIsFresh(env);
   const given = takeGiven(env);
   if (!isDirect) return { from: "shell" };
   const before = { ...env };
@@ -236,7 +259,7 @@ export async function takeVariables({ env = process.env, file = keptFile(), read
   }, () => undefined);
   if (given) {
     apply(given, env);
-    return { from: "given", later, names: Object.keys(env) };
+    return { from: "given", later, names: Object.keys(env), isFresh };
   }
   const kept = readKept(file);
   if (kept) {

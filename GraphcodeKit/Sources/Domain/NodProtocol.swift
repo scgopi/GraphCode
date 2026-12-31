@@ -24,6 +24,8 @@ public enum NodProtocol {
   public static let contextVariable = "NOD_CONTEXT"
   public static let eventsFileName = "events.jsonl"
   public static let controlSocketName = "control.sock"
+  /// Holds the runtime's process number, and is taken away when it ends in order.
+  public static let runningFileName = "running"
   public static let conversationFileName = "conversation.json"
   /// The goal a goal loop is launched with, written by graphcode beside the event log and
   /// passed as `--goal-file`.

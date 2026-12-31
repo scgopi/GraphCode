@@ -152,6 +152,22 @@ struct NodDirectStartTests {
   }
 
   @Test
+  func itSaysWhenTheShellSaidThemAndAFailureLaterDoesNotMakeThemYounger() async throws {
+    let answers = Answers(["{\"PATH\":\"/a\"}", nil])
+    let variables = NodLoginVariables { answers.next() }
+    #expect(variables.environment["NOD_VARIABLES_AT"] == nil)
+    let before = Int(Date().timeIntervalSince1970)
+    await variables.read()
+    let said = try #require(variables.environment["NOD_VARIABLES_AT"])
+    let at = try #require(Int(said))
+    #expect((before...Int(Date().timeIntervalSince1970)).contains(at))
+    try await Task.sleep(for: .milliseconds(1100))
+    await variables.read()
+    #expect(answers.asked == 2)
+    #expect(variables.environment["NOD_VARIABLES_AT"] == said)
+  }
+
+  @Test
   func aShellThatFailsLeavesWhatWasKnown() async {
     for bad in [nil, "", "oops", "{\"A\":\"no path\"}", "{\"PATH\":\"\"}"] as [String?] {
       let answers = Answers(["{\"PATH\":\"/good\"}", bad])

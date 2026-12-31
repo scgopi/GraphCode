@@ -113,6 +113,25 @@ struct OrchestratorClientTests {
     #expect(await received == .errorOccurred("late but connected"))
   }
 
+  /// At the first start after an update the old daemon still listens for some seconds.
+  @Test
+  func theWindowConnectsOnlyToTheNewDaemon() async throws {
+    let old = try StubDaemon()
+    defer { old.stop() }
+    let replacement = DaemonReplacement()
+    let oldIsGone = DispatchSemaphore(value: 0)
+    replacement.begin { oldIsGone.wait() }
+    let client = OrchestratorClient.live(socketPath: old.socketPath, replacement: replacement)
+    let sending = Task { try await client.send(.listRecentProjects) }
+
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(old.acceptedConnectionCount == 0)
+
+    oldIsGone.signal()
+    try await sending.value
+    #expect(old.acceptedConnectionCount == 1)
+  }
+
   @Test
   func cancellingBeforeConnectStopsRetrySleepAndFutureDial() async throws {
     let socketPath = StubDaemon.temporarySocketPath()

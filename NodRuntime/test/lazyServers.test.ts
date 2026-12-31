@@ -62,7 +62,7 @@ function setUp(calls: (Call | string)[], options: Partial<CopilotEngineOptions> 
 test("no server is switched on before the session can take it", async () => {
   const ready = Promise.withResolvers<void>();
   const switchedOn: string[] = [];
-  const engine = new CopilotEngine({}) as any;
+  const engine = new CopilotEngine({ serverWaits: { first: 50 } }) as any;
   engine.config = { mcp: { disabledServers: ["mine"] } };
   engine.use({
     on: () => {},
@@ -282,6 +282,31 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     expect(c.engine.serversComing).toEqual(["mine"]);
   }, 60_000);
 
+  test("a first message that comes a moment after Copilot is ready goes before the servers", async () => {
+    const s = setUp(["done"], { serverWaits: { message: 20_000, first: 10_000 } });
+    const server = s.gated("look");
+    const c = s.begin({ mine: server.entry });
+    await c.runtime.start();
+    await Bun.sleep(700);
+    expect((c.engine as any).pending.has("mine")).toBe(false);
+    const began = Date.now();
+    const saying = c.say("go");
+    await until(() => s.model.requests.length === 1, 20_000);
+    expect(Date.now() - began).toBeLessThan(5000);
+    await until(() => (c.engine as any).pending.has("mine"), 5000);
+    server.open();
+    await saying;
+  }, 60_000);
+
+  test("where no message comes the servers start all the same", async () => {
+    const s = setUp(["done"], { serverWaits: { first: 300 } });
+    const server = s.program("look");
+    const c = s.begin({ mine: server.entry });
+    await c.runtime.start();
+    await until(() => server.started().length === 1 && c.coming().length === 0, 20_000);
+    expect(s.model.requests).toEqual([]);
+  }, 60_000);
+
   test("Stop ends a step at once that Copilot holds for a server that is starting", async () => {
     const s = setUp([untilReady, "never"], { serverWaits: { message: 20_000 } });
     const server = s.gated("look");
@@ -300,6 +325,41 @@ describe("a Copilot chat and its tool servers, with the real Copilot", () => {
     expect(Date.now() - stopped).toBeLessThan(1500);
     expect(c.of("turnEnded")).toHaveLength(1);
     expect(s.model.requests).toHaveLength(1);
+  }, 60_000);
+
+  test.each([["late", 300], ["never", undefined]] as const)("after Stop nothing more runs where Copilot takes the abort %s", async (_, delay) => {
+    const s = setUp([untilReady, ["bash", { command: "touch late", description: "x" }], "never"], { serverWaits: { message: 20_000 } });
+    const server = s.gated("look");
+    const c = s.begin({ mine: server.entry });
+    s.startAfterMessage(c.engine);
+    const going = c.runtime.start("go").then(() => c.runtime.whenIdle());
+    await until(() => c.of("toolCall").length === 1, 20_000);
+    const { session } = c.engine as any;
+    const abort = session.abort.bind(session);
+    const later = Promise.withResolvers<void>();
+    session.abort = () => (delay ? Bun.sleep(delay) : later.promise).then(abort);
+    let released = 0;
+    const { mcp } = session.rpc;
+    const release = mcp.moveLoadingToBackground.bind(mcp);
+    mcp.moveLoadingToBackground = () => ((released ||= Date.now()), release());
+    await until(() => (c.engine as any).pending.has("mine"), 20_000);
+    c.ready();
+    await until(() => c.of("toolResult").length === 1, 20_000);
+    await Bun.sleep(300);
+    const stopped = Date.now();
+    const stopping = c.runtime.handle({ type: "stop" });
+    await until(() => released > 0, 5000);
+    expect(released - stopped).toBeGreaterThanOrEqual(delay ?? 900);
+    expect(released - stopped).toBeLessThan(delay ? 900 : 1500);
+    if (!delay) await Bun.sleep(700);
+    later.resolve();
+    await stopping;
+    await going;
+    expect(c.of("turnEnded")).toHaveLength(1);
+    await Bun.sleep(300);
+    expect(c.has("late")).toBe(false);
+    expect(c.of("permissionAsked")).toHaveLength(1);
+    if (delay) expect(s.model.requests).toHaveLength(1);
   }, 60_000);
 
   test("a plugin's server holds no message, the agent hears that it is coming, and its tools join the running turn", async () => {

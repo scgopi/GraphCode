@@ -328,18 +328,19 @@ struct HostPaneTests {
       project: ProjectRef(path: "/srv/app", name: "app"),
       nodes: [fine, done, stopped, lacking, composite])
     func refusal(_ id: UUID) -> String { GraphcodeCommand.refusalToOpen(id, in: graph) ?? "none" }
-    for open in [fine, done, busy] { #expect(refusal(open.id) == "none") }
-    #expect(refusal(stopped.id).contains("stopped"))
+    for open in [fine, done, stopped, busy] { #expect(refusal(open.id) == "none") }
     #expect(refusal(lacking.id).contains("claude is not on"))
     #expect(refusal(inside.id).contains("composite"))
     #expect(refusal(composite.id).contains("composite"))
     #expect(refusal(UUID()).contains("no loop"))
-    func again(_ id: UUID) -> String {
-      GraphcodeCommand.refusalToOpen(id, in: graph, how: .check) ?? "none"
+    for mode in [GraphcodeCommand.OpenRequest.check, .unlessFinished] {
+      func again(_ id: UUID) -> String {
+        GraphcodeCommand.refusalToOpen(id, in: graph, how: mode) ?? "none"
+      }
+      #expect(again(done.id).contains("finished"))
+      #expect(again(stopped.id).contains("stopped"))
+      #expect(again(fine.id) == "none")
     }
-    #expect(again(done.id).contains("finished"))
-    #expect(again(stopped.id).contains("stopped"))
-    #expect(again(fine.id) == "none")
   }
 }
 

@@ -1,3 +1,4 @@
+import ConcurrencyExtras
 import Foundation
 import Testing
 
@@ -239,6 +240,34 @@ struct DaemonBootstrapTests {
     }
     #expect(starts == [0])
     #expect(asked == ["bootout", "print", "print", "print", "print", "bootstrap"])
+  }
+
+  @Test
+  func whoeverAsksForTheReplacementIsNotHeldUpByTheOldDaemon() async {
+    let replacement = DaemonReplacement()
+    let oldIsGone = DispatchSemaphore(value: 0)
+    let events = LockIsolated<[String]>([])
+    #expect(!replacement.isUnderWay)
+    replacement.begin {
+      oldIsGone.wait()
+      events.withValue { $0.append("new daemon") }
+    }
+    events.withValue { $0.append("window") }
+    #expect(replacement.isUnderWay)
+
+    let connecting = Task {
+      await replacement.finished()
+      events.withValue { $0.append("connection") }
+    }
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(events.value == ["window"])
+
+    oldIsGone.signal()
+    replacement.waitUntilFinished()
+    #expect(events.value.prefix(2) == ["window", "new daemon"])
+    await connecting.value
+    #expect(events.value == ["window", "new daemon", "connection"])
+    #expect(!replacement.isUnderWay)
   }
 
   @Test

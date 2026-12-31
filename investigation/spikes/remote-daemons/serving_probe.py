@@ -89,10 +89,11 @@ class Daemon:
             return {"no answer": str(error)}
 
     def ends(self, *arguments):
-        """The exit code and output of a second graphcoded, or None if it kept running."""
+        """The exit code and output of a second graphcoded, or None if it kept running. It
+        waits 5 seconds for the lock."""
         second = self.start(*arguments)
         try:
-            output, _ = second.communicate(timeout=5)
+            output, _ = second.communicate(timeout=15)
             return second.returncode, output.decode()
         except subprocess.TimeoutExpired:
             second.kill()
@@ -146,7 +147,9 @@ for name, files in {
 with Daemon() as daemon:
     check("nothing: v2 is refused as before", *soon(lambda: refuses_v2(daemon)))
     files = sorted(os.listdir(daemon.support))
-    check("nothing: no new files", not {"graphcoded.lock", "tunnels", "hub-id", "relay"} & set(files), files)
+    check("nothing: no new files but the lock", {"graphcoded.lock", "tunnels", "hub-id", "relay"} & set(files) == {"graphcoded.lock"}, files)
+    ended = daemon.ends()
+    check("nothing: a second daemon gives up", ended is not None and ended[0] == 1, ended)
     daemon.put("remote-delegated.json")
     check("a first delegated project needs no restart", *soon(lambda: speaks_v2(daemon)))
     os.remove(f"{daemon.support}/remote-delegated.json")
