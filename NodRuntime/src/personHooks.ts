@@ -76,7 +76,7 @@ export class PersonHooks {
       const said = (await (hook.type === "http" ? this.post(hook, input, over) : this.run(hook, input, over))).trim();
       return said ? answerOf(JSON.parse(said)) : undefined;
     } catch (error) {
-      if (late.aborted) return undefined;
+      if (late.aborted && !(error instanceof SyntaxError)) return undefined;
       if (error === forbidden) return { allow: false, message: "Permission denied by hook.", interrupt: false };
       throw error;
     }
@@ -89,16 +89,37 @@ export class PersonHooks {
       if (over.aborted) return fail(new Error("stopped"));
       const command = String(hook.bash ?? hook.command ?? "exit 1");
       const child = spawn(existsSync("/bin/bash") ? "/bin/bash" : "bash", ["-c", command], { cwd: folder, env, detached: true, stdio: ["pipe", "pipe", "ignore"] });
-      const end = () => {
+      let said = "";
+      let hasEnded = false;
+      const isNo = () => {
         try {
-          process.kill(-child.pid!, "SIGKILL");
-        } catch {}
+          return answerOf(JSON.parse(said))?.allow === false;
+        } catch {
+          return false;
+        }
+      };
+      // A child it left behind can hold the output open. A no is not lost to that, nor to the time limit.
+      const end = () => {
+        over.removeEventListener("abort", end);
+        if (!hasEnded) {
+          try {
+            process.kill(-child.pid!, "SIGKILL");
+          } catch {}
+        }
         child.stdout.destroy();
-        fail(new Error("stopped"));
+        if (hasEnded || isNo()) done(said);
+        else fail(new Error("stopped"));
       };
       over.addEventListener("abort", end, { once: true });
-      let said = "";
-      child.stdout.setEncoding("utf8").on("data", (text: string) => (said += text));
+      child.stdout.setEncoding("utf8").on("data", (text: string) => {
+        said += text;
+        if (hasEnded && isNo()) end();
+      });
+      child.on("exit", (code) => {
+        hasEnded = true;
+        if (code !== 0) fail(code === 2 ? forbidden : new Error(`ended with ${code}`));
+        else if (isNo()) end();
+      });
       child.stdin.on("error", () => {});
       child.stdin.end(input);
       child.on("error", fail);
@@ -173,6 +194,16 @@ function hookFiles(directory: string, seen = new Set<string>()): string[] {
     });
   } catch {
     return [];
+  }
+}
+
+/** A file that may hold comments, as Copilot writes its config.json. */
+export function readCommented(path: string): Record<string, unknown> | undefined {
+  try {
+    const plain = readFileSync(path, "utf8").replace(/"(?:\\.|[^"\\])*"|\/\/.*|\/\*[\s\S]*?\*\/|,(?=\s*[}\]])/g, (part) => (part.startsWith('"') ? part : ""));
+    return JSON.parse(plain) as Record<string, unknown>;
+  } catch {
+    return undefined;
   }
 }
 

@@ -161,6 +161,22 @@ describe("the rules of these hooks", () => {
     expect(await answer(of({ type: "command", powershell: "x" }))).toEqual(failed);
   });
 
+  test("a no is not lost to a child that holds the output open, nor to the time limit", async () => {
+    const at = Date.now();
+    const slow = { timeoutSec: 9 };
+    expect(await answer(of(run(`sleep 20 & ${no}`, slow)))).toEqual(refused());
+    expect(await answer(of(run(`(sleep 0.3; ${no}; sleep 20) & true`, slow)))).toEqual(refused());
+    expect(await answer(of(run("sleep 20 & exit 2", slow)))).toEqual(refused("Permission denied by hook."));
+    expect(await answer(of(run("sleep 20 & exit 1", slow)))).toEqual(failed);
+    expect(Date.now() - at).toBeLessThan(6000);
+    const short = { timeoutSec: 0.7 };
+    expect(await answer(of(run(`${no}; sleep 20`, short)))).toEqual(refused());
+    expect(await answer(of(run(`${yes}; sleep 20`, short)))).toBeUndefined();
+    expect(await answer(of(run(`sleep 20 & ${yes}`, short)))).toEqual({ allow: true });
+    expect(await answer(of(run("sleep 20 & echo hello", short)))).toEqual(failed);
+    expect(await answer(of(run("sleep 20 & true", short)))).toBeUndefined();
+  }, 30_000);
+
   test("no opinion is none", async () => {
     for (const none of ["true", "echo '{}'", "echo '[]'", `echo '{"behavior":"ask"}'`, `echo '{"behavior":"DENY"}'`]) expect(await answer(of(run(none)))).toBeUndefined();
     expect(await answer(of(run(`sleep 9; ${no}`, { timeoutSec: 0.2 })))).toBeUndefined();

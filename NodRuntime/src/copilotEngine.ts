@@ -29,7 +29,7 @@ import type {
 } from "./engine";
 import { isTooLong } from "./engine";
 import type { ProviderVerdict, ToolIntent } from "./permissions";
-import { PersonHooks } from "./personHooks";
+import { PersonHooks, readCommented } from "./personHooks";
 import { serverName } from "./mcp";
 import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix, type McpMount } from "./mcpServers";
 import { efforts, wireDate, type NodAttachment, type NodEffort, type NodPlanLeft, type NodSignInStep, type NodToolServer } from "./protocol";
@@ -160,7 +160,7 @@ export class CopilotEngine implements Engine {
     const startable = await serversToStart(client, start.cwd, mcpServers);
     const env = this.options.env?.() ?? process.env;
     // Never the folder above: Copilot takes hooks from any file below, also from old chats and from plugins.
-    const directories = [join(copilotHome(env), "hooks"), ...(await settingsHooks(client, this.options.settingsHooks))];
+    const directories = [join(copilotHome(env), "hooks"), ...(await settingsHooks(client, copilotHome(env), this.options.settingsHooks))];
     this.personHooks = new PersonHooks(directories, start.cwd, env, () => this.session?.sessionId);
     this.marks = new Map(Object.entries(startable).map(([name, settings]) => [name, markOf(name, settings, env, start.cwd)]));
     const config: SessionOptionsBase = {
@@ -828,10 +828,11 @@ function summaryOf(intent: ToolIntent): string {
 const notOurs = (server: string) => (server === serverName ? `${serverName} (not GraphCode's own)` : server);
 
 /** Copilot takes hooks only from folders, so those in the person's settings go into one that holds nothing else. */
-async function settingsHooks(client: CopilotClient, folder?: string): Promise<string[]> {
+async function settingsHooks(client: CopilotClient, home: string, folder?: string): Promise<string[]> {
   if (!folder) return [];
   try {
-    const hooks = (await client.rpc.user.settings.get()).settings.hooks?.value;
+    // Those in config.json count instead of the ones in settings.json, and Copilot's settings do not tell them.
+    const hooks = readCommented(join(home, "config.json"))?.hooks ?? (await client.rpc.user.settings.get()).settings.hooks?.value;
     if (!hooks || typeof hooks !== "object") return [];
     const fresh = join(folder, `${randomUUID()}.new`);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
