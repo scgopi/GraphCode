@@ -12,7 +12,7 @@ import { programs, readiness } from "../src/installedEngine";
 import { Commands } from "../src/processes";
 import { RpcChild } from "../src/rpc";
 import { NodRuntime } from "../src/runtime";
-import { besidePricing, chat, folder, type Person, switching } from "./engineChat";
+import { besidePricing, chat, folder, mailAnswersNothing, type Person, switching } from "./engineChat";
 import { until } from "./fakeEngine";
 import { standInAgy, type AgyStandIn, type AgyTurn } from "./standInAgy";
 
@@ -615,6 +615,22 @@ describe("a turn", () => {
     await c.runtime.whenIdle();
     const heard = c.of("assistantText").filter((t) => t.delta).map((t) => JSON.parse(t.delta));
     expect(heard).toEqual([{ action: "accept", content: { q1: "2", q2: ["1"], q2_other: "my own" } }, { action: "cancel" }]);
+  });
+
+  test("mail of another loop answers no card", async () => {
+    const asked = agy({ turn: async ({ hook, request, session, say }) => {
+      await hook("PreToolUse", { toolCall: { id: "q", name: "ask_question", args: {} } });
+      const properties = { q1: { type: "string", title: "Which?", oneOf: [{ const: "1", title: "Red" }] }, q1_other: { type: "string" } };
+      say(JSON.stringify(await request("elicitation/create", { sessionId: session, toolCallId: "q", mode: "form", requestedSchema: { type: "object", properties } })));
+    } });
+    await asked.runtime.start("go");
+    await until(() => asked.of("questionAsked").length === 1, 5000);
+    await mailAnswersNothing(asked);
+    const c = agy({ turn: async ({ tool, cwd }) => void (await tool("c1", "run_command", { CommandLine: "touch a" }, { write: { [`${cwd}/a`]: "" } })) }, { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 5000);
+    await mailAnswersNothing(c);
+    expect(c.has("a")).toBe(false);
   });
 
   test("a message is the answer to all questions of a card, in the person's own words", async () => {

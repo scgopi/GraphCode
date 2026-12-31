@@ -1,3 +1,4 @@
+import { expect } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,6 +70,13 @@ export function chat(engine: Engine, person: Person = {}, options: Partial<Omit<
       await runtime.whenIdle();
     },
   };
+}
+
+/** Mail of another loop while a card is open. */
+export async function mailAnswersNothing({ runtime, of }: Pick<ReturnType<typeof chat>, "runtime" | "of">) {
+  runtime.send("[graphcode] letter: yes", "steer");
+  await Bun.sleep(100);
+  expect([...of("questionResolved"), ...of("permissionResolved")]).toEqual([]);
 }
 
 /** Settings the test changes while the chat goes on. */

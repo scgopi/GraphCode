@@ -4,7 +4,7 @@ import { commandIntent, readOr, shownCommand, unwrap } from "./codexApprovals";
 import { approvalsOf, deniedEvent, isAsking, madeBy, reviewOf } from "./codexAuto";
 import { nodCodexHome, prepareCodexHome, type CodexSignIn } from "./codexHome";
 import { PlanSignIn } from "./codexPlan";
-import type { Approvals, Authorization, EngineFailure, EngineSession, EngineStart, FileEdit, ModelListing, ProviderReview, TurnCallbacks, TurnResult } from "./engine";
+import { LEFT_TO_YOU, type Approvals, type Authorization, type EngineFailure, type EngineSession, type EngineStart, type FileEdit, type ModelListing, type ProviderReview, type QuestionReply, type TurnCallbacks, type TurnResult } from "./engine";
 import { EngineStop, InstalledEngine, programs, type InstalledEngineOptions } from "./installedEngine";
 import { serverName } from "./mcp";
 import { serveGraphcodeTools, type McpEndpoint } from "./mcpHttp";
@@ -12,7 +12,7 @@ import type { ProjectMcpServer } from "./mcpServers";
 import { editsOf, type CodexChange } from "./patch";
 import { namesOf, realPath } from "./permissions";
 import { stopProcessesSince } from "./processes";
-import { efforts, type NodAttachment, type NodEffort } from "./protocol";
+import { efforts, type NodAttachment, type NodEffort, type NodQuestion } from "./protocol";
 import { RpcChild, RpcError } from "./rpc";
 import { temporaryEnvironment } from "./temporaryFolder";
 import { conversationOf } from "./codexFiles";
@@ -45,6 +45,10 @@ interface Turn {
   waiting: Map<string, Promise<unknown>>;
   /** What the person allowed, for the next part of this turn. It is gone when the turn is. */
   notes: string[];
+  isCompacting: boolean;
+  sleeping: boolean;
+  /** Codex has ended its part, and the next begins with the answer. */
+  waitsForAnswer: boolean;
   resolve(result: TurnResult): void;
 }
 
@@ -92,6 +96,8 @@ export class CodexEngine extends InstalledEngine {
   /** Those of them that Codex did not answer for, so it may have them. */
   private readonly unsure = new Set<string>();
   private steering: Promise<void> = Promise.resolve();
+  /** Asked while Codex goes on, and not answered yet. Nod's turn is not over before they are. */
+  private readonly questions = new Set<Promise<void>>();
   private plans = 0;
   private toldProblem?: string;
   private temporaryFolder?: string;
@@ -325,12 +331,12 @@ export class CodexEngine extends InstalledEngine {
     return this.run(callbacks, async () => {
       await this.ready();
       await this.call("thread/compact/start", { threadId: this.threadID });
-    });
+    }, true);
   }
 
-  private run(callbacks: TurnCallbacks, begin: () => Promise<void>): Promise<TurnResult> {
+  private run(callbacks: TurnCallbacks, begin: () => Promise<void>, isCompacting = false): Promise<TurnResult> {
     return new Promise((resolve) => {
-      this.active = { callbacks, lastMessage: "", isInterrupted: false, streamed: new Set(), steps: new Map(), approvals: "ask", isRenewed: false, refusals: [], allowed: new Map(), waiting: new Map(), notes: [], resolve };
+      this.active = { callbacks, lastMessage: "", isInterrupted: false, streamed: new Set(), steps: new Map(), approvals: "ask", isRenewed: false, refusals: [], allowed: new Map(), waiting: new Map(), notes: [], isCompacting, sleeping: false, waitsForAnswer: false, resolve };
       begin().catch((error) => {
         this.toldModel = undefined;
         this.finish(turnFailure({ message: error.message }));
@@ -382,7 +388,8 @@ export class CodexEngine extends InstalledEngine {
   async setApprovals(approvals: Approvals): Promise<undefined> {
     this.approvals = approvals;
     const turn = this.active;
-    if (approvals === "auto" || turn?.approvals !== "auto" || turn.isRenewed) return;
+    // Between two turns of Codex there is nothing to stop, and the next one starts in Ask.
+    if (approvals === "auto" || turn?.approvals !== "auto" || turn.isRenewed || turn.waitsForAnswer) return;
     // Codex would go on in Auto until this turn ends.
     turn.isRenewed = true;
     if (turn.id) turn.stopping = this.stopTurn(turn);
@@ -398,7 +405,7 @@ export class CodexEngine extends InstalledEngine {
       else turn.callbacks.toolResult(id, "ok", tool === "bash" ? "still running" : "done");
     }
     // Kept by the runtime, so that it is there also when this process ends before the next message.
-    for (const text of this.unsent.splice(0)) turn.callbacks.notTaken?.(text, !this.unsure.delete(text));
+    for (const text of turn.isCompacting ? [] : this.unsent.splice(0)) turn.callbacks.notTaken?.(text, !this.unsure.delete(text));
     const why = turn.failure ?? (failure && (this.signIn.problem?.() ?? failure));
     turn.resolve({ lastMessage: turn.lastMessage, ...(why ? { failure: why } : {}), interrupted: turn.isInterrupted });
     if (why?.kind === "signInExpired") {
@@ -426,6 +433,11 @@ export class CodexEngine extends InstalledEngine {
     await this.call("turn/interrupt", { threadId: this.threadID, turnId: id }, 5000).catch(() => {});
     // Codex leaves a command that runs outside its sandbox going.
     if (turn.commandsSince && rpc?.child.pid) await stopProcessesSince(turn.commandsSince, rpc.child.pid);
+  }
+
+  /** A sleeping Codex ends no step, at which it would hear of it. */
+  steerCame(): void {
+    if (this.active?.sleeping) void this.steer();
   }
 
   /** Words for the running turn, which Codex takes in before it next asks its model. */
@@ -458,6 +470,7 @@ export class CodexEngine extends InstalledEngine {
     if (!turn) return;
     if (status === "interrupted" && !turn.isRenewed && turn.refusals.length === 0) turn.isInterrupted = true;
     turn.id = undefined;
+    turn.sleeping = false;
     const isAllowed = (await Promise.all(turn.refusals.splice(0))).some(Boolean);
     await this.steering;
     if (this.active !== turn) return;
@@ -471,7 +484,16 @@ export class CodexEngine extends InstalledEngine {
     } else if (status === "interrupted" && !isAllowed) {
       turn.isInterrupted = true;
     }
-    if (status !== "failed" && !turn.isInterrupted && !turn.failure && this.unsent.length + turn.notes.length > 0) {
+    const goesOn = () => status !== "failed" && !turn.isCompacting && !turn.isInterrupted && !turn.failure;
+    if (goesOn() && this.unsent.length + turn.notes.length === 0 && this.questions.size > 0) {
+      turn.waitsForAnswer = true;
+      await Promise.race(this.questions);
+      turn.waitsForAnswer = false;
+      if (this.active !== turn) return;
+      const came = goesOn() && turn.callbacks.takeSteer();
+      if (came) this.unsent.push(came);
+    }
+    if (goesOn() && this.unsent.length + turn.notes.length > 0) {
       await this.say([...this.takeUnsent(), ...turn.notes.splice(0)].join("\n\n")).catch((reason) => this.finish(turnFailure({ message: reason.message })));
       return;
     }
@@ -594,6 +616,10 @@ export class CodexEngine extends InstalledEngine {
 
   private stepBegan(item: Params): void {
     this.items.set(item.id, item);
+    if (item.type === "sleep" && this.active) {
+      this.active.sleeping = true;
+      this.steerCame();
+    }
     if (this.active?.approvals === "auto") this.begunInAuto.add(item.id);
     const step = stepOf(item);
     if (!step || !this.active) return;
@@ -611,7 +637,11 @@ export class CodexEngine extends InstalledEngine {
     if (!turn) return;
     if (item.type === "commandExecution" && item.status !== "declined") void this.commandDone(turn, shownCommand(item.command, item.cwd, this.start_.cwd));
     switch (item.type) {
+      case "sleep":
+        turn.sleeping = false;
+        return;
       case "agentMessage":
+        if (item.questions?.length > 0) return this.askMeanwhile(turn, item);
         if (!turn.streamed.has(item.id)) turn.callbacks.text(item.id, item.text, false);
         turn.callbacks.text(item.id, "", true);
         if (item.text.trim()) turn.lastMessage = item.text;
@@ -760,6 +790,26 @@ export class CodexEngine extends InstalledEngine {
     return Object.fromEntries(questions.map(({ id }: Params) => [id, { answers: [reply.message] }]));
   }
 
+  /** Codex goes on while the person thinks, and takes the answer as a message. */
+  private askMeanwhile(turn: Turn, { id, questions }: Params): void {
+    const asked = questions.map(({ title, options }: Params, index: number) => ({
+      id: JSON.stringify(["request_user_input_async", id, index]),
+      text: title,
+      multiple: false,
+      options: (options ?? []).map((label: string) => ({ label })),
+    }));
+    const answer = turn.callbacks.askQuestions(asked).then(async (reply) => {
+      this.questions.delete(answer);
+      if (reply.isStopped) return;
+      // The conversation may have been full meanwhile, and another turn goes on.
+      const { active } = this;
+      const text = answerToCodex(asked, reply);
+      if (active?.id && !active.isCompacting) await this.steer(text);
+      else this.unsent.push(text);
+    });
+    this.questions.add(answer);
+  }
+
   // MARK: The rest
 
   async rewind(mark: string): Promise<EngineSession> {
@@ -852,6 +902,26 @@ export class CodexEngine extends InstalledEngine {
       }
     });
   }
+}
+
+/** What Codex's own apps send, so that it knows which question is answered: codex-rs/context-fragments/src/answered_question.rs. */
+function answerToCodex(asked: NodQuestion[], reply: QuestionReply): string {
+  // Codex looks for tools and files the person names, and the question is not theirs.
+  const inert = (text: string) => JSON.stringify(text).replaceAll("$", "\\u0024").replaceAll("@", "\\u0040");
+  const given: string[] = [];
+  const left: string[] = [];
+  for (const { id, text } of asked) {
+    const answer = reply.answers?.find(({ questionID }) => questionID === id)?.choices.join(", ");
+    const question = Buffer.from(text.replace(/[\r\n]/g, " ")).subarray(0, 512).toString().replace(/\uFFFD+$/, "");
+    if (answer) given.push(`{"answer":${JSON.stringify(answer)},"question":${inert(question)},"questionItemId":${inert(id)}}`);
+    else left.push(`“${question}”`);
+  }
+  return [
+    given.length > 0 ? `<send_user_message_question_reply>\n[${given.join(",")}]\n</send_user_message_question_reply>` : undefined,
+    left.length > 0 ? `[graphcode] You asked: ${left.join(" ")} ${reply.answers ? LEFT_TO_YOU : reply.message}` : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 function isSamePath(a: unknown, b: string): boolean {

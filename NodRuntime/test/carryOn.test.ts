@@ -212,6 +212,20 @@ describe.each(signals)("ended by %s", (signal) => {
     expect(nod.received()[1]!.text.split("The human answered your question in the chat: use C")).toHaveLength(2);
   });
 
+  test("after a pick on a card: the turn that carries on is told the answer once", async () => {
+    const nod = loop();
+    await nod.start({ stuck: true });
+    await nod.send("ASK and WORK");
+    await nod.until("the ask", () => nod.all("questionAsked").length === 1);
+    const { askID } = nod.all("questionAsked")[0]!;
+    await nod.command({ type: "answerQuestion", askID, answers: [{ questionID: "1", choices: ["B"] }] });
+    await nod.until("the answer", () => nod.all("questionResolved").length === 1);
+    await nod.end(signal);
+    await nod.start({ resume: true });
+    await nod.until("the second turn", () => nod.received().length === 2);
+    expect(nod.received()[1]!.text.split(/The human answered your question: “[^”]+” B/)).toHaveLength(2);
+  });
+
   test("during the turn that carries on: it waits for the person, and what was sent before goes along in order", async () => {
     const nod = loop();
     await nod.start({ stuck: true });
