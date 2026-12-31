@@ -147,8 +147,10 @@ describe("between two turns", () => {
     await c.runtime.start("one");
     await c.runtime.whenIdle();
     await c.runtime.handle({ type: "compact" });
+    await c.runtime.whenIdle();
     expect(c.of("compacted")).toMatchObject([{ isAsked: true }]);
     await c.runtime.handle({ type: "compact" });
+    await c.runtime.whenIdle();
     expect(c.of("failure")).toMatchObject([{ kind: "contextFull", message: expect.stringContaining("offline") }]);
   });
 });

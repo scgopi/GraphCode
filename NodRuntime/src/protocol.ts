@@ -274,10 +274,12 @@ export interface NodToolServer {
 export type NodSignInStep = "begin" | "open" | "putAway" | "start";
 
 /** What this runtime takes beyond version 1's first commands, so an app can hide the rest. */
-export const ADDED_COMMANDS: NodCommand["type"][] = [
+export const ADDED_COMMANDS: (NodCommand["type"] | "commandID")[] = [
   "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
   "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits", "stopCommand",
   "startFresh", "forgetPermission", "signInServer", "renew",
+  // No command: this Nod carries out one that is sent again under the same `commandID` only once.
+  "commandID",
 ];
 
 /**
@@ -303,6 +305,11 @@ const attachmentKinds = new Set(["file", "image", "loopTranscript"]);
  * Validates one control-socket line into a command, mirroring `NodCommand`'s Swift decoder:
  * an unknown type or a missing required field is an error, unknown extra fields are ignored.
  */
+export function commandID(line: string): string | undefined {
+  const id = (JSON.parse(line) as { commandID?: unknown }).commandID;
+  return typeof id === "string" ? id : undefined;
+}
+
 export function parseCommand(line: string): NodCommand {
   let raw: unknown;
   try {

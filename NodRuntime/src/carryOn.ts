@@ -53,6 +53,8 @@ export interface Current {
 
 /** What `conversation.json` keeps under `waiting` for the process after this one. */
 export interface Waiting {
+  /** Ids of the messages it has taken. One whose answer was lost comes again. */
+  taken?: string[];
   queue?: Pending[];
   steers?: Steer[];
   /** Mail that goes along with the next turn. */

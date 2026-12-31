@@ -128,6 +128,16 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 
 ## Commands — `control.sock`
 
+One command per line, and one line back for each: `{"ok":true}`, or `{"ok":false,"error":…}`. What may
+take longer (`checkGoal`, `editMessage`, `sendDraft`, `setModel`, `setEffort`, `stop`, `stopHelpers`,
+`stopCommand`) has blanks before its answer, one a second, for 30 seconds at most and for 125 with
+`checkGoal`. Who waits for an answer gives up when nothing at all comes, not when the answer does not.
+
+A command may carry a `commandID`. One that comes again under the same id, as its answer was lost, is not
+carried out again and gets the answer of the first. For what begins a turn (`send`, `runPlan`,
+`editMessage`) that holds after a restart too: the id is saved with the message. A runtime that does this
+names `commandID` in `options.commands`; to an earlier one nothing is sent again that it may have got.
+
 | type | fields |
 |---|---|
 | `send` | `text`, `delivery`, `attachments[]`. `steer` sends it: into the running turn at its next step, else as soon as a turn can begin. `queue` makes a row that gets a turn of its own. A message of another loop is always sent, and one that begins with a command, such as `/review`, always queued; a file path is no command. While a card is open, what the person sends with `steer` closes it: it answers a question, and a step that waits for a yes is not done, whatever the message says. To an open plan it says what should change; only `runPlan` begins it. The queue, other loops and timers close nothing |
@@ -139,7 +149,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `runPlan` | `planID`, `steps[]`, `mode` (`here`/`composite`), `loops?`, `nodeID?`. `here` starts the work and leaves plan mode; `composite` only records that the loops were made |
 | `fork` | `messageID` |
 | `sendDraft` | `draftID`, `text` |
-| `compact` | |
+| `compact` | shortens the chat now, or after the turn at work. Answered at once; `compacted` says that it is done, a `failure` that it could not be. What is sent meanwhile begins its turn, and reaches the agent afterwards |
 | `setModel` | `model` |
 | `markGoalDone` | |
 | `checkGoal` | judges the goal now; an error while a turn runs |
