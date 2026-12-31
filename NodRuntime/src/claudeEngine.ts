@@ -152,8 +152,11 @@ export class ClaudeEngine implements Engine {
   private opened: Promise<void> = Promise.resolve();
   private isCounting = false;
   private countsAgain = false;
-  private contextWindow = DEFAULT_CONTEXT_WINDOW;
+  /** Not known until Claude Code has said it, or the first turn has ended. */
+  private contextWindow?: number;
+  private windowAsked?: object;
   private contextTokens = 0;
+  private contextUsed = 0;
   private recounting?: Promise<void>;
   private promptTokens = 0;
   private toolNames = new Map<string, string>();
@@ -214,7 +217,7 @@ export class ClaudeEngine implements Engine {
   }
 
   async restart(): Promise<EngineSession> {
-    this.contextTokens = 0;
+    this.contextTokens = this.contextUsed = 0;
     return this.rewind(EMPTY);
   }
 
@@ -387,8 +390,15 @@ export class ClaudeEngine implements Engine {
   }
 
   private async readWindow(): Promise<void> {
-    const { window = 0 } = (await this.askContext()) ?? {};
-    if (window > 0) this.contextWindow = window;
+    const { q } = this;
+    const asked = (this.windowAsked = {});
+    // However late it comes: a busy Mac can take longer than anything waits.
+    try {
+      const said = await q?.getContextUsage({ detail: "summary" });
+      if (asked !== this.windowAsked || !said?.rawMaxTokens) return;
+      this.contextWindow = said.rawMaxTokens;
+      if (this.contextTokens > 0) this.turn?.callbacks.usage(this.usageReport());
+    } catch {}
   }
 
   /** What is left after shortening is otherwise only known with the next answer. */
@@ -400,11 +410,11 @@ export class ClaudeEngine implements Engine {
   }
 
   /** Claude Code answers this itself, without a request to Anthropic. */
-  private async askContext(): Promise<{ total: number; window: number } | undefined> {
+  private async askContext(): Promise<{ total: number } | undefined> {
     const { q } = this;
     try {
       const said = await this.within(Promise.resolve(q?.getContextUsage({ detail: "summary" })));
-      return said && q === this.q ? { total: said.totalTokens, window: said.rawMaxTokens } : undefined;
+      return said && q === this.q ? { total: said.totalTokens } : undefined;
     } catch {
       return undefined;
     }
@@ -661,7 +671,7 @@ export class ClaudeEngine implements Engine {
       }
       case "result": {
         // Helpers may run on a smaller model, and are in this list as well.
-        this.contextWindow = message.modelUsage?.[this.model]?.contextWindow || this.contextWindow;
+        this.contextWindow = message.modelUsage?.[this.model]?.contextWindow || this.contextWindow || DEFAULT_CONTEXT_WINDOW;
         this.takeTotals(totalsOf(message.total_cost_usd, message.modelUsage));
         turn?.callbacks.usage(this.usageReport());
         if (turn && message.subtype !== "success" && !turn.interrupted) {
@@ -737,7 +747,8 @@ export class ClaudeEngine implements Engine {
 
   private usageReport() {
     const { input, output, cost } = this.spent();
-    return { inputTokens: input, outputTokens: output, costUSD: cost, contextUsed: Math.min(1, this.contextTokens / this.contextWindow), contextWindow: this.contextWindow };
+    if (this.contextWindow) this.contextUsed = Math.min(1, this.contextTokens / this.contextWindow);
+    return { inputTokens: input, outputTokens: output, costUSD: cost, contextUsed: this.contextUsed, contextWindow: this.contextWindow };
   }
 }
 
