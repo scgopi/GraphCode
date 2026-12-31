@@ -256,6 +256,39 @@ describe("whom a tool of Copilot belongs to", () => {
   });
 });
 
+describe("a message that crosses the end of Copilot's turn", () => {
+  const ORDERS = ["heard idle answer", "heard answer idle", "answer heard idle", "idle heard answer", "idle answer heard", "answer idle heard", "idle heard"];
+
+  test.each(ORDERS.flatMap((order) => [[order, "begins"], [order, "stays silent"]]))("ends the turn and is not lost (%s, then Copilot %s)", async (order, then) => {
+    const engine = new CopilotEngine({ beginsWithinMs: 50 }) as any;
+    let answer = () => {};
+    const says = ["use tabs"];
+    const back: unknown[] = [];
+    engine.start_ = { cwd: "/x" };
+    engine.session = { send: ({ mode }: { mode?: string }) => (mode ? new Promise<string>((resolve) => (answer = () => resolve(""))) : Promise.resolve("")) };
+    const callbacks = { takeSteer: () => says.shift(), notTaken: (...one: unknown[]) => back.push(one), text() {}, toolCall() {}, toolResult() {} };
+    const hear = (type: string, data = {}) => engine.onEvent({ type, id: type, data });
+    const turn = engine.runTurn("go", [], callbacks);
+    hear("tool.execution_start", { toolCallId: "1", toolName: "bash" });
+    hear("tool.execution_complete", { toolCallId: "1", success: true });
+    for (const step of order.split(" ")) {
+      if (step === "answer") answer();
+      else hear(step === "idle" ? "session.idle" : "user.message", { content: "use tabs" });
+      await Bun.sleep(1);
+    }
+    const isLate = order.indexOf("idle") < order.indexOf("heard");
+    if (isLate && then === "begins") {
+      hear("assistant.turn_start");
+      await Bun.sleep(150);
+      expect(engine.turn).toBeDefined();
+      hear("assistant.message", { messageId: "2", content: "more" });
+      hear("session.idle");
+    }
+    expect(await Promise.race([turn, Bun.sleep(2000).then(() => "never ended")])).toMatchObject({ lastMessage: isLate && then === "begins" ? "more" : "" });
+    expect(back).toEqual(isLate && then === "stays silent" ? [["use tabs", false]] : []);
+  });
+});
+
 describe("what Copilot says about a request", () => {
   const approved = { assistedApproval: { recommendation: "approve", reason: "fine" } };
 
@@ -713,6 +746,10 @@ describe("the real Copilot and what is sent to it", () => {
     const { session } = c.engine as unknown as { session: { send(message: { prompt: string; mode?: string }): Promise<string>; on(type: "session.idle", heard: () => void): void } };
     const idle = new Promise<void>((resolve) => session.on("session.idle", resolve));
     const send = session.send.bind(session);
+    const trace: string[] = [];
+    (c.engine as unknown as { session: CopilotSession }).session.on(({ type }) => void trace.push(`${Math.round(performance.now())} ${type}`));
+    const watch = setTimeout(() => console.error(`hangs (${answer}, ${how}), last events:\n${trace.slice(-25).join("\n")}`), 50_000);
+    closing.push(() => clearTimeout(watch));
     let isOver = false;
     session.send = async (message) => {
       if (message.mode !== "immediate") return send(message);
