@@ -208,3 +208,18 @@ extension NodChatFeature {
     }
   }
 }
+
+extension NodCommand {
+  /// A card that opens while the message is on its way was not answered by it.
+  func sent(seeing openCards: [String]) -> NodCommand {
+    switch self {
+    case .send(var message):
+      message.openCards = openCards
+      return .send(message)
+    case .sendQueuedNow(var queued):
+      queued.openCards = openCards
+      return .sendQueuedNow(queued)
+    default: return self
+    }
+  }
+}

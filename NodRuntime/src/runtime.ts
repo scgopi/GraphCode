@@ -555,7 +555,7 @@ export class NodRuntime {
   async handle(command: NodCommand): Promise<void> {
     switch (command.type) {
       case "send":
-        this.send(command.text, command.delivery, command.attachments, command.origin);
+        this.send(command.text, command.delivery, command.attachments, command.origin, undefined, { openCards: command.openCards });
         return;
       case "stop":
         await this.stop();
@@ -657,7 +657,7 @@ export class NodRuntime {
         return;
       case "sendQueuedNow": {
         const queued = this.queued(command.id);
-        this.send(queued.text, "steer", queued.attachments, undefined, queued.fromNodeID, { insteadOf: queued });
+        this.send(queued.text, "steer", queued.attachments, undefined, queued.fromNodeID, { insteadOf: queued, openCards: command.openCards });
         return;
       }
       case "checkGoal":
@@ -953,7 +953,7 @@ export class NodRuntime {
     attachments: NodAttachment[] = [],
     origin?: NodTurnOrigin,
     fromNodeID?: string,
-    place: { isNext?: boolean; insteadOf?: Pending } = {},
+    place: { isNext?: boolean; insteadOf?: Pending; /** What the person saw when they sent it; an older app does not say. */ openCards?: string[] } = {},
   ): void {
     const { log } = this.options;
     // A heartbeat while one already waits, say behind a question, would only pile up.
@@ -990,7 +990,8 @@ export class NodRuntime {
     // The app makes no row in the queue of what was sent.
     delivery = (isSent || isTimer) && (this.running || this.paused) ? "steer" : "queue";
     if (!isMessageFromOthers && !isTimer) this.mailStarts.personSpoke();
-    const cards = steers && !isMessageFromOthers ? [...this.waiting.values()] : [];
+    const isSeen = (askID: string) => place.openCards?.includes(askID) ?? true;
+    const cards = steers && !isMessageFromOthers ? [...this.waiting].flatMap(([askID, card]) => (isSeen(askID) ? [card] : [])) : [];
     const isQuestionAnswer = cards.some(({ questions }) => questions);
     const before = { queue: [...this.queue], paused: this.paused, current: this.current };
     if (insteadOf) this.queue.splice(this.queue.indexOf(insteadOf), 1);
@@ -1022,7 +1023,7 @@ export class NodRuntime {
     if (isTimer && delivery === "steer") this.logQueue();
     if (steers && !isMessageFromOthers) {
       for (const card of cards) card.hear(steerText({ text, attachments }, this.options.cwd));
-      this.gate.closeForMessage();
+      this.gate.closeForMessage(isSeen);
     }
     if (steers) return this.options.engine.steerCame?.();
     if (isNext && others.length > 0) this.logQueue();

@@ -870,15 +870,19 @@ public enum NodCommand: Equatable, Sendable {
     /// `.timer` for a heartbeat, so the runtime keeps at most one of them waiting. Runtimes
     /// that know no origin ignore it.
     public var origin: NodTurnOrigin?
+    /// The asks that were on screen. A message answers no other. A runtime that is not told, and
+    /// one that does not know it, takes every open one as seen.
+    public var openCards: [String]?
 
     public init(
       text: String, delivery: NodDelivery = .queue, attachments: [NodAttachment] = [],
-      origin: NodTurnOrigin? = nil
+      origin: NodTurnOrigin? = nil, openCards: [String]? = nil
     ) {
       self.text = text
       self.delivery = delivery
       self.attachments = attachments
       self.origin = origin
+      self.openCards = openCards
     }
   }
 
@@ -1015,9 +1019,12 @@ public enum NodCommand: Equatable, Sendable {
 
   public struct Queued: Codable, Equatable, Sendable {
     public var id: String
+    /// As in `Send`, for `sendQueuedNow`.
+    public var openCards: [String]?
 
-    public init(id: String) {
+    public init(id: String, openCards: [String]? = nil) {
       self.id = id
+      self.openCards = openCards
     }
   }
 
