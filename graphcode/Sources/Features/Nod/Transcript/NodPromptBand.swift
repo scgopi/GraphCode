@@ -32,6 +32,7 @@ struct NodPromptBand: View {
   let text: NodMarkdown
   @Binding var isOpen: Bool
   var isActive = false
+  var hint: String?
   var version: NodVersion?
   var onVersion: (Int) -> Void = { _ in }
 
@@ -42,6 +43,9 @@ struct NodPromptBand: View {
   private var foldedHeight: CGFloat { style.body.lineHeight * CGFloat(Self.foldAbove) }
   private var isLong: Bool { height > foldedHeight + style.body.lineHeight }
   private var isFromLoop: Bool { origin == .handoff || origin == .mail }
+  private var sender: String {
+    origin == .handoff ? "Handed to this loop" : "Message from another loop"
+  }
 
   var body: some View {
     if isFromLoop {
@@ -57,8 +61,8 @@ struct NodPromptBand: View {
 
   private var bubble: some View {
     VStack(alignment: .leading, spacing: 6) {
-      if isFromLoop {
-        Text(origin == .handoff ? "Handed to this loop" : "Message from another loop")
+      if let hint = isFromLoop ? sender : hint {
+        Text(hint)
           .font(NodTokens.Typography.hint.scaledFont)
           .foregroundStyle(NodStyle.muted)
       }

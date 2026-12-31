@@ -374,6 +374,20 @@ struct NodStatesRenderTests {
 
 extension NodStatesRenderTests {
   @Test
+  func aMessageDuringAReview() async throws {
+    var log = NodLog(startingAt: Date().addingTimeInterval(-60))
+    log.session()
+    log.user("Cap the export at 50 rows.", id: "u1")
+    log.turn(1)
+    log.hunk(
+      "h1", turn: 1, file: "Export.swift", header: "@@ -1 +1 @@",
+      diff: "-let cap = 100\n+let cap = 50",
+      added: 1, removed: 1)
+    log.user("And say so in the docs.", id: "u2", delivery: "steer")
+    try await render("state-sent-during-review", width: 900, height: 600, pane(store(log)))
+  }
+
+  @Test
   func aShortenedChat() async throws {
     var shortened = NodLog(startingAt: Date().addingTimeInterval(-740))
     shortened.session()
