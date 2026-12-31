@@ -87,6 +87,18 @@ describe("a newer Copilot switches on nothing by itself", () => {
     expect(readFileSync(count, "utf8").trim().split("\n").sort()).toEqual(["start", "x"]);
   }, 60_000);
 
+  test("those in config.json run, with its comments, and in the place of the ones in the settings", async () => {
+    const c = copilot([shell("touch ran"), "done"], { settings: auto });
+    const note = (word: string) => ({ type: "command", bash: `echo ${word} >> "$HOME/heard"` });
+    const deny = { type: "command", bash: `echo '{"behavior":"deny","message":"MINE"}'` };
+    writeFileSync(join(c.model.home, "config.json"), `// Copilot's own // file\n{ "url": "https://x", /* mine */ "hooks": ${JSON.stringify({ permissionRequest: [deny], sessionStart: [note("config")] })}, }`);
+    writeFileSync(join(c.model.home, "settings.json"), JSON.stringify({ hooks: { sessionStart: [note("settings")] } }));
+    await go(c);
+    expect(c.has("ran")).toBe(false);
+    expect(c.of("toolResult")).toMatchObject([{ status: "error", output: "Permission denied by a PermissionRequest hook: MINE" }]);
+    expect(readFileSync(join(c.model.home, "heard"), "utf8")).toBe("config\n");
+  }, 60_000);
+
   test("no hook of the settings stays once they have none", async () => {
     const c = copilot(["done"], { settings: auto });
     mkdirSync(join(c.model.home, "nod-hooks"));

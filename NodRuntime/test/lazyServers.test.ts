@@ -366,6 +366,14 @@ describe("which servers count as hung", () => {
     expect(new Set([mark, ...others]).size).toBe(8);
   });
 
+  test("a program that lies in the project is another one in each project, and any other is the same", () => {
+    const [one, two] = [mkdtempSync(join(tmpdir(), "nod-hung-")), mkdtempSync(join(tmpdir(), "nod-hung-"))];
+    for (const project of [one, two]) writeFileSync(join(project, "server.js"), "");
+    const isShared = (settings: object) => markOf("mine", settings, {}, one) === markOf("mine", settings, {}, two);
+    expect([{ command: "node", args: ["server.js"] }, { command: "./server.js" }, { command: "node", args: ["x"], cwd: "tools" }].map(isShared)).toEqual([false, false, false]);
+    expect([{ command: "npx", args: ["-y", "some-server"] }, { command: "/opt/server", args: ["--fast"] }, { type: "http", url: "https://one.example" }].map(isShared)).toEqual([true, true, true]);
+  });
+
   test("a file that cannot be read or written holds nothing back", () => {
     const path = join(mkdtempSync(join(tmpdir(), "nod-hung-")), "hung.json");
     for (const words of ["", "null", "{}", "[1]"]) {

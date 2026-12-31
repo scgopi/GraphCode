@@ -48,6 +48,14 @@ function setUp(calls: (Call | string)[], seconds?: number) {
   return { server, model };
 }
 
+async function needsAuth(c: ReturnType<typeof start>) {
+  for (let i = 0; i < 200 && (await c.status()) !== "needs-auth"; i++) await Bun.sleep(50);
+  // Copilot tries once more after its first "needs-auth".
+  await Bun.sleep(500);
+  for (let i = 0; i < 200 && (await c.status()) === "pending"; i++) await Bun.sleep(50);
+  expect(await c.status()).toBe("needs-auth");
+}
+
 describe("a tool server that needs a sign-in, with the real Copilot", () => {
   test("a later chat uses the sign-in that was kept, and it is not in the chat's log", async () => {
     const { server, model } = setUp(["hi", "hi", peek, "done"]);
@@ -92,10 +100,7 @@ describe("a tool server that needs a sign-in, with the real Copilot", () => {
     await signedIn(model.makeKeeping(), server.url);
     const c = start(model.makeKeeping(), other.url);
     await c.go();
-    for (let i = 0; i < 200 && (await c.status()) !== "needs-auth"; i++) await Bun.sleep(50);
-    // Copilot tries once more after its first "needs-auth".
-    await Bun.sleep(500);
-    expect(await c.status()).toBe("needs-auth");
+    await needsAuth(c);
     expect(other.authorized).toEqual([]);
   }, 60_000);
 
@@ -104,7 +109,7 @@ describe("a tool server that needs a sign-in, with the real Copilot", () => {
     await signedIn(model.makeKeeping(false), server.url);
     const c = start(model.makeKeeping(false), server.url);
     await c.go();
-    expect(await c.status()).toBe("needs-auth");
+    await needsAuth(c);
   }, 60_000);
 });
 
