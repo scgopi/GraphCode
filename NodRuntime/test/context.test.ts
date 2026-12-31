@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { query } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeEngine } from "../src/claudeEngine";
 import { chat, folder } from "./engineChat";
 import { until } from "./fakeEngine";
@@ -19,12 +20,12 @@ const isHelper = (request: any) => !JSON.stringify(request.messages).includes("M
 const SMALL = "claude-haiku-4-5-20251001";
 
 describe("how full a Claude chat is", () => {
-  async function claude(model: string, answer: (request: any) => Step) {
+  async function claude(model: string, answer: (request: any) => Step | Promise<Step>, engine: Partial<ConstructorParameters<typeof ClaudeEngine>[0]> = {}) {
     const scripted = scriptedClaude((request) => (isSummary(request) ? { say: "<summary>S</summary>", tokens: { input: 5000 } } : answer(request)));
     closing.push(scripted.stop);
     const configDir = folder("nod-claude-");
     const begin = async (options: Parameters<typeof chat>[2] = {}) => {
-      const c = chat(new ClaudeEngine({ apiKey: "sk-ant-stand-in", configDir, baseURL: scripted.url }), undefined, { model, ...options });
+      const c = chat(new ClaudeEngine({ apiKey: "sk-ant-stand-in", configDir, baseURL: scripted.url, ...engine }), undefined, { model, ...options });
       closing.push(() => c.runtime.close());
       await c.runtime.start();
       return c;
@@ -42,6 +43,32 @@ describe("how full a Claude chat is", () => {
     const second = await begin({ cwd: c.cwd, stateDir: c.stateDir, resume: c.of("sessionStarted")[0]!.conversationID });
     await second.say("MAIN two");
     expect(Math.max(...used(second))).toBeCloseTo(0.25, 2);
+  });
+
+  test("is not said to be more than it is while Claude Code has not told the window, and right once it has, however late", async () => {
+    const told = Promise.withResolvers<void>();
+    const late = (options: Parameters<typeof query>[0]) => {
+      const q = query(options);
+      const ask = q.getContextUsage.bind(q);
+      return Object.assign(q, { getContextUsage: async (detail: Parameters<typeof ask>[0]) => (await told.promise, ask(detail)) });
+    };
+    let [step, before, isRight] = [0, [] as number[], false];
+    const { c } = await claude("sonnet", async () => {
+      step += 1;
+      if (step === 2) {
+        await until(() => used(c).length > 0);
+        await Bun.sleep(200);
+        before = used(c);
+        told.resolve();
+      }
+      if (step === 3) isRight = await until(() => Math.abs(used(c).at(-1)! - 0.25) < 0.005).then(() => true, () => false);
+      return { ...(step < 3 ? { call: [["Read", { file_path: c.path("a.txt") }]] } : { say: "ok" }), tokens: { input: 250_000 } } as Step;
+    }, { query: late, mostWaitMs: 100 });
+    await Bun.write(c.path("a.txt"), "a");
+    await c.say("MAIN one");
+    expect(before).toEqual([0]);
+    expect(isRight).toBe(true);
+    expect(Math.max(...used(c))).toBeCloseTo(0.25, 2);
   });
 
   test("is measured against the window of a model that was just chosen", async () => {
