@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotEngine } from "../src/copilotEngine";
+import { ContextTooSmall } from "../src/engine";
 import { chat } from "./engineChat";
 import { withoutKeychain } from "./scriptedCopilot";
 
@@ -44,22 +45,34 @@ function account() {
   return { asked, stop: () => server.stop(true), engine: new CopilotEngine({ env: () => env, cliPath: withoutKeychain(home), githubToken: "gho_stand_in" }) };
 }
 
-test("a chat too long for a smaller model keeps the one it has and says what helps, and changes once it is shorter", async () => {
+test("a chat too long for a smaller model is summed up on the one it has, and then changes", async () => {
   const { asked, engine, stop } = account();
   const c = chat(engine, { permission: () => "allowOnce" }, { model: "claude-sonnet-4.5" });
   try {
     await c.runtime.start();
     await c.say("word ".repeat(60_000));
-    const change = () => c.runtime.handle({ type: "setModel", model: "claude-haiku-4.5" });
-    await expect(change()).rejects.toThrow("This chat is too long for that model. Shorten it with /compact, then choose the model again.");
-    expect(c.of("options").at(-1)?.model).toBe("claude-sonnet-4.5");
-    await c.say("go on");
-    expect(asked.at(-1)).toBe("claude-sonnet-4.5");
-    await c.runtime.handle({ type: "compact" });
-    await change();
+    await c.runtime.handle({ type: "setModel", model: "claude-haiku-4.5" });
+    expect(new Set(asked)).toEqual(new Set(["claude-sonnet-4.5"]));
     await c.say("and now");
     expect(asked.at(-1)).toBe("claude-haiku-4.5");
+    expect(c.of("compacted")).toHaveLength(1);
     expect(c.of("failure")).toEqual([]);
+  } finally {
+    await c.runtime.close();
+    stop();
+  }
+}, 60_000);
+
+test("a change Copilot does not make leaves the model as it was", async () => {
+  const { asked, engine, stop } = account();
+  const c = chat(engine, { permission: () => "allowOnce" }, { model: "claude-sonnet-4.5" });
+  try {
+    await c.runtime.start();
+    await c.say("word ".repeat(60_000));
+    await expect(engine.setModel("claude-haiku-4.5")).rejects.toThrow(ContextTooSmall);
+    expect((engine as any).model).toBe("claude-sonnet-4.5");
+    await c.say("go on");
+    expect(asked.at(-1)).toBe("claude-sonnet-4.5");
   } finally {
     await c.runtime.close();
     stop();

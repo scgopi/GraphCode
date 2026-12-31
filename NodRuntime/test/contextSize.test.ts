@@ -476,3 +476,17 @@ test("a size named at the launch is not passed on to what the chat starts", () =
   expect(takeContext({ NOD_CONTEXT: "" })).toBe("");
   expect(readFileSync(join(import.meta.dir, "../src/main.ts"), "utf8")).toContain("context: takeContext()");
 });
+
+test("a change away from a dearer model that fails never leaves Long on it", async () => {
+  const { runtime, engine, of, send } = await filled(1000, { model: "haiku" });
+  engine.setModel = async () => {
+    throw new Error("Gone.");
+  };
+  await runtime.handle({ type: "setContext", context: "long" });
+  await runtime.handle({ type: "setModel", model: "big" });
+  await send();
+  expect(engine.did).toEqual(["send haiku short"]);
+  expect(of("options").at(-1)).toMatchObject({ model: "haiku" });
+  expect(of("options").at(-1)!.pickedContext).toBeUndefined();
+  expect(of("failure").map(({ message }) => message)).toEqual(["The switch did not work, so this chat goes on as it was. Gone."]);
+});

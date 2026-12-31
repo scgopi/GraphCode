@@ -15,6 +15,7 @@ import {
   type PermissionRequestResult,
   type SessionEvent,
 } from "@microsoft/copilot-sdk";
+import { ContextTooSmall } from "./engine";
 import type {
   Approvals,
   Engine,
@@ -31,7 +32,8 @@ import { isTooLong } from "./engine";
 import type { ProviderVerdict, ToolIntent } from "./permissions";
 import { serverName } from "./mcp";
 import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix, type McpMount } from "./mcpServers";
-import { efforts, wireDate, type NodAttachment, type NodEffort, type NodPlanLeft, type NodSignInStep, type NodToolServer } from "./protocol";
+import { efforts, wireDate, type NodAttachment, type NodContext, type NodEffort, type NodPlanLeft, type NodSignInStep, type NodToolServer } from "./protocol";
+import { sizeFor } from "./contextSize";
 import { HungServers, markOf } from "./hungServers";
 import { comingLine, heldLine, ServerStart } from "./serverStart";
 import { ToolServers, type ServerSource, type ToolServersOptions } from "./toolServers";
@@ -100,6 +102,7 @@ export class CopilotEngine implements Engine {
   readonly kind = "copilot" as const;
   readonly canFork = true;
   readonly reportsHelpers = false;
+  onContextRefused?: (goesOnWith: NodContext) => void;
   private client?: CopilotClient;
   private session?: CopilotSession;
   private start_?: EngineStart;
@@ -110,6 +113,11 @@ export class CopilotEngine implements Engine {
   private isModelOpen = false;
   private isWrittenIn = false;
   private effort?: NodEffort;
+  private context?: NodContext;
+  /** A tool ran in this turn, so sending its message once more could do something twice. */
+  private hasWorked = false;
+  /** Whether what the model holds was chosen with `context`; a model with one size, and one Copilot picks, get none. */
+  private isLong = false;
   private tokens = { input: 0, output: 0 };
   private premiumRequests = 0;
   private contextUsed = 0;
@@ -146,9 +154,11 @@ export class CopilotEngine implements Engine {
     this.start_ = start;
     this.isWrittenIn ||= start.resume !== undefined || start.forkFrom !== undefined;
     this.effort = start.effort;
+    this.context = start.context;
     const client = this.client ?? this.makeClient(start.cwd);
     if (!this.client) await client.start();
     this.client = client;
+    this.isLong = await this.takesLong(start.model);
     this.hung = this.options.hungServers ? new HungServers(this.options.hungServers) : undefined;
     const mcpServers = copilotMcpServers(start.mcp ?? { graphcode: [], servers: {} });
     const startable = await serversToStart(client, start.cwd, mcpServers);
@@ -351,7 +361,7 @@ export class CopilotEngine implements Engine {
   }
 
   private inference(effort?: NodEffort): SessionOptionsBase["inference"] {
-    return { ...asBefore.inference, ...(effort ? { reasoningEffort: effort } : {}) };
+    return { ...asBefore.inference, ...(this.isLong ? { contextTier: "long_context" as const } : {}), ...(effort ? { reasoningEffort: effort } : {}) };
   }
 
   private makeClient(cwd: string): CopilotClient {
@@ -375,7 +385,24 @@ export class CopilotEngine implements Engine {
     return undefined;
   }
 
-  runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
+  async runTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
+    this.hasWorked = false;
+    const result = await this.oneTurn(text, attachments, callbacks);
+    if (!this.isLong || result.interrupted || !LONG_REFUSED.test(result.failure?.message ?? "")) return result;
+    const { mark } = this;
+    let fits = true;
+    try {
+      if (!this.hasWorked && mark) await this.rewind(mark);
+      await this.goShort();
+    } catch (error) {
+      if (!(error instanceof ContextTooSmall)) return result;
+      fits = false;
+    }
+    // The runtime goes on with the turn, so that nothing is done twice, and makes room before if it has to.
+    return this.hasWorked || !fits ? { ...result, fits, failure: { kind: "contextFull", message: result.failure!.message } } : this.oneTurn(text, attachments, callbacks);
+  }
+
+  private oneTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     const session = this.session;
     if (!session) return Promise.resolve({ lastMessage: "", failure: { kind: "engineError", message: "Copilot session is not running." } });
     this.isWrittenIn = true;
@@ -412,11 +439,76 @@ export class CopilotEngine implements Engine {
     this.isModelOpen = false;
     try {
       const effort = this.effort && (await this.efforts())?.includes(this.effort) ? this.effort : undefined;
-      await this.session?.setModel(model, this.inference(effort));
+      await this.tell(effort);
     } catch (error) {
       this.model = before;
       this.isModelOpen = isModelOpen;
-      if (error instanceof ModelSwitchConfirmationRequiredError) throw new Error("This chat is too long for that model. Shorten it with /compact, then choose the model again.");
+      throw error;
+    }
+  }
+
+  /** Copilot forgets the size with each change of model or level that does not name it. */
+  private async tell(effort?: NodEffort): Promise<void> {
+    const { session, isLong: wasLong } = this;
+    this.isLong = await this.takesLong(this.model);
+    try {
+      await session?.setModel(this.model, this.inference(effort));
+    } catch (error) {
+      const isLong = this.isLong;
+      this.isLong = wasLong;
+      if (isTooSmall(error)) throw new ContextTooSmall("This chat is too long for it.");
+      if (!isLong || !LONG_REFUSED.test(errorWords(error))) throw error;
+      await this.goShort();
+      return;
+    }
+    if (this.isLong && session && (await session.rpc.model.getCurrent()).contextTier !== "long_context") await this.goShort();
+    const size = sizeFor(this.context, await this.contextSizes());
+    if (size) this.resize(size);
+  }
+
+  private async goShort(): Promise<void> {
+    this.isLong = false;
+    try {
+      await this.session?.setModel(this.model, this.inference(this.effort));
+    } catch (error) {
+      this.isLong = true;
+      throw isTooSmall(error) ? new ContextTooSmall("This chat is too long for it.") : error;
+    }
+    this.context = "short";
+    this.onContextRefused?.("short");
+  }
+
+  private resize(window: number): void {
+    if (this.contextWindow) this.contextUsed = Math.min(1, (this.contextUsed * this.contextWindow) / window);
+    this.contextWindow = window;
+  }
+
+  private async sizesOf(model: string | undefined): Promise<number[] | undefined> {
+    const found = model && (await this.client?.listModels().catch(() => []))?.find(({ id }) => id === model);
+    return found ? sizesOf(found) : undefined;
+  }
+
+  private async takesLong(model: string | undefined): Promise<boolean> {
+    return this.context === "long" && (await this.sizesOf(model))?.length === 2;
+  }
+
+  async contextSizes(): Promise<number[] | undefined> {
+    return this.isModelOpen ? undefined : this.sizesOf(this.model);
+  }
+
+  async holds(tokens: number, model: string | undefined, context?: NodContext): Promise<boolean | undefined> {
+    const size = sizeFor(context, await this.sizesOf(model));
+    return size === undefined ? undefined : tokens <= size;
+  }
+
+  async setContext(context?: NodContext): Promise<void> {
+    const before = this.context;
+    this.context = context;
+    if (this.isModelOpen) return;
+    try {
+      await this.tell(this.effort);
+    } catch (error) {
+      this.context = before;
       throw error;
     }
   }
@@ -431,7 +523,7 @@ export class CopilotEngine implements Engine {
 
   async setEffort(effort?: NodEffort): Promise<void> {
     this.effort = effort;
-    if (!this.isModelOpen) await this.session?.setModel(this.model, this.inference(effort));
+    if (!this.isModelOpen) await this.tell(effort);
   }
 
   async setApprovals(approvals: Approvals): Promise<string | undefined> {
@@ -451,7 +543,11 @@ export class CopilotEngine implements Engine {
     const over = Promise.withResolvers<void>();
     this.compacting = over.promise;
     try {
-      await session.rpc.history.compact();
+      const { contextWindow } = await session.rpc.history.compact();
+      if (contextWindow && contextWindow.tokenLimit > 0) {
+        this.contextWindow = contextWindow.tokenLimit;
+        this.contextUsed = Math.min(1, contextWindow.currentTokens / contextWindow.tokenLimit);
+      }
       callbacks.compacted();
       callbacks.usage(this.report());
     } catch (error) {
@@ -500,6 +596,7 @@ export class CopilotEngine implements Engine {
           ...(model.billing?.multiplier !== undefined ? { multiplier: model.billing.multiplier } : {}),
           ...categoryOf(model),
           levels: levelsOf(model),
+          ...(sizesOf(model) ? { contextSizes: sizesOf(model) } : {}),
           ...(model.policy?.state === "disabled" ? { leftOut: "Switched off for your account in GitHub's Copilot settings." } : {}),
         }));
     } finally {
@@ -644,6 +741,7 @@ export class CopilotEngine implements Engine {
         const id = String(data.toolCallId);
         const name = String(data.toolName ?? "tool");
         this.tools.set(id, { name, at: Date.now() });
+        this.hasWorked = true;
         turn?.callbacks.toolCall(id, name, data.arguments);
         return;
       }
@@ -879,6 +977,19 @@ const categoryOf = (model: Model) => {
   return typeof category === "string" ? { category } : {};
 };
 const levelsOf = ({ supportedReasoningEfforts }: Model) => efforts.filter((effort) => supportedReasoningEfforts?.includes(effort));
+
+/** What a prompt may hold, without the room for the answer. */
+function sizesOf({ billing, capabilities }: Model): number[] | undefined {
+  const { maxPromptTokens, longContext } = billing?.tokenPrices ?? {};
+  const short = maxPromptTokens ?? capabilities?.limits?.max_prompt_tokens;
+  const long = longContext?.maxPromptTokens;
+  if (!short) return undefined;
+  return long && long > short ? [short, long] : [short];
+}
+
+const isTooSmall = (error: unknown) => error instanceof ModelSwitchConfirmationRequiredError;
+
+const LONG_REFUSED = /long[ _-]?context|context[ _]?tier/i;
 
 const PLAN_MS = 5000;
 

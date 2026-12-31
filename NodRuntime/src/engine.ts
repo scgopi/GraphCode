@@ -41,6 +41,9 @@ export interface EngineStart {
 /** Thrown by `start`: the provider answers, and does not know the conversation to resume. */
 export class ConversationLost extends Error {}
 
+/** Thrown by `setModel` and `setContext`: the provider says that the chat does not fit, whatever `holds` said. */
+export class ContextTooSmall extends Error {}
+
 export interface EngineSession {
   conversationID: string;
   model: string;

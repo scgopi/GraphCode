@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { askIDs } from "./askIDs";
-import { ConversationLost, type Approvals, type Authorization, type Engine, type EngineFailure, type EngineSession, type FileEdit, type QuestionReply, type ToolRequest, type TurnCallbacks, type TurnResult, type UsageReport } from "./engine";
+import { ContextTooSmall, ConversationLost, type Approvals, type Authorization, type Engine, type EngineFailure, type EngineSession, type FileEdit, type QuestionReply, type ToolRequest, type TurnCallbacks, type TurnResult, type UsageReport } from "./engine";
 import type { EventLog } from "./eventLog";
 import { GoalEvaluator } from "./goal";
 import { HunkStager, type StagedHunk } from "./hunks";
@@ -1951,9 +1951,14 @@ export class NodRuntime {
     const needs = this.contextNeeds;
     const picked = model === this.model ? this.pickedContext : comesAlong(this.pickedContext, model);
     const context = picked ?? this.usualOf(model);
-    const fits = context === this.context && (needs === undefined || !engine.holds || (await within(engine.holds(needs, model, context), PICK_MS)) === true);
+    let fits = context === this.context && (needs === undefined || !engine.holds || (await within(engine.holds(needs, model, context), PICK_MS)) === true);
     const before = this.modelBefore ?? { model: this.model, chosen: this.chosenModel, isOpen: this.isModelOpen };
-    if (fits) await engine.setModel(model);
+    try {
+      if (fits) await engine.setModel(model);
+    } catch (error) {
+      if (!(error instanceof ContextTooSmall)) throw error;
+      fits = false;
+    }
     this.modelBefore = fits ? undefined : before;
     this.model = model;
     this.chosenModel = model;
@@ -1984,35 +1989,53 @@ export class NodRuntime {
         if (needs === undefined || !engine.holds) return true;
         return (await within(engine.holds(needs, this.isModelOpen ? undefined : model, context), HOLDS_MS)) !== false;
       };
-      if (!(await holds())) {
-        const { failure, isShorter, isStopped } = await this.compactNow();
+      for (let isRefused = false; ; isRefused = true) {
+        if (isRefused || !(await holds())) {
+          const { failure, isShorter, isStopped } = await this.compactNow();
+          if (this.closed) return true;
+          if (isStopped) return this.keepContext();
+          if (isOutdated()) return await this.settleContext();
+          if (failure || !isShorter) return this.keepContext(failure?.message ?? "There was nothing to sum up.");
+          if (!(await holds())) return this.keepContext("It is still too long after its older messages were summed up.");
+        }
         if (this.closed) return true;
-        if (isStopped) return this.keepContext();
-        if (isOutdated()) return await this.settleContext();
-        if (failure || !isShorter) return this.keepContext(failure?.message ?? "There was nothing to sum up.");
-        if (!(await holds())) return this.keepContext("It is still too long after its older messages were summed up.");
+        try {
+          if (!(await this.change(model, context, isOutdated))) return await this.settleContext();
+          break;
+        } catch (error) {
+          if (isRefused || !(error instanceof ContextTooSmall)) throw error;
+          await this.giveContext(contextBefore);
+        }
       }
-      if (this.closed) return true;
-      if (isOutdated()) return await this.settleContext();
-      // Before the model, so that a change that fails halfway never leaves Long on it.
-      if (context === "short" && longCostsMore(model)) await this.giveContext(context);
-      if (isOutdated()) return await this.settleContext();
-      if (this.modelBefore) {
-        await engine.setModel(model);
-        this.modelBefore = this.model === model ? undefined : this.modelBefore && { model, chosen: model, isOpen: false };
-      }
-      if (isOutdated()) return await this.settleContext();
-      await this.giveContext(context);
       this.writeConversation();
       this.countAnew();
       this.sayOptions();
       await this.settleLevel();
       return true;
     } catch (error) {
+      if (this.context === "long" && contextBefore === "short") await this.giveContext("short").catch(() => {});
       return this.closed || this.keepContext(errorMessage(error), this.context === contextBefore ? undefined : "with Short");
     } finally {
       this.isSettlingContext = false;
     }
+  }
+
+  /**
+   * The size goes first where it could otherwise be Long on a model that nobody picked it for, or too
+   * small for the chat on the way. False when another pick came meanwhile.
+   */
+  private async change(model: string, context: NodContext | undefined, isOutdated: () => boolean): Promise<boolean> {
+    const isSizeFirst = context === "long" ? !longCostsMore(this.modelBefore?.model) : longCostsMore(model);
+    if (isOutdated()) return false;
+    if (isSizeFirst) await this.giveContext(context);
+    if (isOutdated()) return false;
+    if (this.modelBefore) {
+      await this.options.engine.setModel(model);
+      this.modelBefore = this.model === model ? undefined : this.modelBefore && { model, chosen: model, isOpen: false };
+    }
+    if (isOutdated()) return false;
+    await this.giveContext(context);
+    return true;
   }
 
   private async giveContext(context: NodContext | undefined): Promise<void> {
