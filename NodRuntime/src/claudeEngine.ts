@@ -155,7 +155,7 @@ export class ClaudeEngine implements Engine {
   private opened: Promise<void> = Promise.resolve();
   private isCounting = false;
   private countsAgain = false;
-  private contextWindow = DEFAULT_CONTEXT_WINDOW;
+  contextWindow = DEFAULT_CONTEXT_WINDOW;
   private contextTokens = 0;
   private recounting?: Promise<void>;
   private promptTokens = 0;

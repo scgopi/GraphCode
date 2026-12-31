@@ -99,7 +99,7 @@ export class AntigravityEngine extends AcpEngine {
   private spent = { input: 0, output: 0 };
   private spending = { input: 0, output: 0 };
   private context = 0;
-  private contextWindow?: number;
+  contextWindow?: number;
   /** Tokens in this conversation at the last report, or 0 when the next one has nothing to be compared with. */
   private lastUsed = 0;
   planLeft?: NodPlanLeft[];

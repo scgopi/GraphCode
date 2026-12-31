@@ -29,13 +29,18 @@ public struct NodFork: Equatable, Sendable {
     public var model: String?
     /// The one a person picked, if any.
     public var level: NodEffort?
+    public var context: NodContext?
     /// What was said up to the message, for an engine that cannot copy the conversation.
     public var history: String
 
-    public init(engine: NodEngine, model: String?, level: NodEffort?, history: String) {
+    public init(
+      engine: NodEngine, model: String?, level: NodEffort?, context: NodContext? = nil,
+      history: String
+    ) {
       self.engine = engine
       self.model = model
       self.level = level
+      self.context = context
       self.history = history
     }
   }
@@ -92,7 +97,8 @@ public struct NodFork: Equatable, Sendable {
       fork: NodBrief.ForkPoint(
         conversationID: isMoved ? nil : conversationID, messageID: messageID,
         mark: isMoved ? nil : mark, level: isMoved ? nil : origin?.level,
-        history: isMoved ? origin?.history : nil))
+        history: isMoved ? origin?.history : nil),
+      context: origin.flatMap { .init(engine: $0.engine, size: $0.context) })
 
     draft = NodeDraft(
       title: title,

@@ -1620,6 +1620,8 @@ public enum ZmxSessionLauncher {
       return nil
     }
     let nodPrefix = nodArguments(forNode: node, projectPath: projectPath, settings: settings)
+    let nodContext =
+      node.backend == .nod ? nodStart(forNode: node, settings: settings).context : nil
     // CR/LF are the one thing quoting can't save us from: zmx terminates the command it
     // types with `\r`, and the PTY's line discipline would accept the line early at an
     // embedded one, truncating the prompt. Prompts come from a single-line text field, so
@@ -1732,7 +1734,7 @@ public enum ZmxSessionLauncher {
         environment: Self.environment(
           forBackend: node.backend, briefingPath: briefingPath, hooksFile: hooksFile,
           remoteHooksPath: remoteEnvironmentPath, nodeID: node.id, projectPath: projectPath,
-          displayName: SessionNaming.displayName(forTitle: node.title)),
+          displayName: SessionNaming.displayName(forTitle: node.title), nodContext: nodContext),
         scriptSuffix: remoteHooksSuffix, backend: node.backend, isRemote: remote != nil)
 
     // `zmx` types this command into the session's shell, and a tty in canonical mode
@@ -1768,7 +1770,7 @@ public enum ZmxSessionLauncher {
             environment: Self.environment(
               forBackend: node.backend, briefingPath: briefingPath, hooksFile: hooksFile,
               remoteHooksPath: remoteEnvironmentPath, nodeID: node.id, projectPath: projectPath,
-              displayName: SessionNaming.displayName(forTitle: node.title)),
+              displayName: SessionNaming.displayName(forTitle: node.title), nodContext: nodContext),
             scriptSuffix: remoteHooksSuffix, backend: node.backend, isRemote: remote != nil)
       }
       let unbriefedCommand = shed(prompt: promptWithMemory, briefingPath: nil, extraPath: nil)
@@ -1937,9 +1939,7 @@ public enum ZmxSessionLauncher {
   ) -> [String] {
     guard node.backend == .nod else { return [] }
     if !NodRuntimeLocator.isTestHost { NodRuntimeLocator.loadModelLists() }
-    let start =
-      NodAvailability.isHost
-      ? HostNodSettings(settings.nod).start(for: node) : settings.nod.start(for: node)
+    let start = nodStart(forNode: node, settings: settings)
     return node.backend.nodArguments(
       nodeID: node.id, loopType: node.loopType, settings: settings, start: start,
       missedPick: fresh ? settings.nod.missedPick(of: node, startingOn: start) : nil,
@@ -1947,6 +1947,11 @@ public enum ZmxSessionLauncher {
       goalFile: NodRuntimeLocator.writeGoal(of: node)?.path,
       inheritFile: fresh ? node.lineage?.briefPath : nil,
       unattended: node.loopType == .timeBased || node.lineage?.kind == .compositeChild)
+  }
+
+  static func nodStart(forNode node: LoopNode, settings: GraphcodeSettings) -> NodStart {
+    NodAvailability.isHost
+      ? HostNodSettings(settings.nod).start(for: node) : settings.nod.start(for: node)
   }
 
   /// A Nod session with nothing to say yet — a main loop with no starting note. Unlike a
@@ -1962,7 +1967,8 @@ public enum ZmxSessionLauncher {
         of: executable,
         arguments: nodArguments(forNode: node, projectPath: projectPath, settings: settings),
         environment: environment(
-          forBackend: .nod, briefingPath: nil, nodeID: node.id, projectPath: projectPath),
+          forBackend: .nod, briefingPath: nil, nodeID: node.id, projectPath: projectPath,
+          nodContext: nodStart(forNode: node, settings: settings).context),
         backend: .nod, isRemote: false)
   }
 
@@ -2028,10 +2034,11 @@ public enum ZmxSessionLauncher {
   static func environment(
     forBackend backend: CLISessionBackendKind, briefingPath: String?, hooksFile: URL? = nil,
     remoteHooksPath: String? = nil, nodeID: UUID? = nil, projectPath: String? = nil,
-    displayName: String? = nil
+    displayName: String? = nil, nodContext: NodContext? = nil
   ) -> [String: String] {
     if backend == .nod, let nodeID {
-      return NodRuntimeLocator.environment(forNodeID: nodeID, projectPath: projectPath)
+      return NodRuntimeLocator.environment(
+        forNodeID: nodeID, projectPath: projectPath, context: nodContext)
     }
     let briefing = backend.briefingEnvironment(briefingPath: briefingPath)
       .merging(backend.nameEnvironment(displayName: displayName)) { $1 }

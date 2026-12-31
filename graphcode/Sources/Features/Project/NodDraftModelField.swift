@@ -43,8 +43,11 @@ struct NodDraftModelField: View {
   }
 
   private var words: String {
-    [start.model.displayName, start.model.level(for: start.level)?.title].compactMap(\.self)
-      .joined(separator: ", ")
+    let context = start.model.context(for: start.context, on: start.engine)
+    return [
+      start.model.displayName, start.model.level(for: start.level)?.title,
+      context == start.model.usualContext(on: start.engine) ? nil : context?.title,
+    ].compactMap(\.self).joined(separator: ", ")
   }
 
   var facts: NodPickerFacts {
@@ -52,6 +55,7 @@ struct NodDraftModelField: View {
     var facts = NodPickerFacts(
       offers: offers, engine: start.engine, model: start.model.id,
       modelName: start.model.displayName, picked: start.level)
+    facts.pickedContext = start.context
     facts.favorites = favorites
     facts.defaults = settings
     facts.loopType = loopType
@@ -78,15 +82,18 @@ struct NodDraftModelField: View {
 
   private var actions: NodPickerActions {
     NodPickerActions(
-      pick: { pick = NodPick(engine: $0.engine, model: $0.model, level: start.level) },
-      pickLevel: { pick = NodPick(engine: $0.engine, model: $0.model, level: $1) },
+      pick: { choose($0, start.level) },
+      pickLevel: { choose($0, $1) },
+      pickContext: {
+        pick = NodPick(engine: $0.engine, model: $0.model, level: start.level, context: $1)
+      },
       setFavorites: {
         favorites = $0
         NodFavorites.save($0)
       },
       useForNewLoops: {
         SettingsModel.shared.settings.nod.setDefault(
-          $0.model, level: $1, on: $0.engine, for: loopType)
+          $0.model, level: $1, context: $2, on: $0.engine, for: loopType)
       },
       signIn: { _ in showSettings() },
       changeAccount: { _ in showSettings() },
@@ -94,6 +101,21 @@ struct NodDraftModelField: View {
       checkAgain: { refresh += 1 },
       lookForUpdate: { GraphcodeApp.store.send(.checkForUpdatesTapped) },
       close: { panel.close() })
+  }
+
+  private func choose(_ choice: NodModelChoice, _ level: NodEffort?) {
+    let model =
+      offers.first { $0.engine == choice.engine }?.models.first { $0.id == choice.model }
+      ?? NodModelCatalog.model(id: choice.model, engine: choice.engine)
+    pick = Self.pick(choice, level, model: model, from: start)
+  }
+
+  static func pick(
+    _ choice: NodModelChoice, _ level: NodEffort?, model: NodModel?, from start: NodStart
+  ) -> NodPick {
+    var context = choice.engine == start.engine ? start.context : nil
+    if choice.model != start.model.id { context = model?.comesAlong(context) }
+    return NodPick(engine: choice.engine, model: choice.model, level: level, context: context)
   }
 
   private func showSettings() { SettingsModel.shared.requestedPane = .agent(.nod) }

@@ -6,6 +6,8 @@ struct NodModelButton: View {
   let choice: NodModelChoice
   let name: String
   let level: NodEffort?
+  /// Only when it is not the provider's usual size.
+  var context: NodContext?
   /// "Used up until 5:25 PM".
   var problem: String?
   var isCompact = false
@@ -22,6 +24,7 @@ struct NodModelButton: View {
           Text("\(choice.engine.tabName) · ").foregroundStyle(NodStyle.secondary).fixedSize()
           Text(Self.shown(name, on: choice.engine, isCompact: isCompact)).truncationMode(.tail)
           if problem == nil, let level { Text(", \(level.title)").fixedSize() }
+          if problem == nil, let context { Text(", \(context.title)").fixedSize() }
         }
         .lineLimit(1)
         if let problem {
@@ -52,7 +55,7 @@ struct NodModelButton: View {
   }
 
   private var words: String {
-    [name, level?.title, problem].compactMap(\.self).joined(separator: ", ")
+    [name, level?.title, context?.title, problem].compactMap(\.self).joined(separator: ", ")
   }
 
   private var bill: String { NodPickerWords.inlineBilled(choice.engine) }

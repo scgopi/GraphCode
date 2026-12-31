@@ -311,7 +311,7 @@ struct NodLaunchArgumentTests {
     let state = NodRuntimeLocator.stateDirectory(forNodeID: nodeID).path
     #expect(
       script.hasPrefix(
-        "exec env NOD_NODE_ID=\"\(nodeID.uuidString)\" NOD_STATE=\"\(state)\" "
+        "exec env NOD_CONTEXT=\"\" NOD_NODE_ID=\"\(nodeID.uuidString)\" NOD_STATE=\"\(state)\" "
           + "/Apps/GraphCode.app/bin/graphcode-nod "))
     let argv = Array(arguments.dropFirst(9))
     #expect(
@@ -348,6 +348,7 @@ struct NodLaunchArgumentTests {
         == [
           "NOD_STATE": NodRuntimeLocator.stateDirectory(forNodeID: nodeID).path,
           "NOD_NODE_ID": nodeID.uuidString, "NOD_PROJECT_PATH": "/p",
+          "NOD_CONTEXT": "",
         ])
   }
 

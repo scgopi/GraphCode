@@ -20,6 +20,8 @@ public enum NodProtocol {
   /// outside any project.
   public static let nodeIDVariable = "NOD_NODE_ID"
   public static let projectPathVariable = "NOD_PROJECT_PATH"
+  /// The `NodContext` a new chat starts with. A flag would keep an older runtime from starting.
+  public static let contextVariable = "NOD_CONTEXT"
   public static let eventsFileName = "events.jsonl"
   public static let controlSocketName = "control.sock"
   public static let conversationFileName = "conversation.json"
@@ -49,6 +51,16 @@ public enum NodEngine: String, Codable, CaseIterable, Sendable {
 
   /// Runs a program the person installed and signed in to, rather than one Nod ships.
   public var isInstalledProgram: Bool { [.codex, .openCode, .antigravity].contains(self) }
+
+  /// What its models start with where they have two sizes, unless `NodModel.longCostsMore`.
+  /// `usualContext` in NodRuntime says the same.
+  public var usualContext: NodContext? {
+    switch self {
+    case .claudeAgentSDK: return .long
+    case .copilotSDK: return .short
+    case .codex, .openCode, .antigravity: return nil
+    }
+  }
 
   /// Answers only what is asked in a chat, so titles, commit messages and goal checks go
   /// to another provider.
@@ -184,16 +196,29 @@ public struct NodBrief: Codable, Equatable, Sendable {
     }
   }
 
+  /// What somebody picked in the chat this came from. It means nothing on another provider.
+  public struct Context: Codable, Equatable, Sendable {
+    public var engine: NodEngine
+    public var size: NodContext
+
+    public init?(engine: NodEngine, size: NodContext?) {
+      guard let size else { return nil }
+      self.engine = engine
+      self.size = size
+    }
+  }
+
   public var v: Int
   public var kind: Kind
   public var fromNodeID: UUID
   public var text: String
   public var attachments: [NodAttachment]
   public var fork: ForkPoint?
+  public var context: Context?
 
   public init(
     kind: Kind, fromNodeID: UUID, text: String, attachments: [NodAttachment] = [],
-    fork: ForkPoint? = nil
+    fork: ForkPoint? = nil, context: Context? = nil
   ) {
     self.v = NodProtocol.version
     self.kind = kind
@@ -201,6 +226,7 @@ public struct NodBrief: Codable, Equatable, Sendable {
     self.text = text
     self.attachments = attachments
     self.fork = fork
+    self.context = context
   }
 }
 
@@ -222,6 +248,11 @@ public enum NodEffort: String, Codable, CaseIterable, Comparable, Sendable {
 
   /// What 0.1.94-beta2 to beta4 can read of it. They drop a whole record over a new level.
   var older: NodEffort { min(self, .high) }
+}
+
+/// How much of the chat the model holds at once, where a provider lets somebody choose.
+public enum NodContext: String, Codable, CaseIterable, Sendable {
+  case short, long
 }
 
 /// `plan` reads and proposes; nothing is changed until a plan is approved.
@@ -538,6 +569,8 @@ public enum NodEvent: Equatable, Sendable {
     public var premiumRequests: Int?
     /// 0…1 of the model's context window in use.
     public var contextUsed: Double
+    /// The smallest size, in tokens, that holds the chat without summing it up first.
+    public var contextNeeds: Int?
     /// What is left of the person's plan, from an engine that tells.
     public var planLeft: [PlanLeft]?
   }
@@ -665,10 +698,16 @@ public enum NodEvent: Equatable, Sendable {
     public var levels: [NodEffort]
     /// What somebody picked or saved, which this model may not offer.
     public var pickedLevel: NodEffort?
+    /// In tokens, the smallest first. `nil` when nobody has said, or there is no choice.
+    public var contextSizes: [Int]?
+    public var pickedContext: NodContext?
+    /// The usual size of this model is Short, whatever its provider's is.
+    public var longCostsMore: Bool
     public var commands: [String]
 
     private enum CodingKeys: String, CodingKey {
       case model, mode, effort, efforts, level, levels, pickedLevel, commands
+      case contextSizes, pickedContext, longCostsMore
     }
 
     /// A level only a newer runtime knows is left out, and the rest of the line still counts.
@@ -687,6 +726,10 @@ public enum NodEvent: Equatable, Sendable {
       levels = all(.levels) ?? all(.efforts) ?? []
       // A runtime that says no `level` names one in `effort` only when it was picked.
       pickedLevel = named(.pickedLevel) ?? (container.contains(.level) ? nil : named(.effort))
+      contextSizes = try? container.decodeIfPresent([Int].self, forKey: .contextSizes)
+      pickedContext = (try? container.decodeIfPresent(String.self, forKey: .pickedContext))
+        .flatMap(NodContext.init)
+      longCostsMore = (try? container.decodeIfPresent(Bool.self, forKey: .longCostsMore)) ?? false
       commands = try container.decode([String].self, forKey: .commands)
     }
 
@@ -699,6 +742,9 @@ public enum NodEvent: Equatable, Sendable {
       try container.encodeIfPresent(level, forKey: .level)
       try container.encode(levels, forKey: .levels)
       try container.encodeIfPresent(pickedLevel, forKey: .pickedLevel)
+      try container.encodeIfPresent(contextSizes, forKey: .contextSizes)
+      try container.encodeIfPresent(pickedContext, forKey: .pickedContext)
+      if longCostsMore { try container.encode(true, forKey: .longCostsMore) }
       try container.encode(commands, forKey: .commands)
     }
   }
@@ -1005,6 +1051,14 @@ public enum NodCommand: Equatable, Sendable {
     }
   }
 
+  public struct SetContext: Codable, Equatable, Sendable {
+    public var context: NodContext
+
+    public init(context: NodContext) {
+      self.context = context
+    }
+  }
+
   public struct EditQueued: Codable, Equatable, Sendable {
     public var id: String
     public var text: String
@@ -1090,6 +1144,7 @@ public enum NodCommand: Equatable, Sendable {
   case resolveConflict(ResolveConflict)
   case setMode(SetMode)
   case setEffort(SetEffort)
+  case setContext(SetContext)
   case editQueued(EditQueued)
   case holdQueued(Queued)
   case removeQueued(Queued)

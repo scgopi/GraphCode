@@ -115,7 +115,7 @@ export class CopilotEngine implements Engine {
   private tokens = { input: 0, output: 0 };
   private premiumRequests = 0;
   private contextUsed = 0;
-  private contextWindow?: number;
+  contextWindow?: number;
   private tools = new Map<string, { name: string; at: number }>();
   /** Copilot folds `additionalContext` into the tool's result; it is cut back out for the card. */
   private injected: string[] = [];

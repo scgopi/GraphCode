@@ -40,6 +40,8 @@ export interface NodPlanStep {
   editedByHuman: boolean;
 }
 
+/** How much of a chat the model holds, for models that come in two sizes. */
+export type NodContext = "short" | "long";
 export type NodEffort = "low" | "medium" | "high" | "xhigh" | "max";
 /** `plan` reads only, and proposes steps to approve. */
 export type NodMode = "work" | "plan";
@@ -153,6 +155,8 @@ export type NodEvent =
       costUSD?: number;
       premiumRequests?: number;
       contextUsed: number;
+      /** The smallest context, in tokens, that this chat still fits in as it is. Only where the person can pick a size. */
+      contextNeeds?: number;
       planLeft?: NodPlanLeft[];
     }
   | { type: "planProposed"; planID: string; title: string; steps: NodPlanStep[]; version?: number; changes?: string[] }
@@ -199,6 +203,12 @@ export type NodEvent =
       levels?: NodEffort[];
       /** What somebody picked or saved, which this model may not offer. */
       pickedLevel?: NodEffort;
+      /** What this model holds, in tokens, when the provider says so: two are Short and Long. */
+      contextSizes?: number[];
+      /** What somebody picked or saved. Missing means the provider's usual size. */
+      pickedContext?: NodContext;
+      /** Long requests cost more for each token, so the usual size of this model is Short. */
+      longCostsMore?: true;
       commands: string[];
     }
   | { type: "mailDraft"; draftID: string; toNodeID: string; inReplyTo?: string; text: string }
@@ -241,6 +251,7 @@ export type NodCommand =
   | { type: "stopHelpers" }
   | { type: "setMode"; mode: NodMode }
   | { type: "setEffort"; effort: NodEffort }
+  | { type: "setContext"; context: NodContext }
   | { type: "holdQueued"; id: string }
   | { type: "editQueued"; id: string; text: string; attachments: NodAttachment[] }
   | { type: "removeQueued"; id: string }
@@ -277,7 +288,7 @@ export type NodSignInStep = "begin" | "open" | "putAway" | "start";
 
 /** What this runtime takes beyond version 1's first commands, so an app can hide the rest. */
 export const ADDED_COMMANDS: NodCommand["type"][] = [
-  "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort",
+  "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort", "setContext",
   "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits", "stopCommand",
   "startFresh", "forgetPermission", "signInServer", "renew",
 ];
@@ -299,6 +310,8 @@ const modes = new Set(["work", "plan"]);
 const signInSteps = new Set(["begin", "open", "putAway", "start"]);
 /** From the least to the most. */
 export const efforts: NodEffort[] = ["low", "medium", "high", "xhigh", "max"];
+/** From the least to the most. */
+export const contexts: NodContext[] = ["short", "long"];
 const attachmentKinds = new Set(["file", "image", "loopTranscript"]);
 
 /**
@@ -368,6 +381,8 @@ export function parseCommand(line: string): NodCommand {
       return { type: "setMode", mode: oneOf<NodMode>("mode", modes) };
     case "setEffort":
       return { type: "setEffort", effort: oneOf<NodEffort>("effort", new Set(efforts)) };
+    case "setContext":
+      return { type: "setContext", context: oneOf<NodContext>("context", new Set(contexts)) };
     case "holdQueued":
     case "removeQueued":
     case "sendQueuedNow":

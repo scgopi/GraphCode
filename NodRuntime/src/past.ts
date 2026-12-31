@@ -9,6 +9,8 @@ export interface Past {
   endMark?: string;
   /** What the last process spent. */
   costUSD: number;
+  /** The newest `contextNeeds` of this conversation. */
+  contextNeeds?: number;
   /** Proposed, and nothing came of it yet. */
   openPlan?: { id: string; version: number };
 }
@@ -52,12 +54,16 @@ export function readPast(path: string): Past {
         break;
       case "sessionStarted":
         // The marks before this name places in a conversation another provider holds.
-        if ((engine && engine !== event.engine) || !event.resumed) past.marks.clear();
+        if ((engine && engine !== event.engine) || !event.resumed) {
+          past.marks.clear();
+          past.contextNeeds = undefined;
+        }
         engine = event.engine;
         past.costUSD = 0;
         break;
       case "usage":
         past.costUSD = event.costUSD ?? past.costUSD;
+        past.contextNeeds = event.contextNeeds;
         break;
     }
   });

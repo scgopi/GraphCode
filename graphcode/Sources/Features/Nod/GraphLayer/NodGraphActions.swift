@@ -33,14 +33,14 @@ enum NodGraphActions {
   /// Creates the composite and pilots it, so its children start. Returns its id.
   @discardableResult
   static func runAsComposite(
-    _ plan: NodEditablePlan, plannedIn source: LoopNode,
+    _ plan: NodEditablePlan, plannedIn source: LoopNode, context: NodBrief.Context? = nil,
     briefDirectory: URL = briefDirectory,
     enabled: Bool = FeatureRamps.isEnabled(.nod), send: Send
   ) async throws -> UUID {
     guard enabled else { throw Failure.nodUnavailable }
     let composite = NodCompositePlan(title: plan.title, steps: plan.steps)
     guard !composite.groups.isEmpty else { throw Failure.nothingToRun }
-    let made = composite.makeComposite(plannedIn: source) {
+    let made = composite.makeComposite(plannedIn: source, context: context) {
       briefPath(for: $0, in: briefDirectory)
     }
     for (path, brief) in made.briefs { try write(brief, to: path) }
