@@ -155,6 +155,8 @@ struct NodProtocolTests {
   func everyCommandRoundTrips() throws {
     let commands: [NodCommand] = [
       .send(.init(text: "use the fixture clock", delivery: .steer)),
+      .send(.init(text: "yes", delivery: .steer, openCards: ["q1"])),
+      .sendQueuedNow(.init(id: "m1", openCards: [])),
       .stop,
       .resolveHunk(.init(hunkID: "h1", decision: .reject, note: "wrong file")),
       .resolvePermission(.init(askID: "p1", decision: .alwaysAllow)),

@@ -344,15 +344,15 @@ export class PermissionGate {
   }
 
   /** The person sent a message instead. Whatever it says, it allows nothing. */
-  closeForMessage(): void {
-    const open = [...this.asks];
-    this.asks.clear();
+  closeForMessage(isSeen: (askID: string) => boolean = () => true): void {
+    const open = [...this.asks].filter(([askID]) => isSeen(askID));
     for (const [askID, ask] of open) {
+      this.asks.delete(askID);
       this.closedByMessage.add(askID);
       this.options.log.append({ type: "permissionResolved", askID, decision: "deny", inChat: true });
       ask.resolve("message");
     }
-    if (open.length > 0) this.options.onAwaiting?.(false);
+    if (open.length > 0 && this.asks.size === 0) this.options.onAwaiting?.(false);
   }
 
   /** Takes back an "always". Also logged when nothing was kept, as after a restart: the log is what says so. */

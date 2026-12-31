@@ -882,3 +882,43 @@ struct NodWorkCardTests {
     #expect(!state.offers("editQueued"))
   }
 }
+
+extension NodWorkCardTests {
+  @Test
+  func aMessageNamesTheCardsThatWereOnScreen() async {
+    var log = NodLog.working
+    log.options()
+    let sink = CommandSink()
+    let store = makeStore(log, sink: sink)
+    func add(_ change: (inout NodLog) -> Void) async {
+      let before = log.records.count
+      change(&log)
+      await store.send(.eventsReceived(Array(log.records.dropFirst(before))))
+    }
+    func say(_ text: String) async {
+      await store.send(.draftChanged(text))
+      await store.send(.returnPressed)
+      await store.receive(\.commandFinished)
+    }
+
+    await say("before")
+    await add {
+      $0.ask("a1", subject: "make", reason: "")
+      $0.question("q1", turn: 1, [("Which?", false, ["One", "Two"])])
+      $0.conflict("c1", turn: 1)
+    }
+    await say("all")
+    await store.send(.card(.queuedSendNow("m1")))
+    await store.receive(\.commandFinished)
+    await add { $0.add("permissionResolved", ["askID": "a1", "decision": "allowOnce"]) }
+    await say("two")
+
+    #expect(
+      await sink.commands == [
+        .send(.init(text: "before", delivery: .steer, openCards: [])),
+        .send(.init(text: "all", delivery: .steer, openCards: ["a1", "q1", "c1"])),
+        .sendQueuedNow(.init(id: "m1", openCards: ["a1", "q1", "c1"])),
+        .send(.init(text: "two", delivery: .steer, openCards: ["q1", "c1"])),
+      ])
+  }
+}

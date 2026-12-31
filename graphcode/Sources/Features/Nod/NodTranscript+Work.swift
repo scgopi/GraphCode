@@ -79,6 +79,18 @@ extension NodTranscript {
     }
   }
 
+  /// What a message sent now can answer.
+  var openAskIDs: [String] {
+    (turns.last?.items ?? []).compactMap {
+      switch $0 {
+      case .permission(let card) where card.isOpen: card.ask.askID
+      case .question(let card) where card.isOpen: card.asked.askID
+      case .conflict(let card) where card.isOpen: card.asked.askID
+      default: nil
+      }
+    }
+  }
+
   /// The card the keyboard answers: the oldest one Nod waits at, else the newest plan.
   var openCard: OpenCard? {
     guard let turn = turns.last else { return nil }

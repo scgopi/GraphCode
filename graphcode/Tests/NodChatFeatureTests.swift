@@ -114,8 +114,9 @@ struct NodChatFeatureTests {
 
     #expect(
       await sink.commands == [
-        .send(.init(text: "also log blocks", delivery: .steer, attachments: [file])),
-        .send(.init(text: "use the fixture clock", delivery: .queue)),
+        .send(
+          .init(text: "also log blocks", delivery: .steer, attachments: [file], openCards: ["a1"])),
+        .send(.init(text: "use the fixture clock", delivery: .queue, openCards: ["a1"])),
       ])
   }
 
@@ -126,7 +127,8 @@ struct NodChatFeatureTests {
     await store.send(.draftChanged("/review the cap"))
     await store.send(.returnPressed)
     await store.receive(\.commandFinished)
-    #expect(await sink.commands == [.send(.init(text: "/review the cap", delivery: .queue))])
+    let sent = NodCommand.Send(text: "/review the cap", delivery: .queue, openCards: ["a1"])
+    #expect(await sink.commands == [.send(sent)])
   }
 
   @Test

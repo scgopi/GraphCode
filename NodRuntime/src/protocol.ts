@@ -223,7 +223,7 @@ export type NodEventRecord = NodEvent & { v: number; seq: number; at: string };
 
 export type NodCommand =
   /** `origin: "timer"` marks a heartbeat; nothing else may claim an origin from outside. */
-  | { type: "send"; text: string; delivery: NodDelivery; attachments: NodAttachment[]; origin?: "timer" }
+  | { type: "send"; text: string; delivery: NodDelivery; attachments: NodAttachment[]; origin?: "timer"; openCards?: string[] }
   | { type: "stop" }
   | { type: "resolveHunk"; hunkID: string; decision: NodHunkDecision; note?: string }
   | { type: "resolvePermission"; askID: string; decision: NodPermissionDecision }
@@ -244,7 +244,7 @@ export type NodCommand =
   | { type: "holdQueued"; id: string }
   | { type: "editQueued"; id: string; text: string; attachments: NodAttachment[] }
   | { type: "removeQueued"; id: string }
-  | { type: "sendQueuedNow"; id: string }
+  | { type: "sendQueuedNow"; id: string; openCards?: string[] }
   /** Goes back to before `turn` and sends this in place of the message that began it. */
   | { type: "editMessage"; turn: number; text: string; attachments: NodAttachment[] }
   /** Takes back the edits of the newest turn, once it was stopped. */
@@ -332,11 +332,12 @@ export function parseCommand(line: string): NodCommand {
     if (typeof o.turn !== "number" || !Number.isInteger(o.turn)) throw new Error(`${String(o.type)}: missing turn`);
     return o.turn;
   };
+  const openCards = () => (Array.isArray(o.openCards) ? { openCards: o.openCards.map(String) } : {});
   switch (o.type) {
     case "send": {
       const attachments = Array.isArray(o.attachments) ? o.attachments.map(parseAttachment) : [];
       const delivery = o.delivery === undefined ? "queue" : oneOf<NodDelivery>("delivery", deliveries);
-      return { type: "send", text: str("text"), delivery, attachments, ...(o.origin === "timer" ? { origin: "timer" as const } : {}) };
+      return { type: "send", text: str("text"), delivery, attachments, ...(o.origin === "timer" ? { origin: "timer" as const } : {}), ...openCards() };
     }
     case "stop":
     case "compact":
@@ -368,8 +369,9 @@ export function parseCommand(line: string): NodCommand {
       return { type: "setEffort", effort: oneOf<NodEffort>("effort", new Set(efforts)) };
     case "holdQueued":
     case "removeQueued":
-    case "sendQueuedNow":
       return { type: o.type, id: str("id") };
+    case "sendQueuedNow":
+      return { type: o.type, id: str("id"), ...openCards() };
     case "editQueued":
       return {
         type: "editQueued",

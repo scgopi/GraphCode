@@ -614,6 +614,7 @@ extension NodChatFeature {
   }
 
   func command(_ command: NodCommand, _ state: State) -> Effect<Action> {
+    let command = command.sent(seeing: state.transcript.openAskIDs)
     let directory = state.stateDirectory
     let (hosted, added) = (state.hosted, state.filesAddedHere)
     let keep = hosted == nil ? [] : rulesToKeep(after: command, state)
