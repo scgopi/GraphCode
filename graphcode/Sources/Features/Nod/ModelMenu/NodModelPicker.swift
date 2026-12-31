@@ -14,11 +14,21 @@ struct NodPickerFacts: Equatable {
   /// The catalogue's id where it has one.
   var model: String
   var modelName: String
+  /// What the button calls it, where that is not the pick's name.
+  var shownName: String?
   /// A level a person picked or saved, which the model may lack.
   var picked: NodEffort?
   /// What the running chat says of its own model, which wins over the list.
   var level: NodEffort?
   var levels: [NodEffort]?
+  /// Picked or saved, on the provider in use.
+  var pickedContext: NodContext?
+  var contextSizes: [Int]?
+  var longCostsMore: Bool?
+  /// The smallest size that holds the chat as it is.
+  var contextNeeds: Int?
+  /// The provider whose running chat cannot change its size: its Nod is older.
+  var keepsContext: NodEngine?
   var favorites: [NodModelChoice] = []
   var defaults = NodSettings()
   var loopType: LoopType = .sketch
@@ -92,6 +102,24 @@ struct NodModelPicker: Equatable {
     case unknown
   }
 
+  enum Contexts: Equatable {
+    case none
+    case one(Int?)
+    case strip(NodEngine, [Int], selected: NodContext?, isEnabled: Bool)
+  }
+
+  enum Change: Equatable {
+    case model(NodModelChoice)
+    case level(NodModelChoice, NodEffort)
+    case context(NodModelChoice, NodContext)
+
+    var choice: NodModelChoice {
+      switch self {
+      case .model(let choice), .level(let choice, _), .context(let choice, _): return choice
+      }
+    }
+  }
+
   struct Foot: Equatable {
     enum Icon: Equatable {
       case chat, clock
@@ -100,6 +128,8 @@ struct NodModelPicker: Equatable {
     struct NewLoops: Equatable {
       var title: String
       var detail: String
+      /// For a line that has no room for `detail`.
+      var tightDetail: String?
       var shortDetail: String
       var isDone: Bool
     }
@@ -114,6 +144,8 @@ struct NodModelPicker: Equatable {
   private(set) var tab: Tab
   private(set) var query = ""
   private(set) var marked: NodModelChoice?
+  /// Waits for the person: the chat is too long for it.
+  private(set) var tooLong: Change?
 
   init(facts: NodPickerFacts) {
     self.facts = facts
@@ -126,6 +158,7 @@ struct NodModelPicker: Equatable {
   /// The list came in or a pick arrived: the mark stays where it can.
   mutating func update(_ facts: NodPickerFacts) {
     self.facts = facts
+    if let change = tooLong, !isTooLong(for: change) { tooLong = nil }
     if case .provider(let engine) = tab, !facts.offers.contains(where: { $0.engine == engine }) {
       tab = .provider(facts.engine)
     }
@@ -134,12 +167,14 @@ struct NodModelPicker: Equatable {
   }
 
   mutating func open(_ tab: Tab) {
+    tooLong = nil
     query = ""
     self.tab = tab
     mark()
   }
 
   mutating func search(_ words: String) {
+    tooLong = nil
     query = words
     mark()
   }
@@ -151,13 +186,30 @@ struct NodModelPicker: Equatable {
   }
 
   mutating func stepMark(_ step: Int) {
+    tooLong = nil
     let choices = rows.filter(\.isEnabled).map(\.choice)
     guard !choices.isEmpty else { return }
     let here = marked.flatMap(choices.firstIndex(of:)) ?? (step > 0 ? -1 : choices.count)
     marked = choices[min(max(here + step, 0), choices.count - 1)]
   }
 
-  mutating func mark(_ choice: NodModelChoice) { marked = choice }
+  mutating func mark(_ choice: NodModelChoice) {
+    tooLong = nil
+    marked = choice
+  }
+
+  /// Returns whether `change` has to wait for an answer.
+  mutating func asksBefore(_ change: Change) -> Bool {
+    guard isTooLong(for: change) else { return false }
+    marked = change.choice
+    tooLong = change
+    return true
+  }
+
+  mutating func keep() {
+    tooLong = nil
+    if rows.contains(where: { $0.choice == facts.inUse }) { marked = facts.inUse }
+  }
 
   private mutating func mark() {
     let choices = rows.filter(\.isEnabled).map(\.choice)
@@ -348,7 +400,9 @@ struct NodModelPicker: Equatable {
     case .tooOld, .tooNew, .unusable, .failed: return .attention
     }
   }
+}
 
+extension NodModelPicker {
   // MARK: The marked model
 
   private func model(_ choice: NodModelChoice) -> NodModel? {
@@ -400,6 +454,77 @@ struct NodModelPicker: Equatable {
     return .strip(known, selected: nil, hint: "", isEnabled: false)
   }
 
+  // MARK: How much it holds
+
+  func contextSizes(of choice: NodModelChoice) -> [Int]? {
+    if choice == facts.inUse, let sizes = facts.contextSizes { return sizes }
+    return model(choice)?.contextSizes
+  }
+
+  /// `nil` when there is nothing to choose.
+  func context(of choice: NodModelChoice) -> NodContext? {
+    guard facts.keepsContext != choice.engine, contextSizes(of: choice)?.count == 2 else {
+      return nil
+    }
+    // Long can cost more elsewhere, so a pick stays with its provider, and with its model there.
+    var picked = choice.engine == facts.engine ? facts.pickedContext : nil
+    if choice != facts.inUse, picked == .long, longCostsMore(choice) { picked = nil }
+    return picked ?? usualContext(of: choice)
+  }
+
+  func longCostsMore(_ choice: NodModelChoice) -> Bool {
+    (choice == facts.inUse ? facts.longCostsMore : nil) ?? model(choice)?.longCostsMore ?? false
+  }
+
+  private func usualContext(of choice: NodModelChoice) -> NodContext? {
+    longCostsMore(choice) ? .short : choice.engine.usualContext
+  }
+
+  /// `nil` when it is the usual size.
+  func unusualContext(of choice: NodModelChoice) -> NodContext? {
+    context(of: choice).flatMap { $0 == usualContext(of: choice) ? nil : $0 }
+  }
+
+  private func hasContexts(_ engine: NodEngine) -> Bool {
+    guard facts.keepsContext != engine, engine.usualContext != nil else { return false }
+    if engine == facts.engine, facts.contextSizes?.count == 2 { return true }
+    guard let offer = offer(of: engine) else { return false }
+    return offer.models.contains { $0.contextSizes?.count == 2 && isShown($0, in: offer) }
+  }
+
+  var contexts: Contexts {
+    if let marked {
+      guard hasContexts(marked.engine) else { return .none }
+      let sizes = contextSizes(of: marked)
+      guard let sizes, sizes.count == 2 else { return .one(sizes?.first) }
+      return .strip(marked.engine, sizes, selected: context(of: marked), isEnabled: true)
+    }
+    guard case .provider(let engine) = tab, !isSearching, !rows.isEmpty, hasContexts(engine) else {
+      return .none
+    }
+    if engine == facts.engine, let selected = context(of: facts.inUse),
+      let sizes = contextSizes(of: facts.inUse)
+    {
+      return .strip(engine, sizes, selected: selected, isEnabled: false)
+    }
+    let known = rows.lazy.compactMap { contextSizes(of: $0.choice) }.first { $0.count == 2 }
+    return known.map { .strip(engine, $0, selected: nil, isEnabled: false) } ?? .none
+  }
+
+  private func size(of choice: NodModelChoice, _ context: NodContext?) -> Int? {
+    guard let sizes = contextSizes(of: choice) else { return nil }
+    return context == .long ? sizes.last : sizes.first
+  }
+
+  /// Another provider is told what was said anew, and that always fits.
+  private func isTooLong(for change: Change) -> Bool {
+    guard let needs = facts.contextNeeds, change.choice.engine == facts.engine else { return false }
+    var context = context(of: change.choice)
+    if case .context(_, let picked) = change { context = picked }
+    guard let after = size(of: change.choice, context), after < needs else { return false }
+    return size(of: facts.inUse, self.context(of: facts.inUse)).map { after < $0 } ?? true
+  }
+
   private func comingBack(_ choice: NodModelChoice) -> NodEffort? {
     facts.picked ?? offer(of: choice.engine)?.models.lazy.compactMap(\.defaultLevel).first
   }
@@ -408,15 +533,19 @@ struct NodModelPicker: Equatable {
     choice == facts.inUse ? facts.modelName : model(choice)?.displayName ?? choice.model
   }
 
-  /// "Sonnet, Medium".
-  func title(of choice: NodModelChoice) -> String {
-    [name(of: choice), level(of: choice)?.title].compactMap(\.self).joined(separator: ", ")
+  /// "Sonnet, Medium", and the size when it is not the usual one.
+  func title(of choice: NodModelChoice, isNarrow: Bool = false) -> String {
+    let context = unusualContext(of: choice)
+    let name = NodModelButton.shown(name(of: choice), on: choice.engine, isCompact: isNarrow)
+    return [name, level(of: choice)?.title, context?.title].compactMap(\.self)
+      .joined(separator: ", ")
   }
 
   var foot: Foot {
     let stillUses = Foot(
       line: NodPickerWords.stillUses(
-        title(of: facts.inUse), from: facts.engine, isForm: facts.isForm))
+        [facts.shownName ?? facts.modelName, level(of: facts.inUse)?.title]
+          .compactMap(\.self).joined(separator: ", "), from: facts.engine, isForm: facts.isForm))
     guard let marked else {
       guard case .provider(let engine) = tab, !isSearching else { return stillUses }
       if isReady(engine), !isUsedUp(engine), isLocked(engine) { return locked(engine) }
@@ -446,7 +575,8 @@ struct NodModelPicker: Equatable {
     guard !facts.isOnHost, offer(of: choice.engine)?.status == .signedIn, model(choice) != nil
     else { return nil }
     let isDone = facts.defaults.isDefault(
-      choice.model, level: level(of: choice), picked: facts.picked, on: choice.engine,
+      choice.model, level: level(of: choice), picked: facts.picked,
+      context: context(of: choice), usualContext: usualContext(of: choice), on: choice.engine,
       for: facts.loopType)
     let kind = NodPickerWords.loops(facts.loopType)
     return Foot.NewLoops(
@@ -454,7 +584,8 @@ struct NodModelPicker: Equatable {
       detail: isDone
         ? "They start with \(title(of: choice))."
         : "Makes new \(kind) start with \(title(of: choice)).",
-      shortDetail: "With \(title(of: choice)).",
+      tightDetail: isDone ? nil : "New \(kind) start with \(title(of: choice)).",
+      shortDetail: "With \(title(of: choice, isNarrow: true)).",
       isDone: isDone)
   }
 }

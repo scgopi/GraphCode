@@ -25,10 +25,8 @@ struct PresencePollingTests {
   /// immediately, and a failed write makes it drop the connection on the spot — so a
   /// placeholder `-1` would silently leave the store with no clients and every
   /// cost assertion below would pass for the wrong reason.
-  private func attach(to store: GraphStore) async -> Int32 {
-    let descriptor = open("/dev/null", O_WRONLY)
-    await store.addConnection(id: UUID(), fileDescriptor: descriptor)
-    return descriptor
+  private func attach(to store: GraphStore) async -> HeldConnection {
+    await HeldConnection.toNowhere(from: store)
   }
 
   /// Counts how many nodes were asked, so "what does a tick cost" is a number.
@@ -75,8 +73,8 @@ struct PresencePollingTests {
         node("blocked", .blocked), turn,
       ]),
       onReadPresence: { node, _ in await probe.read(node) })
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     #expect(
@@ -103,8 +101,8 @@ struct PresencePollingTests {
     let store = GraphStore(
       graph: graph((1...5).map { node("n\($0)", .running) }),
       onReadPresence: { node, _ in await probe.read(node) })
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
 
@@ -121,8 +119,8 @@ struct PresencePollingTests {
       graph: graph([node("A", .running)]),
       onGraphChanged: { _ in Issue.record("the poll must not persist the graph") },
       onReadPresence: { node, _ in await probe.read(node) })
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()  // first reading: busy
     await probe.reset()
@@ -140,8 +138,8 @@ struct PresencePollingTests {
     let store = GraphStore(
       graph: graph([node("A", .running)]),
       onReadPresence: { node, _ in await probe.read(node) })
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
 
@@ -180,8 +178,8 @@ struct PresencePollingTests {
       graph: graph([node("A", .running)]),
       onReadActivity: { node, _ in await activity.read(node) },
       onReadPresence: { node, _ in await presence.read(node) })
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
 
@@ -204,8 +202,8 @@ struct PresencePollingTests {
       graph: graph([node("busy", .running), stale, node("done", .succeeded)]),
       onReadActivity: { node, _ in await activity.read(node) },
       onReadPresence: { node, _ in await presence.read(node) })
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
 
@@ -224,8 +222,8 @@ struct PresencePollingTests {
       graph: graph([node("A", .running)]),
       onReadActivity: { node, _ in await activity.read(node) },
       onReadPresence: { node, _ in await presence.read(node) })
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     await activity.setAnswer("running make check")
@@ -255,8 +253,8 @@ struct PresencePollingTests {
       graph: graph([node("A", .running), node("done", .succeeded)]),
       onReadSummary: { _, _ in await readings.read() },
       onReadPresence: { node, _ in await presence.read(node) })
-    let descriptor = await attach(to: store)
-    defer { close(descriptor) }
+    let connection = await attach(to: store)
+    defer { connection.end() }
 
     await store.pollPresence()
     #expect(await store.graph.nodes.first?.summary?.current?.text == "Reading the probe")

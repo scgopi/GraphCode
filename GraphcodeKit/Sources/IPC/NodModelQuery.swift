@@ -32,6 +32,8 @@ public struct NodModelAnswer: Codable, Equatable, Sendable {
     public var models: [Model]
     /// Those the person's account has switched off. Absent from daemons up to 0.1.94-beta8.
     public var switchedOff: [Model]?
+    /// What a person has to know about the list. Absent from daemons up to 0.1.94-beta10.
+    public var note: String?
   }
 
   public struct Model: Codable, Equatable, Sendable {

@@ -24,7 +24,8 @@ enum NodMessageAction: Equatable {
   case stopCommandTapped(callID: String)
   case startFreshTapped
   /// This chat goes on with the other service. The others keep theirs.
-  case engineChosen(NodEngine, model: String? = nil, level: NodEffort? = nil)
+  case engineChosen(
+    NodEngine, model: String? = nil, level: NodEffort? = nil, context: NodContext? = nil)
   case engineChecked(NodEngine, isSignedIn: Bool)
   case pullRequestsRead([String: String])
 }
@@ -91,10 +92,11 @@ extension NodChatFeature {
 
   private func engineAction(_ state: inout State, _ action: NodMessageAction) -> Effect<Action> {
     switch action {
-    case .engineChosen(let engine, let model, let level):
+    case .engineChosen(let engine, let model, let level, let context):
       state.signInModel = model
       // The level a person picked goes along, and the next provider takes the nearest it has.
       state.signInLevel = level ?? state.pickedLevel
+      state.signInContext = context
       return .run { send in
         let isSignedIn = await nodSettings.isSignedIn(engine)
         await send(.message(.engineChecked(engine, isSignedIn: isSignedIn)))
@@ -128,10 +130,13 @@ extension NodChatFeature {
     state.chosenModel = nil
     let level = state.signInLevel
     state.signInLevel = nil
+    let pick = NodPick(
+      engine: engine, model: model, level: level, context: state.signInContext)
+    state.signInContext = nil
     let directory = state.stateDirectory
     return .run { send in
-      try await nodSettings.chooseEngine(engine, model, level, directory)
-      await nodSettings.rememberPick(NodPick(engine: engine, model: model, level: level))
+      try await nodSettings.chooseEngine(pick, directory)
+      await nodSettings.rememberPick(pick)
       await send(.delegate(.restartNeeded))
     } catch: { error, send in
       await send(.startFailed(error.localizedDescription))

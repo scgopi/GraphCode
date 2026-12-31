@@ -340,6 +340,7 @@ extension RemoteCLIShimTests {
     #expect(
       run.stdout == GraphcodeCommand.render(NodModelChoiceTests.answerWithOneSwitchedOff()) + "\n")
     #expect(run.stdout.contains("  o-off  (switched off for your account)\n"))
+    #expect(run.stdout.contains("  \(NodModelCatalog.onlyAutoNote)\n"))
   }
 }
 

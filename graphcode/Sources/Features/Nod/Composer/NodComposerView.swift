@@ -231,6 +231,7 @@ struct NodComposerView: View {
         }
       }
       NodChoices(store: store, paneWidth: pane.width, panel: modelPanel, onDone: onMenuDone)
+        .layoutPriority(1)
       Spacer(minLength: 8)
       if let hint, !isNarrow {
         Text(hint)
@@ -239,7 +240,7 @@ struct NodComposerView: View {
           .lineLimit(1)
           .padding(.trailing, 8)
       }
-      if store.transcript.isRunning { stopButton.padding(.trailing, 8) }
+      if store.transcript.isRunning { stopButton.fixedSize().padding(.trailing, 8) }
       sendButton
     }
   }

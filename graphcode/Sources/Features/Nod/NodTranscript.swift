@@ -27,6 +27,8 @@ struct NodTranscript: Equatable {
     var startedAt: Date
     var prompt: NodEvent.UserMessage?
     var items: [Item] = []
+    /// Sent into this turn, and not read by Nod yet.
+    var unread: Set<String> = []
     var ended: NodEvent.TurnEnded?
     var endedAt: Date?
     /// Closed by the next turn starting without ever writing `turnEnded` — the runtime was
@@ -329,6 +331,12 @@ struct NodTranscript: Equatable {
     var turn = Turn(number: started.turn, origin: started.origin, startedAt: date)
     turn.prompt = takePrompt(of: started)
     awaited = turn.prompt == nil ? started.messageID : nil
+    // A restart came before the agent got the message, so its turn begins again.
+    if let id = started.messageID, let last = turns.last, last.wasCut, last.prompt?.id == id,
+      last.items.allSatisfy({ if case .steer = $0 { true } else { false } })
+    {
+      turns.removeLast()
+    }
     turn.items = forPerson.map { .steer($0) }
     forPerson = []
     beginsNext = nil
@@ -393,6 +401,7 @@ extension NodTranscript {
       item = .tool(card)
       return true
     }
+    if let index = turns.indices.last { turns[index].readIfStepIsOver() }
   }
 
   private mutating func resolveHunk(_ resolved: NodEvent.HunkResolved) {
@@ -414,6 +423,7 @@ extension NodTranscript {
   private mutating func receive(_ message: NodEvent.UserMessage) {
     if message.delivery == .steer, let index = runningTurnIndex {
       turns[index].items.append(.steer(message))
+      turns[index].unread.insert(message.id)
       return
     }
     if let index = runningTurnIndex, turns[index].prompt == nil,

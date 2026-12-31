@@ -25,8 +25,13 @@ import Foundation
       self.closeOnClose = closeOnClose
       Self.applyTimeout(readTimeout, to: fileDescriptor, option: SO_RCVTIMEO)
       Self.applyTimeout(writeTimeout, to: fileDescriptor, option: SO_SNDTIMEO)
+      Self.armAgainstSIGPIPE(fileDescriptor)
+    }
+
+    /// Call it before `connect`: macOS refuses it once the peer has gone.
+    public static func armAgainstSIGPIPE(_ fileDescriptor: Int32) {
       #if canImport(Darwin)
-        var noSignal = 1
+        var noSignal: Int32 = 1
         _ = setsockopt(
           fileDescriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal,
           socklen_t(MemoryLayout<Int32>.size))
@@ -359,10 +364,12 @@ import Foundation
         }
         isClosed = true
         stateLock.unlock()
-        if let outbound, !closesDescriptorOnClose {
-          outbound.closeAndWait()
-        } else if buffersWrites {
-          OutboundChannels.close(stream.fileDescriptor)
+        if let outbound {
+          if closesDescriptorOnClose {
+            OutboundChannels.close(outbound)
+          } else {
+            outbound.closeAndWait()
+          }
         } else {
           stream.closeSync()
         }

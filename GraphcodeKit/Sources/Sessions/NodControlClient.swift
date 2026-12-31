@@ -28,13 +28,10 @@ public enum NodControlClient {
   }
 
   public static func send(
-    _ command: NodCommand, socketPath: String, timeout: TimeInterval = NodControlClient.timeout
+    _ command: NodCommand, id: UUID? = nil, socketPath: String,
+    timeout: TimeInterval = NodControlClient.timeout
   ) async -> Result<Void, Failure> {
-    guard var line = try? NodProtocol.makeEncoder().encode(command) else {
-      return .failure(.malformedReply)
-    }
-    line.append(UInt8(ascii: "\n"))
-    let request = line
+    guard let request = try? command.line(id: id) else { return .failure(.malformedReply) }
     return await Task.detached {
       let result = exchange(request, socketPath: socketPath, timeout: timeout)
       guard case .failure(.unreachable) = result, NodRenewal.waitForHandOver(at: socketPath)

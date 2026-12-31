@@ -20,6 +20,20 @@ struct DaemonSocketClientTests {
     return (DaemonSocketClient(fileDescriptor: fds[0], timeout: timeout), fds[1])
   }
 
+  /// The client arms it again, but macOS refuses that once the daemon has hung up.
+  @Test
+  func aDialledSocketRaisesNoSignalFromItsStart() async throws {
+    let path = "/tmp/gc-\(UUID().uuidString.prefix(8)).sock"
+    let listener = try UnixSocketListener(path: URL(fileURLWithPath: path))
+    let descriptor = try DaemonSocketClient.dial(path)
+    defer { close(descriptor) }
+    try await listener.close()
+    var isArmed: Int32 = 0
+    var size = socklen_t(MemoryLayout<Int32>.size)
+    #expect(getsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &isArmed, &size) == 0)
+    #expect(isArmed != 0)
+  }
+
   @Test
   func waitingForAnEventTheDaemonNeverSendsTimesOut() throws {
     // Nothing is ever written to the far end — exactly the shape of the `status` hang,

@@ -11,6 +11,37 @@
     "view_image",
     "write_stdin"
   ],
+  "newer tools": [
+    "apply_patch",
+    "clock.sleep",
+    "clock__curr_time",
+    "exec_command",
+    "functions.exec",
+    "functions.request_user_input_async",
+    "functions.wait",
+    "list_mcp_resource_templates",
+    "list_mcp_resources",
+    "message_user__request_user_input",
+    "read_mcp_resource",
+    "view_image",
+    "write_stdin"
+  ],
+  "newest tools": [
+    "apply_patch",
+    "clock.sleep",
+    "clock__curr_time",
+    "exec_command",
+    "functions.exec",
+    "functions.request_user_input_async",
+    "functions.send_message_to_user_async",
+    "functions.wait",
+    "list_mcp_resource_templates",
+    "list_mcp_resources",
+    "message_user__request_user_input",
+    "read_mcp_resource",
+    "view_image",
+    "write_stdin"
+  ],
   "features": [
     "api_key_cyber_access_programs",
     "api_key_model_discovery",

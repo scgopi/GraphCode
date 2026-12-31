@@ -86,6 +86,7 @@ struct NodChatFeature {
     /// The model picked together with it.
     var signInModel: String?
     var signInLevel: NodEffort?
+    var signInContext: NodContext?
     /// Another provider's model, picked in the menu that is still open.
     var pendingPick: NodPick?
     var favorites: [NodModelChoice] = []
@@ -216,6 +217,7 @@ struct NodChatFeature {
 
   /// How long a command waits for a runtime that is being started or resumed.
   static let runtimeWaitAttempts = 30
+  static let longestWait: Duration = .seconds(180)
 
   var body: some ReducerOf<Self> {
     Reduce { state, action in
@@ -501,7 +503,9 @@ extension NodChatFeature.Action {
 
 extension NodChatFeature.State {
   var model: String? {
-    chosenModel ?? transcript.options?.model ?? transcript.session?.model ?? defaultModel
+    let options = transcript.options
+    return chosenModel ?? options?.pickedModel ?? options?.model ?? transcript.session?.model
+      ?? defaultModel
   }
   var engine: NodEngine { transcript.session?.engine ?? defaultEngine }
 
@@ -614,9 +618,11 @@ extension NodChatFeature {
   }
 
   func command(_ command: NodCommand, _ state: State) -> Effect<Action> {
+    let command = command.sent(seeing: state.transcript.openAskIDs)
     let directory = state.stateDirectory
     let (hosted, added) = (state.hosted, state.filesAddedHere)
     let keep = hosted == nil ? [] : rulesToKeep(after: command, state)
+    let isKnownAgain = state.offers(NodCommand.onceByID)
     return .run { [clock] send in
       var delivered = command
       if let hosted {
@@ -629,19 +635,31 @@ extension NodChatFeature {
         }
       }
       var lastError = NodControlError.unreachable("no reply")
-      for attempt in 0..<Self.runtimeWaitAttempts {
+      let id = UUID()
+      let end = ContinuousClock.now.advanced(by: Self.longestWait)
+      for attempt in 0..<Self.runtimeWaitAttempts
+      where attempt == 0 || ContinuousClock.now < end {
         do {
           if let hosted {
             try await nodHostClient.send(hosted, delivered, keep)
           } else {
-            try await nodClient.send(directory, command)
+            try await NodControlSocket.$commandID.withValue(id) {
+              try await nodClient.send(directory, command)
+            }
           }
           await send(.commandFinished(.sent(command)))
           return
         } catch let error as NodControlError {
           // A finished loop's session may have been ended to free the machine, and a chat
           // loop has no terminal whose attach would start one: ask for it, then retry.
-          guard case .unreachable = error else {
+          switch error {
+          case .unreachable: break
+          case .unanswered where isKnownAgain: break
+          // An earlier Nod says nothing before the chat is shortened, and would do it once more.
+          case .unanswered where command == .compact:
+            await send(.commandFinished(.sent(command)))
+            return
+          case .unanswered, .rejected:
             await send(.commandFinished(.failed(command, error)))
             return
           }

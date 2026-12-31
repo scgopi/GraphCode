@@ -24,6 +24,7 @@ extension LoopWorkspaceFeature {
       let conversationID = chat.transcript.session?.conversationID
       let origin = NodFork.Origin(
         engine: chat.engine, model: chat.model, level: chat.transcript.options?.pickedLevel,
+        context: chat.transcript.options?.pickedContext,
         history: chat.transcript.upTo(place).history(goal: nil))
       let settings = nodSettings.current()
       return nodGraphEffect(state) { send in
@@ -137,9 +138,12 @@ extension LoopWorkspaceFeature {
   /// Nod is told which loops its plan became, so the chat can link to them.
   private func runAsLoops(_ plan: NodEditablePlan, _ state: State) -> Effect<Action> {
     let (node, projectPath) = (state.node, state.projectPath)
+    let context = state.nodChat.flatMap {
+      NodBrief.Context(engine: $0.engine, size: $0.pickedContext)
+    }
     return .run { [nodGraphActions, orchestratorClient] send in
       do {
-        let id = try await nodGraphActions.runAsComposite(plan, node) { command in
+        let id = try await nodGraphActions.runAsComposite(plan, node, context) { command in
           try await orchestratorClient.send(
             .graphCommand(projectPath: projectPath, command: command))
         }

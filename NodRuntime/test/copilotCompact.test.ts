@@ -13,7 +13,10 @@ function begin(calls: (Call | string)[], beforeSummary?: () => void | Promise<vo
   const engine = model.make();
   const c = chat(engine, { permission: () => "allowOnce" }, { model: "fake" });
   closing.push(model.stop, () => c.runtime.close());
-  const compact = () => c.runtime.handle({ type: "compact" });
+  const compact = async () => {
+    await c.runtime.handle({ type: "compact" });
+    await c.runtime.whenIdle();
+  };
   const last = () => JSON.stringify(model.requests.at(-1)?.messages);
   const said = () => c.of("assistantText").map(({ delta }) => delta).join("|");
   return { ...c, engine, model, compact, last, said };

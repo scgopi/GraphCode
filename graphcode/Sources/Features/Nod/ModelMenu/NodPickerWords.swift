@@ -24,6 +24,41 @@ enum NodPickerWords {
     return level.detail
   }
 
+  static let oneSize = "This model has one size"
+
+  static func context(
+    _ context: NodContext, on engine: NodEngine, longCostsMore: Bool = false, isNarrow: Bool
+  ) -> String {
+    switch (engine, context) {
+    case (.claudeAgentSDK, .short):
+      return isNarrow ? "Sums up sooner" : "Older messages are summed up sooner"
+    case (.claudeAgentSDK, .long) where longCostsMore:
+      return isNarrow ? "Costs more" : "For big projects, costs more"
+    case (.claudeAgentSDK, .long):
+      return isNarrow ? "For long chats" : "For big projects and long chats"
+    case (_, .short): return "Good for most chats"
+    case (_, .long):
+      return isNarrow ? "Uses more of your plan" : "For big projects, uses more of your plan"
+    }
+  }
+
+  /// "200K", "1M". Never more than the provider said.
+  static func size(_ tokens: Int) -> String {
+    guard tokens >= 1_000_000 else { return "\(tokens / 1000)K" }
+    let (whole, tenth) = (tokens / 1_000_000, tokens % 1_000_000 / 100_000)
+    return tenth == 0 ? "\(whole)M" : "\(whole).\(tenth)M"
+  }
+
+  static func picked(
+    _ context: NodContext, for choice: NodModelChoice, in picker: NodModelPicker
+  ) -> String {
+    let words = [
+      picker.name(of: choice), picker.level(of: choice)?.title, context.title,
+      "from \(choice.engine.title)",
+    ]
+    return words.compactMap(\.self).joined(separator: ", ")
+  }
+
   static func stillUses(_ model: String, from engine: NodEngine, isForm: Bool) -> String {
     "This \(isForm ? "loop" : "chat") still uses \(model), from \(engine.title)"
   }
@@ -43,6 +78,14 @@ enum NodPickerWords {
       guard let offer = picker.offer(of: engine) else { return engine.title }
       return "\(engine.title), \(state(of: offer, in: picker))"
     }
+  }
+
+  /// Under the cost line, when the list alone would mislead.
+  static func note(_ tab: NodModelPicker.Tab, in picker: NodModelPicker) -> String? {
+    guard case .provider(let engine) = tab, picker.isAllowed(engine), picker.isReady(engine) else {
+      return nil
+    }
+    return picker.offer(of: engine)?.note
   }
 
   static func state(of offer: NodEngineOffer, in picker: NodModelPicker) -> String {
@@ -153,6 +196,10 @@ extension NodEffort {
   }
 }
 
+extension NodContext {
+  var title: String { self == .short ? "Short" : "Long" }
+}
+
 /// A short heading, one or two sentences and at most two buttons, in place of the list.
 struct NodPickerMessage: Equatable {
   enum Action: Equatable {
@@ -182,6 +229,26 @@ struct NodPickerMessage: Equatable {
 }
 
 extension NodModelPicker {
+  struct Question: Equatable {
+    var title: String
+    var text = "Nod would sum up the older messages first. You can still read them here."
+    var yes = "Sum up and switch"
+    var keep: String
+  }
+
+  /// What stands in place of the foot while the chat is too long for a pick.
+  var question: Question? {
+    guard let change = tooLong else { return nil }
+    if case .context(let choice, let context) = change, choice == facts.inUse {
+      return Question(
+        title: "This chat is too long for \(context.title)",
+        keep: "Keep \(context == .short ? NodContext.long.title : NodContext.short.title)")
+    }
+    return Question(
+      title: "This chat is too long for \(name(of: change.choice))",
+      keep: "Keep \(name(of: facts.inUse))")
+  }
+
   /// What stands in place of the list, or over it when a plan is used up.
   var message: NodPickerMessage? {
     if isSearching { return rows.isEmpty ? noHits : nil }

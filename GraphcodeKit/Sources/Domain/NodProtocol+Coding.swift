@@ -164,6 +164,7 @@ extension NodCommand: Codable {
     case .resolveConflict: return "resolveConflict"
     case .setMode: return "setMode"
     case .setEffort: return "setEffort"
+    case .setContext: return "setContext"
     case .editQueued: return "editQueued"
     case .holdQueued: return "holdQueued"
     case .removeQueued: return "removeQueued"
@@ -198,6 +199,7 @@ extension NodCommand: Codable {
     case "resolveConflict": self = .resolveConflict(try .init(from: decoder))
     case "setMode": self = .setMode(try .init(from: decoder))
     case "setEffort": self = .setEffort(try .init(from: decoder))
+    case "setContext": self = .setContext(try .init(from: decoder))
     case "editQueued": self = .editQueued(try .init(from: decoder))
     case "holdQueued": self = .holdQueued(try .init(from: decoder))
     case "removeQueued": self = .removeQueued(try .init(from: decoder))
@@ -232,6 +234,7 @@ extension NodCommand: Codable {
     case .resolveConflict(let payload): try payload.encode(to: encoder)
     case .setMode(let payload): try payload.encode(to: encoder)
     case .setEffort(let payload): try payload.encode(to: encoder)
+    case .setContext(let payload): try payload.encode(to: encoder)
     case .editQueued(let payload): try payload.encode(to: encoder)
     case .holdQueued(let payload): try payload.encode(to: encoder)
     case .removeQueued(let payload): try payload.encode(to: encoder)
@@ -241,6 +244,32 @@ extension NodCommand: Codable {
     case .stopCommand(let payload): try payload.encode(to: encoder)
     case .signInServer(let payload): try payload.encode(to: encoder)
     case .stop, .compact, .markGoalDone, .checkGoal, .stopHelpers, .startFresh, .renew: break
+    }
+  }
+}
+
+extension NodCommand {
+  /// What a runtime names in `options.commands` that carries out a command once, however often
+  /// it is sent under the same id.
+  public static let onceByID = "commandID"
+
+  /// The command as it goes over `control.sock`.
+  public func line(id: UUID? = nil) throws -> Data {
+    var line = try NodProtocol.makeEncoder().encode(Named(command: self, id: id))
+    line.append(UInt8(ascii: "\n"))
+    return line
+  }
+
+  private struct Named: Encodable {
+    enum Key: String, CodingKey { case commandID }
+
+    let command: NodCommand
+    let id: UUID?
+
+    func encode(to encoder: Encoder) throws {
+      try command.encode(to: encoder)
+      var container = encoder.container(keyedBy: Key.self)
+      try container.encodeIfPresent(id, forKey: .commandID)
     }
   }
 }

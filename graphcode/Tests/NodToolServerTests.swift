@@ -103,6 +103,20 @@ struct NodToolServerTests {
   }
 
   @Test
+  func oneThatHungTheLastTimeSaysWhyAndCanBeStarted() {
+    var log = log()
+    log.add("toolServers", ["servers": [server("didNotStart", ["didHangLastTime": true])]])
+    #expect(
+      lines(log) == [
+        "workiq is not started, so Nod works without its tools. Did not start in 60 seconds last time."
+      ])
+    #expect(serverLines(log).map(\.isCurrent) == [true])
+    log.add("toolServers", ["servers": [server("starting")]])
+    log.add("toolServers", ["servers": [server("started")]])
+    #expect(lines(log) == ["workiq is ready. Nod can use its tools now."])
+  }
+
+  @Test
   func oneThatNeedsASignInAfterAllSaysSoInItsLine() {
     var log = log()
     for state in ["didNotStart", "starting", "needsSignIn"] {

@@ -36,6 +36,7 @@ interface Entry {
   state: NodToolServer["state"];
   pageHost?: string;
   isFetching?: boolean;
+  didHangLastTime?: boolean;
   /** Counts what the person did, so that an answer that comes too late counts for nothing. */
   step: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -63,11 +64,15 @@ export class ToolServers {
     if (status === "needs-auth") {
       this.settling.set(name, setTimeout(() => void this.settled(name), this.waits.settle));
     } else if (status === "failed" && entry?.state === "starting") {
+      entry.didHangLastTime = false;
       this.change(entry, "didNotStart");
     } else if (status === "connected" && entry) {
       this.change(entry, isAboutStarting(entry.state) ? "started" : "signedIn");
       this.entries.delete(name);
       this.options.putAway.delete(idOf(name));
+    } else if (status === "failed" && entry?.state === "didNotStart") {
+      // Copilot's own limit, after Nod's: the way to start it stays.
+      return;
     } else if ((status === "failed" || status === "disabled") && entry) {
       clearTimeout(entry.timer);
       this.entries.delete(name);
@@ -75,11 +80,17 @@ export class ToolServers {
     }
   }
 
+  /** Not started this time, and in the list when somebody next asks for it. */
+  hold(name: string): void {
+    this.entries.set(name, { name, source: { from: "unknown" }, state: "didNotStart", didHangLastTime: true, step: 0 });
+  }
+
   didNotStart(name: string): void {
     if (this.isOver) return;
     const known = this.entries.get(name);
     if (known && !isAboutStarting(known.state)) return;
     const entry: Entry = known ?? { name, source: { from: "unknown" }, state: "didNotStart", step: 0 };
+    entry.didHangLastTime = false;
     this.entries.set(name, entry);
     this.change(entry, "didNotStart");
   }
@@ -176,15 +187,30 @@ export class ToolServers {
 
   private say(): void {
     if (this.isOver) return;
+    const servers = this.list();
+    const text = JSON.stringify(servers);
+    if (text === this.said) return;
+    this.said = text;
+    this.options.report(servers);
+  }
+
+  /** What is to be said of them now; from then on only a change is reported. */
+  now(): NodToolServer[] {
+    const servers = this.isOver ? [] : this.list();
+    this.said = JSON.stringify(servers);
+    return servers;
+  }
+
+  private list(): NodToolServer[] {
     const servers: NodToolServer[] = [];
     for (const entry of this.entries.values()) {
       const id = idOf(entry.name);
-      if (this.options.putAway.has(id) && entry.state !== "signedIn") {
+      if (this.options.putAway.has(id) && entry.state !== "signedIn" && !entry.didHangLastTime) {
         if (entry.state === "needsSignIn") servers.push({ id, ...named(entry.name), state: entry.state, ...(this.canSignIn(entry) ? { isPutAway: true as const } : { isLineOnly: true as const }) });
         continue;
       }
       if (isAboutStarting(entry.state)) {
-        servers.push({ id, ...named(entry.name), state: entry.state, ...(this.options.isUnattended ? { isLineOnly: true as const } : {}) });
+        servers.push({ id, ...named(entry.name), state: entry.state, ...(entry.state === "didNotStart" && entry.didHangLastTime ? { didHangLastTime: true as const } : {}), ...(this.options.isUnattended ? { isLineOnly: true as const } : {}) });
         continue;
       }
       const host = hostOf(entry.source.url);
@@ -198,10 +224,7 @@ export class ToolServers {
         ...(this.canSignIn(entry) ? {} : { isLineOnly: true as const }),
       });
     }
-    const text = JSON.stringify(servers);
-    if (text === this.said) return;
-    this.said = text;
-    this.options.report(servers);
+    return servers;
   }
 }
 

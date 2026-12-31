@@ -9,7 +9,7 @@ import { signed } from "../src/carryOn";
 import { EditClaims } from "../src/editClaims";
 import { RpcError } from "../src/rpc";
 import { defaultSettings, type NodSettings } from "../src/settings";
-import { besidePricing, chat, folder, type Person, switching } from "./engineChat";
+import { besidePricing, chat, folder, mailAnswersNothing, type Person, switching } from "./engineChat";
 import { until } from "./fakeEngine";
 import { humanWords, inOrder, review, scriptedModel, type Step } from "./scriptedModel";
 
@@ -230,6 +230,20 @@ describe.skipIf(!fits)("the real Codex", () => {
     expect(words).toContain(`${signed("STEERED", false)}\n\n${signed("[graphcode] letter", true)}`);
     expect(c.of("turnEnded")).toHaveLength(1);
   });
+
+  test("mail of another loop answers no card", async () => {
+    const asked = codex([run(`text(await tools.message_user__request_user_input(${JSON.stringify({ questions: [{ id: "tabs", header: "Tabs", question: "Tabs?", options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] }] })}))`)]);
+    await asked.runtime.start("go");
+    await until(() => asked.of("questionAsked").length === 1, 20_000);
+    await mailAnswersNothing(asked);
+    await asked.runtime.stop();
+    const c = codex([shell("touch a", outside)], { permission: () => undefined });
+    await c.runtime.start("go");
+    await until(() => c.of("permissionAsked").length === 1, 20_000);
+    await mailAnswersNothing(c);
+    await c.runtime.stop();
+    expect([asked.has("a"), c.has("a")]).toEqual([false, false]);
+  }, 60_000);
 
   test("a message is the answer to a question, and Codex goes on with it in the same turn", async () => {
     const question = { id: "tabs", header: "Tabs", question: "Tabs?", options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] };
@@ -962,4 +976,172 @@ describe.skipIf(!fits)("the real Codex in Ask", () => {
     await c.say("again");
     expect(c.read("p.txt")).toBe("x\n");
   });
+});
+
+describe.skipIf(!fits)("the real Codex asks and goes on meanwhile", () => {
+  const colour = { title: "Which $colour?", options: ["Red", "Blue"] };
+  const asks = (...questions: object[]): Step => ({ call: "request_user_input_async", with: { questions } });
+  const sleeps: Step = { call: "sleep", namespace: "clock", with: { duration_ms: 43_200_000 } };
+  const newest = { model: "gpt-6.1-sol" };
+  const reply = (index: number, answer: string, question = "Which \\u0024colour?") =>
+    `{"answer":${JSON.stringify(answer)},"question":"${question}","questionItemId":"[\\"request_user_input_async\\",\\"call0\\",${index}]"}`;
+  const envelope = (...replies: string[]) => `<send_user_message_question_reply>\n[${replies.join(",")}]\n</send_user_message_question_reply>`;
+  const words = (c: ReturnType<typeof codex>) => withoutModel(c.model.requests.at(-1)).slice(1);
+  const isSleeping = (c: ReturnType<typeof codex>, times = 1) =>
+    until(() => c.model.requests.length > times && (c.engine as any).active?.sleeping === true, 20_000);
+  const isWaiting = (c: ReturnType<typeof codex>) => until(() => (c.engine as any).active?.waitsForAnswer === true, 20_000);
+  const pick = (c: ReturnType<typeof codex>, ...choices: string[][]) => {
+    const { askID, questions } = c.of("questionAsked").at(-1)!;
+    return c.runtime.handle({ type: "answerQuestion", askID, answers: questions.map(({ id }, i) => ({ questionID: id, choices: choices[i] ?? [] })) });
+  };
+
+  test("a card and no text; a pick wakes it and is told once, in Codex's own form", async () => {
+    const c = codex([asks(colour), sleeps, { say: "went on" }], undefined, newest);
+    await c.runtime.start("go");
+    await isSleeping(c);
+    expect(c.of("questionAsked").map(({ questions }) => questions.map(({ text, options, multiple }) => ({ text, options, multiple })))).toEqual([[{ text: "Which $colour?", options: [{ label: "Red" }, { label: "Blue" }], multiple: false }]]);
+    expect(c.of("assistantText")).toEqual([]);
+    await pick(c, ["Blue"]);
+    await c.runtime.whenIdle();
+    expect(words(c)).toEqual([envelope(reply(0, "Blue"))]);
+    expect(c.of("turnEnded").map(({ summary }) => summary)).toEqual(["went on"]);
+  }, 30_000);
+
+  test("a message is the answer and wakes it at once", async () => {
+    const c = codex([asks(colour), sleeps, { say: "went on" }], undefined, newest);
+    await c.runtime.start("go");
+    await isSleeping(c);
+    c.runtime.send("Blue, but dark", "steer");
+    await c.runtime.whenIdle();
+    expect(words(c)).toEqual([envelope(reply(0, "Blue, but dark"))]);
+    expect(c.of("questionResolved")).toMatchObject([{ inChat: true }]);
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 30_000);
+
+  test("a message wakes it when nothing was asked, also one that came just before the sleep", async () => {
+    let c: ReturnType<typeof codex>;
+    c = codex((_, index) => {
+      if (index === 0) c.runtime.send("BEFORE", "steer");
+      return index < 2 ? sleeps : { say: "went on" };
+    }, undefined, newest);
+    await c.runtime.start("go");
+    await isSleeping(c);
+    expect(words(c)).toEqual(["The human steered while you worked: BEFORE"]);
+    c.runtime.send("DURING", "steer");
+    await c.runtime.whenIdle();
+    expect(words(c)).toEqual(["The human steered while you worked: BEFORE", "The human steered while you worked: DURING"]);
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 30_000);
+
+  test("mail of another loop wakes it and answers nothing", async () => {
+    const c = codex([asks(colour), sleeps, sleeps, { say: "went on" }], undefined, newest);
+    await c.runtime.start("go");
+    await isSleeping(c);
+    c.runtime.send("[graphcode] take Red", "steer");
+    await isSleeping(c, 2);
+    expect(words(c)).toEqual([expect.stringContaining("[graphcode] take Red")]);
+    expect(words(c)[0]).not.toContain("question_reply");
+    expect(c.of("questionResolved")).toEqual([]);
+    await pick(c, ["Blue"]);
+    await c.runtime.whenIdle();
+    expect(words(c).slice(1)).toEqual([envelope(reply(0, "Blue"))]);
+    expect(c.of("questionAsked")).toHaveLength(1);
+  }, 30_000);
+
+  test("the turn stays open when Codex ends its part before the answer, and mail then answers nothing", async () => {
+    const c = codex([asks(colour), { say: "meanwhile" }, { say: "painted" }], undefined, newest);
+    await c.runtime.start("go");
+    await isWaiting(c);
+    c.runtime.send("[graphcode] take Red", "steer");
+    await Bun.sleep(300);
+    expect([c.of("questionResolved").length, c.of("turnEnded").length, c.model.requests.length]).toEqual([0, 0, 2]);
+    await pick(c, ["Blue"]);
+    await c.runtime.whenIdle();
+    expect(words(c)).toHaveLength(1);
+    expect(words(c)[0]).toContain(envelope(reply(0, "Blue")));
+    expect(words(c)[0]!.split("[graphcode] take Red")).toHaveLength(2);
+    expect(c.of("turnEnded").map(({ summary }) => summary)).toEqual(["painted"]);
+  }, 30_000);
+
+  test("several questions in one card: each answer has its place, and one that was left out is Codex's to choose", async () => {
+    const c = codex([asks(colour, { title: "How big?" }, { title: "Where?", options: ["Here"] }), sleeps, { say: "went on" }], undefined, newest);
+    await c.runtime.start("go");
+    await isSleeping(c);
+    expect(c.of("questionAsked")).toHaveLength(1);
+    await pick(c, ["Red"], ["2 m"]);
+    await c.runtime.whenIdle();
+    expect(words(c)).toEqual([`${envelope(reply(0, "Red"), reply(1, "2 m", "How big?"))}\n\n[graphcode] You asked: “Where?” The human left this to you. Take the choice you think is best, and say in your answer which one it was.`]);
+  }, 30_000);
+
+  test("nobody is there: no card, and Codex is told to choose", async () => {
+    const c = codex((request, index) => (index === 0 ? asks(colour) : JSON.stringify(request.input).includes("Nobody is here") ? { say: "went on" } : sleeps), undefined, { ...newest, loopType: "goal", unattended: true });
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(c.of("questionAsked")).toEqual([]);
+    expect(words(c).join("\n")).toContain("“Which $colour?” Nobody is here to answer.");
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 30_000);
+
+  test.each([["sleeps", sleeps, isSleeping], ["has ended its part", { say: "meanwhile" } as Step, isWaiting]] as const)("a stop while it %s closes the card, and what is said later reaches it once", async (_, step, isThere) => {
+    const c = codex([asks(colour), step, { say: "painted" }], undefined, newest);
+    await c.runtime.start("go");
+    await isThere(c);
+    await c.runtime.stop();
+    await c.runtime.whenIdle();
+    expect(c.of("questionResolved")).toMatchObject([{ stopped: true }]);
+    expect(c.of("turnEnded")).toMatchObject([{ stopped: true }]);
+    await expect(pick(c, ["Red"])).rejects.toThrow("nothing is asked");
+    await c.say("Blue");
+    expect(words(c).join("\n").split("Blue")).toHaveLength(2);
+    expect(words(c).join("\n")).not.toContain("question_reply");
+    expect([c.of("questionAsked").length, c.of("turnEnded").at(-1)!.summary]).toEqual([1, "painted"]);
+  }, 30_000);
+
+  test("a card that a restart closed does not come back, and what is said later reaches it once", async () => {
+    const c = codex([asks(colour), sleeps, { say: "painted" }], undefined, newest);
+    await c.runtime.start("go");
+    await isSleeping(c);
+    await c.runtime.close();
+    const again = chat(c.make(), {}, { cwd: c.cwd, stateDir: c.stateDir, resume: c.of("sessionStarted")[0]!.conversationID, ...newest });
+    closing.push(() => again.runtime.close());
+    await again.runtime.start();
+    await again.runtime.whenIdle();
+    expect(words(c).join("\n")).toContain("A question or permission request that was open is closed now");
+    await again.say("Blue");
+    expect(words(c).join("\n").split("Blue")).toHaveLength(2);
+    expect(again.of("questionAsked")).toEqual([]);
+  }, 30_000);
+
+  test("a change to Ask while only the answer is missing stops nothing", async () => {
+    const { settings, options } = switching("auto");
+    const c = codex([asks(colour), { say: "meanwhile" }, { say: "painted" }], undefined, { ...options, ...newest });
+    await c.runtime.start("go");
+    await isWaiting(c);
+    settings.editsInWorktree = "reviewHunks";
+    await until(() => (c.engine as any).approvals === "ask", 5000);
+    await pick(c, ["Blue"]);
+    await c.runtime.whenIdle();
+    expect(words(c)).toEqual([envelope(reply(0, "Blue"))]);
+    expect(c.of("turnEnded").map(({ summary }) => summary)).toEqual(["painted"]);
+  }, 30_000);
+
+  test("a card outlives a conversation that was full", async () => {
+    const steps: Step[] = [asks(colour), { full: true }, { say: "a summary" }, { say: "meanwhile" }, { say: "painted" }];
+    const c = codex((_, index) => steps[index] ?? { say: "painted" }, undefined, newest);
+    await c.runtime.start("go");
+    await isWaiting(c);
+    expect(c.of("questionResolved")).toEqual([]);
+    await pick(c, ["Blue"]);
+    await c.runtime.whenIdle();
+    expect(humanWords(c.model.requests.at(-1)).at(-1)).toBe(envelope(reply(0, "Blue")));
+    expect(c.of("turnEnded")).toHaveLength(1);
+  }, 30_000);
+
+  test("a card whose turn failed is closed", async () => {
+    const c = codex([asks(colour), { fail: 400 }], undefined, newest);
+    await c.runtime.start("go");
+    await c.runtime.whenIdle();
+    expect(c.of("questionResolved")).toMatchObject([{ stopped: true }]);
+    expect(c.of("failure")).toHaveLength(1);
+  }, 30_000);
 });

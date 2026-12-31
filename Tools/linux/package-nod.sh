@@ -36,13 +36,13 @@ cd "$tools/../../NodRuntime"
 bun install --frozen-lockfile --os linux --cpu "${platform#linux-}"
 # package.json's build keeps Bun from reading .env and bunfig.toml in the folder Nod starts in: the project.
 bun run build --minify --target="$target" --outfile "$stage/$name/graphcode-nod"
-cp "node_modules/@github/copilot-sdk-$platform/prebuilds/$platform/"{copilot-runtime,runtime.node} \
+cp "node_modules/@microsoft/copilot-sdk-$platform/prebuilds/$platform/"{copilot-runtime,runtime.node} \
   "$stage/$name/"
 # The runtime starts its own ripgrep for grep and glob, from this place beside itself. GitHub's
 # package for arm64 holds the x64 one too.
 rg="ripgrep/bin/$platform/rg"
 mkdir -p "$stage/$name/${rg%/*}"
-cp "node_modules/@github/copilot-sdk-$platform/$rg" "$stage/$name/$rg"
+cp "node_modules/@microsoft/copilot-sdk-$platform/$rg" "$stage/$name/$rg"
 cd - >/dev/null
 # GitHub's terms ask for this beside every copy, and the npm package has none.
 cp "$tools/licenses/copilot.txt" "$stage/$name/LICENSE-copilot.txt"

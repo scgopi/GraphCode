@@ -232,6 +232,15 @@ describe("a server that needs a sign-in", () => {
 });
 
 describe("a server that did not start", () => {
+  test("one that did not start keeps its way back when Copilot gives it up as well", () => {
+    const s = begin();
+    s.servers.didNotStart("workiq");
+    s.servers.heard("workiq", "failed");
+    expect(s.states()).toEqual(["didNotStart"]);
+    s.servers.signIn(idOf("workiq"), "start");
+    expect(s.states()).toEqual(["didNotStart", "starting"]);
+  });
+
   test("is told, and tried again on a click", async () => {
     const s = begin();
     s.servers.heard("workiq", "pending");

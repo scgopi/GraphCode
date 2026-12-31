@@ -8,6 +8,7 @@ struct NodSettingsPane: View {
   @Binding var settings: NodSettings
   @Bindable var setup: NodSetupModel
   var mcpServers: [NodMCPServer]
+  var readInstructions: @Sendable () async -> [NodInstructionFile] = NodInstructionFile.all
 
   @State private var newPattern = ""
   @State private var showsSetup = false
@@ -16,6 +17,7 @@ struct NodSettingsPane: View {
     Form {
       engineSection
       modelsSection
+      NodInstructionsSection(settings: $settings, read: readInstructions)
       permissionsSection
       allowlistSection
       spendSection
@@ -345,6 +347,7 @@ struct NodSavedStartOption: Equatable {
     var words = (model ?? NodModelCatalog.copilotModel(id: id)).displayName
     if saved.engine != settings.engine { words = "\(saved.engine.title), \(words)" }
     if let level = saved.level { words += ", \(level.title)" }
+    if let context = saved.context { words += ", \(context.title)" }
     return model == nil ? "\(words), not offered at the moment" : words
   }
 }

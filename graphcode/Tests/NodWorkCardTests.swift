@@ -237,6 +237,51 @@ struct NodPromptOfTurnTests {
 
   @MainActor
   @Test
+  func whatIsSentDuringAReviewSaysThatItWaits() {
+    var log = NodLog(startingAt: Date())
+    func waiting() -> [String] {
+      NodRowBuilder().allRows(
+        NodRowInput(transcript: log.transcript, hasAfterTurn: false, style: NodMarkdownStyle())
+      ).compactMap { row in
+        guard case .sent(let message, _, true) = row.content else { return nil }
+        return message.id
+      }
+    }
+    log.session()
+    log.user("go", id: "me1")
+    log.turn(1)
+    log.user("read", id: "me2", delivery: "steer")
+    log.tool("t1", turn: 1, tool: "Read", title: "Read a.swift")
+    log.user("before the edit is there", id: "me2b", delivery: "steer")
+    log.tool("t2", turn: 1, tool: "Edit", title: "Edit a.swift", status: nil)
+    log.tool("t3", turn: 1, tool: "Read", title: "Read, in the same step")
+    #expect(waiting() == [])
+    for id in ["h1", "h2"] {
+      log.hunk(id, turn: 1, file: "a.swift", header: "", diff: "+x", added: 1, removed: 0)
+    }
+    log.user("during", id: "me3", delivery: "steer")
+    log.add(
+      "userMessage",
+      [
+        "id": "loop1", "text": "[mail] hi", "delivery": "steer", "attachments": [],
+        "fromNodeID": UUID().uuidString,
+      ])
+    #expect(waiting() == ["me2b", "me3"])
+    log.add("hunkResolved", ["hunkID": "h1", "decision": "accept"])
+    #expect(waiting() == ["me2b", "me3"])
+    log.add("hunkResolved", ["hunkID": "h2", "decision": "accept"])
+    #expect(waiting() == [])
+    log.add("toolResult", ["callID": "t2", "status": "ok", "summary": ""])
+    log.hunk("h3", turn: 1, file: "b.swift", header: "", diff: "+y", added: 1, removed: 0)
+    #expect(waiting() == [])
+    log.user("again", id: "me4", delivery: "steer")
+    #expect(waiting() == ["me4"])
+    log.endTurn(1)
+    #expect(waiting() == [])
+  }
+
+  @MainActor
+  @Test
   func whatBeginsTheNextTurnLooksSentAndStandsFirst() {
     var log = NodLog(startingAt: Date())
     log.session(engine: "claude")
@@ -250,7 +295,7 @@ struct NodPromptOfTurnTests {
           style: NodMarkdownStyle())
       ).compactMap { row in
         switch row.content {
-        case .sent(let message, _): return "sent \(message.id)"
+        case .sent(let message, _, _): return "sent \(message.id)"
         case .queued(let message, _): return "row \(message.id)"
         default: return nil
         }
@@ -402,6 +447,33 @@ struct NodWorkTranscriptTests {
     log.endTurn(1)
     guard case .helpers(let ended) = log.transcript.turns.last?.items.first else { return }
     #expect(ended.helpers.map(\.status) == [.done, .stopped])
+  }
+
+  /// Nod can end while a message waits until the chat is shorter, and nothing of that turn was cut.
+  @Test(arguments: [true, false], [true, false])
+  func aTurnThatBeginsAgainAfterARestartIsThereOnce(hasWork: Bool, isEndLogged: Bool) {
+    var log = NodLog(startingAt: Date())
+    log.session()
+    log.user("go", id: "me1")
+    log.add("turnStarted", ["turn": 1, "origin": "user", "messageID": "me1"])
+    if hasWork { log.tool("t1", turn: 1, tool: "Read", title: "Read a.swift") }
+    if isEndLogged {
+      log.add(
+        "turnEnded",
+        [
+          "turn": 1, "filesChanged": 0, "added": 0, "removed": 0, "summary": "",
+          "stopped": true, "cut": true,
+        ])
+    }
+    log.session()
+    log.add(
+      "queueChanged",
+      ["items": [], "forPerson": [["id": "me1", "text": "go", "attachments": [], "held": false]]])
+    log.add("turnStarted", ["turn": 2, "origin": "user", "messageID": "me1"])
+    let turns = log.transcript.turns
+    #expect(turns.map(\.number) == (hasWork ? [1, 2] : [2]))
+    #expect(turns.last?.prompt?.text == "go")
+    #expect(turns.last?.isRunning == true)
   }
 
   @Test
@@ -880,5 +952,45 @@ struct NodWorkCardTests {
     #expect(state.efforts.isEmpty)
     #expect(!state.offers("checkGoal"))
     #expect(!state.offers("editQueued"))
+  }
+}
+
+extension NodWorkCardTests {
+  @Test
+  func aMessageNamesTheCardsThatWereOnScreen() async {
+    var log = NodLog.working
+    log.options()
+    let sink = CommandSink()
+    let store = makeStore(log, sink: sink)
+    func add(_ change: (inout NodLog) -> Void) async {
+      let before = log.records.count
+      change(&log)
+      await store.send(.eventsReceived(Array(log.records.dropFirst(before))))
+    }
+    func say(_ text: String) async {
+      await store.send(.draftChanged(text))
+      await store.send(.returnPressed)
+      await store.receive(\.commandFinished)
+    }
+
+    await say("before")
+    await add {
+      $0.ask("a1", subject: "make", reason: "")
+      $0.question("q1", turn: 1, [("Which?", false, ["One", "Two"])])
+      $0.conflict("c1", turn: 1)
+    }
+    await say("all")
+    await store.send(.card(.queuedSendNow("m1")))
+    await store.receive(\.commandFinished)
+    await add { $0.add("permissionResolved", ["askID": "a1", "decision": "allowOnce"]) }
+    await say("two")
+
+    #expect(
+      await sink.commands == [
+        .send(.init(text: "before", delivery: .steer, openCards: [])),
+        .send(.init(text: "all", delivery: .steer, openCards: ["a1", "q1", "c1"])),
+        .sendQueuedNow(.init(id: "m1", openCards: ["a1", "q1", "c1"])),
+        .send(.init(text: "two", delivery: .steer, openCards: ["q1", "c1"])),
+      ])
   }
 }

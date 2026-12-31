@@ -7,8 +7,9 @@ import SwiftUI
 struct NodPickerActions {
   var pick: (NodModelChoice) -> Void = { _ in }
   var pickLevel: (NodModelChoice, NodEffort) -> Void = { _, _ in }
+  var pickContext: (NodModelChoice, NodContext) -> Void = { _, _ in }
   var setFavorites: ([NodModelChoice]) -> Void = { _ in }
-  var useForNewLoops: (NodModelChoice, NodEffort?) -> Void = { _, _ in }
+  var useForNewLoops: (NodModelChoice, NodEffort?, NodContext?) -> Void = { _, _, _ in }
   var signIn: (NodEngine) -> Void = { _ in }
   var changeAccount: (NodEngine) -> Void = { _ in }
   var openPage: (URL) -> Void = { _ in }
@@ -29,7 +30,10 @@ final class NodPickerModel {
     case link(Int)
     case button(Int)
     case level
+    case context
     case newLoops
+    /// To sum up the chat, or to leave it as it is.
+    case answer(isYes: Bool)
     case tab(NodModelPicker.Tab)
   }
 
@@ -59,7 +63,17 @@ final class NodPickerModel {
     sayTab()
   }
 
-  private func sayTab() { actions.say(NodPickerWords.tab(picker.tab, in: picker)) }
+  private func sayTab() {
+    let words = [
+      NodPickerWords.tab(picker.tab, in: picker), NodPickerWords.note(picker.tab, in: picker),
+    ]
+    actions.say(words.compactMap(\.self).joined(separator: ". "))
+  }
+
+  /// The tab the menu opens on is told by the window, all but this.
+  func sayNote() {
+    if let note = NodPickerWords.note(picker.tab, in: picker) { actions.say(note) }
+  }
 
   func search(_ words: String) {
     guard words != picker.query else { return }
@@ -75,7 +89,10 @@ final class NodPickerModel {
   }
 
   private func use(_ choice: NodModelChoice, closes: Bool) {
-    if choice != picker.facts.inUse { actions.pick(choice) }
+    if choice != picker.facts.inUse {
+      if asksBefore(.model(choice)) { return }
+      actions.pick(choice)
+    }
     picker.mark(choice)
     actions.say("\(picker.title(of: choice)), from \(choice.engine.title)")
     if closes { actions.close() }
@@ -86,9 +103,49 @@ final class NodPickerModel {
       let marked = picker.marked
     else { return }
     if level != selected || picker.facts.picked == nil || marked != picker.facts.inUse {
+      if asksBefore(.level(marked, level)) { return }
       actions.pickLevel(marked, level)
     }
     if closes { actions.close() }
+  }
+
+  func pickContext(_ context: NodContext, closes: Bool) {
+    guard case .strip(_, _, let selected, true) = picker.contexts, let marked = picker.marked else {
+      return
+    }
+    if context != selected || marked != picker.facts.inUse {
+      if asksBefore(.context(marked, context)) { return }
+      useContext(marked, context)
+    }
+    if closes { actions.close() }
+  }
+
+  private func useContext(_ choice: NodModelChoice, _ context: NodContext) {
+    actions.pickContext(choice, context)
+    actions.say(NodPickerWords.picked(context, for: choice, in: picker))
+  }
+
+  // MARK: A chat that is too long
+
+  private func asksBefore(_ change: NodModelPicker.Change) -> Bool {
+    guard picker.asksBefore(change) else { return false }
+    if let question = picker.question { actions.say("\(question.title). \(question.text)") }
+    return true
+  }
+
+  func answer(isYes: Bool) {
+    guard let change = picker.tooLong else { return }
+    stop = .search
+    guard isYes else { return picker.keep() }
+    picker.mark(change.choice)
+    switch change {
+    case .model(let choice):
+      actions.pick(choice)
+      actions.say("\(picker.title(of: choice)), from \(choice.engine.title)")
+    case .level(let choice, let level): actions.pickLevel(choice, level)
+    case .context(let choice, let context): useContext(choice, context)
+    }
+    actions.close()
   }
 
   func star(_ choice: NodModelChoice) {
@@ -115,7 +172,7 @@ final class NodPickerModel {
 
   func useForNewLoops() {
     guard let marked = picker.marked, picker.foot.newLoops?.isDone == false else { return }
-    actions.useForNewLoops(marked, picker.level(of: marked))
+    actions.useForNewLoops(marked, picker.level(of: marked), picker.unusualContext(of: marked))
   }
 
   func perform(_ action: NodPickerMessage.Action) {
@@ -169,12 +226,24 @@ final class NodPickerModel {
     stops += links.indices.map(Stop.link)
     stops += (picker.message?.buttons ?? connectButtons).indices.map(Stop.button)
     if case .strip(_, _, _, true) = picker.levels { stops.append(.level) }
-    if picker.foot.newLoops?.isDone == false { stops.append(.newLoops) }
+    if case .strip(_, _, _, true) = picker.contexts { stops.append(.context) }
+    if picker.tooLong != nil {
+      stops += [.answer(isYes: true), .answer(isYes: false)]
+    } else if picker.foot.newLoops?.isDone == false {
+      stops.append(.newLoops)
+    }
     return stops + picker.tabs.map(Stop.tab)
   }
 
   /// Returns whether the key meant something here. What it does not take is typed.
   func press(_ key: Key) -> Bool {
+    let wasAsked = picker.tooLong
+    let isTaken = take(key)
+    if let asked = picker.tooLong, asked != wasAsked { stop = .answer(isYes: true) }
+    return isTaken
+  }
+
+  private func take(_ key: Key) -> Bool {
     switch key {
     case .up, .down:
       stop = .search
@@ -199,7 +268,13 @@ final class NodPickerModel {
     case .optionEnter:
       if let marked = picker.marked { star(marked) }
     case .escape:
-      if picker.query.isEmpty { actions.close() } else { search("") }
+      if picker.tooLong != nil {
+        answer(isYes: false)
+      } else if picker.query.isEmpty {
+        actions.close()
+      } else {
+        search("")
+      }
     case .command(let number):
       if let row = picker.rows.first(where: { $0.number == number }) {
         pick(row.choice, closes: true)
@@ -214,6 +289,14 @@ final class NodPickerModel {
       guard case .strip(let levels, let selected, _, true) = picker.levels else { return true }
       let here = selected.flatMap(levels.firstIndex(of:)) ?? (step > 0 ? -1 : levels.count)
       if levels.indices.contains(here + step) { pickLevel(levels[here + step], closes: false) }
+      return true
+    case .context:
+      guard case .strip(_, _, let selected, true) = picker.contexts else { return true }
+      let next: NodContext = step > 0 ? .long : .short
+      if next != selected { pickContext(next, closes: false) }
+      return true
+    case .answer:
+      stop = .answer(isYes: step < 0)
       return true
     case .tab:
       picker.stepTab(step)
@@ -240,6 +323,11 @@ final class NodPickerModel {
       if case .strip(_, let selected?, _, true) = picker.levels {
         pickLevel(selected, closes: true)
       }
+    case .context:
+      if case .strip(_, _, let selected?, true) = picker.contexts {
+        pickContext(selected, closes: true)
+      }
+    case .answer(let isYes): answer(isYes: isYes)
     case .newLoops: useForNewLoops()
     case .tab(let tab): open(tab)
     }

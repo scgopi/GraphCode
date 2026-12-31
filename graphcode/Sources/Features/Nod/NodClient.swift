@@ -64,12 +64,18 @@ struct NodEventTail: Equatable {
 }
 
 enum NodControlError: Error, Equatable, LocalizedError {
+  /// Nothing was carried out.
   case unreachable(String)
+  /// It got the command, and is still there. Nobody knows what became of it.
+  case unanswered
   case rejected(String)
 
   var errorDescription: String? {
     switch self {
     case .unreachable(let detail): return "Nod isn't running (\(detail))."
+    case .unanswered:
+      return
+        "Nod did not answer. It may have got this, so look at the chat before you send it again."
     case .rejected(let message): return message
     }
   }
@@ -79,10 +85,11 @@ enum NodControlError: Error, Equatable, LocalizedError {
 /// both ways so a wedged runtime fails the send instead of hanging the pane.
 enum NodControlSocket {
   static let timeoutSeconds = 5
+  /// Stays the same while one command is tried again, so that Nod carries it out once.
+  @TaskLocal static var commandID: UUID?
 
-  static func send(_ command: NodCommand, to socketPath: String) throws {
-    var line = try NodProtocol.makeEncoder().encode(command)
-    line.append(UInt8(ascii: "\n"))
+  static func send(_ command: NodCommand, id: UUID? = nil, to socketPath: String) throws {
+    let line = try command.line(id: id)
     let fd = try connected(to: socketPath)
     defer { close(fd) }
 
@@ -93,6 +100,7 @@ enum NodControlSocket {
     var buffer = [UInt8](repeating: 0, count: 1024)
     while !reply.contains(UInt8(ascii: "\n")) {
       let count = read(fd, &buffer, buffer.count)
+      if count < 0, errno == EAGAIN || errno == EWOULDBLOCK { throw NodControlError.unanswered }
       guard count > 0 else { break }
       reply.append(contentsOf: buffer[0..<count])
     }
@@ -169,11 +177,12 @@ extension NodClient: DependencyKey {
     },
     send: { directory, command in
       let path = directory.appendingPathComponent("control.sock").path
+      let id = NodControlSocket.commandID
       try await Task.detached(priority: .userInitiated) {
         do {
-          try NodControlSocket.send(command, to: path)
+          try NodControlSocket.send(command, id: id, to: path)
         } catch NodControlError.unreachable where NodRenewal.waitForHandOver(at: path) {
-          try NodControlSocket.send(command, to: path)
+          try NodControlSocket.send(command, id: id, to: path)
         }
       }.value
     },
@@ -227,28 +236,27 @@ struct NodSettingsClient: Sendable {
   /// Whether this engine has a key or a login to use.
   var isSignedIn: @Sendable (NodEngine) async -> Bool = { _ in true }
   /// The service one chat goes on with, whatever Settings says for the others.
-  var chooseEngine:
-    @Sendable (_ engine: NodEngine, _ model: String?, _ level: NodEffort?, _ stateDirectory: URL)
-      async throws -> Void = {
-        engine, model, level, directory in
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data(engine.rawValue.utf8)
-          .write(to: directory.appendingPathComponent("engine"), options: .atomic)
-        for (name, words) in [("engine-model", model), ("engine-level", level?.rawValue)] {
-          let chosen = directory.appendingPathComponent(name)
-          if let words {
-            try Data(words.utf8).write(to: chosen, options: .atomic)
-          } else {
-            try? FileManager.default.removeItem(at: chosen)
-          }
-        }
+  var chooseEngine: @Sendable (_ pick: NodPick, _ stateDirectory: URL) async throws -> Void = {
+    pick, directory in
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try Data(pick.engine.rawValue.utf8)
+      .write(to: directory.appendingPathComponent("engine"), options: .atomic)
+    for (name, words) in [
+      ("engine-model", pick.model), ("engine-level", pick.level?.rawValue),
+      ("engine-context", pick.context?.rawValue),
+    ] {
+      let chosen = directory.appendingPathComponent(name)
+      if let words {
+        try Data(words.utf8).write(to: chosen, options: .atomic)
+      } else {
+        try? FileManager.default.removeItem(at: chosen)
       }
+    }
+  }
   /// A pick starts later loops only while nobody chose a default (`NodSettings.start`).
   var rememberPick: @Sendable (NodPick) async -> Void = { _ in }
   /// "Use for new chats".
-  var setDefault:
-    @Sendable (_ engine: NodEngine, _ model: String, _ level: NodEffort?, _ loopType: LoopType)
-      async -> Void = { _, _, _, _ in }
+  var setDefault: @Sendable (NodPick, LoopType) async -> Void = { _, _ in }
   /// What the model menu lists: at once as it was last known, then as it is.
   var engineOffers: @Sendable () -> AsyncStream<[NodEngineOffer]> = { AsyncStream { $0.finish() } }
   var favorites: @Sendable () -> [NodModelChoice] = { [] }
@@ -277,10 +285,9 @@ extension NodSettingsClient: DependencyKey {
           pick.model, level: pick.level, on: pick.engine)
       }
     },
-    setDefault: { engine, model, level, loopType in
+    setDefault: { pick, loopType in
       await MainActor.run {
-        SettingsModel.shared.settings.nod.setDefault(
-          model, level: level, on: engine, for: loopType)
+        SettingsModel.shared.settings.nod.setSaved(pick, for: loopType)
       }
     },
     engineOffers: { NodEngineOffers.all() },

@@ -168,7 +168,7 @@ test("on a host Copilot starts again with what the shell said later, still witho
   const seen: (Record<string, string | undefined> | undefined)[] = [];
   const session = { sessionId: "s", on: () => () => {}, disconnect: async () => {}, getEvents: async () => [], rpc: {} };
   const client = { start: async () => {}, stop: async () => {}, createSession: async () => session, resumeSession: async () => session, rpc: { mcp: { config: { list: async () => ({ servers: {} }) }, discover: async () => ({ servers: [] }) } } };
-  const engine = new CopilotEngine({ env: () => hostCopilotEnvironment(), client: (options) => (seen.push(options.env as never), client as never) });
+  const engine = new CopilotEngine({ env: () => hostCopilotEnvironment(), client: (options) => (seen.push((options.runtime as { env?: never }).env), client as never) });
   await engine.start({ cwd: folder() });
   process.env.SAID_LATER = "from the shell";
   const token = process.env.GH_TOKEN;
@@ -182,7 +182,7 @@ test("on a host Copilot starts again with what the shell said later, still witho
 test.each(["written in", "resumed", "copied"])("a Copilot chat that was %s is never swapped for an empty one", async (kind) => {
   let isBroken = false;
   const made: string[] = [];
-  const session = { sessionId: "old", on: () => () => {}, disconnect: async () => {}, getEvents: async () => [], send: async () => {}, rpc: {} };
+  const session = { sessionId: "old", on: () => () => {}, disconnect: async () => {}, getEvents: async () => [], send: async () => {}, rpc: { mcp: { moveLoadingToBackground: async () => {} } } };
   const client = { start: async () => {}, stop: async () => {}, createSession: async () => (made.push("new"), session), resumeSession: async (id: string) => { if (isBroken) throw new Error("busy"); made.push(id); return session; }, rpc: { sessions: { fork: async () => ({ sessionId: "old" }) }, mcp: { config: { list: async () => ({ servers: {} }) }, discover: async () => ({ servers: [] }) } } };
   const engine = new CopilotEngine({ client: () => client as never });
   await engine.start({ cwd: folder(), ...(kind === "resumed" ? { resume: "old" } : kind === "copied" ? { forkFrom: "main" } : {}) });

@@ -142,7 +142,7 @@ extension NodRow {
     case .prose(let text): return [text.string]
     case .code(let code): return [code.text.string]
     case .table(let table): return table.searchTexts
-    case .prompt(_, _, let text, _, _), .sent(_, let text):
+    case .prompt(_, _, let text, _, _), .sent(_, let text, _):
       return text.blocks.flatMap(\.searchTexts)
     case .step(let step, _, _):
       return step.searchTexts()
