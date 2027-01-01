@@ -145,7 +145,7 @@ export type NodEvent =
       by?: "provider";
     }
   | { type: "goalCheck"; turn: number; evaluatorModel: string; clauses: NodGoalClause[]; met: boolean }
-  | { type: "turnEnded"; turn: number; filesChanged: number; added: number; removed: number; summary?: string; stopped?: boolean; cut?: boolean; mark?: string; endMark?: string }
+  | { type: "turnEnded"; turn: number; filesChanged: number; added: number; removed: number; summary?: string; stopped?: boolean; cut?: boolean; goesOn?: string[]; mark?: string; endMark?: string }
   /** These turns are no longer part of the conversation: the message that began them was sent again. */
   | { type: "rewound"; fromTurn: number; throughTurn: number }
   | {
@@ -248,7 +248,8 @@ export type NodCommand =
   | { type: "sendDraft"; draftID: string; text: string }
   | { type: "compact" }
   | { type: "setModel"; model: string }
-  | { type: "markGoalDone" }
+  | { type: "markGoalDone"; goal?: string; by?: string }
+  | { type: "setGoal"; goal: string }
   | { type: "checkGoal" }
   | { type: "answerQuestion"; askID: string; answers: NodAnswer[] }
   | { type: "resolveConflict"; askID: string; decision: NodConflictDecision }
@@ -294,7 +295,7 @@ export type NodSignInStep = "begin" | "open" | "putAway" | "start";
 export const ADDED_COMMANDS: (NodCommand["type"] | "commandID")[] = [
   "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort", "setContext",
   "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits", "stopCommand",
-  "startFresh", "forgetPermission", "signInServer", "renew",
+  "startFresh", "forgetPermission", "signInServer", "renew", "setGoal",
   // No command: this Nod carries out one that is sent again under the same `commandID` only once.
   "commandID",
 ];
@@ -367,12 +368,22 @@ export function parseCommand(line: string): NodCommand {
     }
     case "stop":
     case "compact":
-    case "markGoalDone":
     case "checkGoal":
     case "stopHelpers":
     case "startFresh":
     case "renew":
       return { type: o.type };
+    case "markGoalDone": {
+      const goal = optStr("goal");
+      const by = optStr("by");
+      return {
+        type: "markGoalDone",
+        ...(goal !== undefined ? { goal } : {}),
+        ...(by !== undefined ? { by } : {}),
+      };
+    }
+    case "setGoal":
+      return { type: "setGoal", goal: str("goal") };
     case "stopCommand":
       return { type: "stopCommand", callID: str("callID") };
     case "undoEdits":

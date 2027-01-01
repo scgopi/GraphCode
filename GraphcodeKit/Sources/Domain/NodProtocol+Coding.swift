@@ -157,7 +157,8 @@ extension NodCommand: Codable {
     case .sendDraft: return "sendDraft"
     case .compact: return "compact"
     case .setModel: return "setModel"
-    case .markGoalDone: return "markGoalDone"
+    case .markGoalDone, .markGoalDoneFor: return "markGoalDone"
+    case .setGoal: return "setGoal"
     case .checkGoal: return "checkGoal"
     case .stopHelpers: return "stopHelpers"
     case .answerQuestion: return "answerQuestion"
@@ -192,7 +193,15 @@ extension NodCommand: Codable {
     case "sendDraft": self = .sendDraft(try .init(from: decoder))
     case "compact": self = .compact
     case "setModel": self = .setModel(try .init(from: decoder))
-    case "markGoalDone": self = .markGoalDone
+    case "markGoalDone":
+      if let payload = try? MarkGoalDone(from: decoder),
+        payload.goal != nil || payload.by != nil
+      {
+        self = .markGoalDoneFor(payload)
+      } else {
+        self = .markGoalDone
+      }
+    case "setGoal": self = .setGoal(try .init(from: decoder))
     case "checkGoal": self = .checkGoal
     case "stopHelpers": self = .stopHelpers
     case "answerQuestion": self = .answerQuestion(try .init(from: decoder))
@@ -243,6 +252,8 @@ extension NodCommand: Codable {
     case .undoEdits(let payload): try payload.encode(to: encoder)
     case .stopCommand(let payload): try payload.encode(to: encoder)
     case .signInServer(let payload): try payload.encode(to: encoder)
+    case .markGoalDoneFor(let payload): try payload.encode(to: encoder)
+    case .setGoal(let payload): try payload.encode(to: encoder)
     case .stop, .compact, .markGoalDone, .checkGoal, .stopHelpers, .startFresh, .renew: break
     }
   }

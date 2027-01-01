@@ -578,10 +578,19 @@ extension NodRowBuilder {
       if case .hunk(let card) = item { return card.decision } else { return nil }
     }
     if !turn.wasCut, !decisions.isEmpty, decisions.allSatisfy({ $0 == .reject }) {
-      return words + ". Its edits were undone."
+      words += ". Its edits were undone"
+    } else if let files = turn.ended?.filesChanged, files > 0 {
+      words += ". Edits to \(files) file\(files == 1 ? "" : "s") were kept"
     }
-    guard let files = turn.ended?.filesChanged, files > 0 else { return words + "." }
-    return words + ". Edits to \(files) file\(files == 1 ? "" : "s") were kept."
+    return words + "." + goesOn(turn.ended?.goesOn ?? [])
+  }
+
+  private static func goesOn(_ commands: [String]) -> String {
+    switch commands.count {
+    case 0: return ""
+    case 1: return " “\(commands[0])” goes on running."
+    default: return " \(commands.count) commands go on running."
+    }
   }
 
   private static func foldable(_ rows: [NodRow]) -> Set<String> {

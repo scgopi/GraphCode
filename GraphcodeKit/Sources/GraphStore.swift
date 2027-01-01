@@ -120,6 +120,8 @@ public actor GraphStore {
   private let onCaptureScript: (@Sendable (ShellPredicate) async -> String?)?
   private let onReadUsage: (@Sendable (LoopNode, String?) async -> UsageSample?)?
   private let onReadGoalVerdict: (@Sendable (LoopNode, String?) async -> GoalVerdict?)?
+  private let onNodGoalDone: (@Sendable (LoopNode, String?) async -> Void)?
+  private let onNodGoalChanged: (@Sendable (LoopNode, String?) async -> Void)?
   private let onEndSession: (@Sendable (LoopNode, String?) async -> Bool)?
   private let onAttachedClients: (@Sendable (LoopNode, String?) async -> Int?)?
   private let onRestsAtPrompt: (@Sendable (LoopNode, String?) async -> Bool)?
@@ -409,9 +411,15 @@ public actor GraphStore {
     followUpBackoffStep
   }
 
+  private func hasWaitingFollowUp(where predicate: (PendingFollowUp) -> Bool) -> Bool {
+    pendingFollowUps.contains(where: predicate)
+      || drainBatch.contains(where: predicate)
+      || drainDeferred.contains(where: predicate)
+      || drainInFlight.map(predicate) == true
+  }
+
   private var hasWaitingFollowUps: Bool {
-    !pendingFollowUps.isEmpty || !drainBatch.isEmpty || !drainDeferred.isEmpty
-      || drainInFlight != nil
+    hasWaitingFollowUp { _ in true }
   }
 
   static func followUpPollBaseInterval(forProjectPath path: String) -> Duration {
@@ -501,6 +509,7 @@ public actor GraphStore {
   /// the PTY directly and lets an exited session fail the send harmlessly.
   private var pendingResolutionNudges: [(nodeID: UUID, text: String)] = []
   private var resolvedSessionEnders: [UUID: Task<Void, Never>] = [:]
+  private var nodGoalNotifications: [UUID: Task<Void, Never>] = [:]
   /// Finished loops whose session was quiet once. Typing a message takes a loop out again: its
   /// agent may not have the message, or may not have logged it, when the next reading is made.
   private var sessionEndCandidates: Set<UUID> = []
@@ -561,6 +570,8 @@ public actor GraphStore {
     onReadCurrentSessionTitle: (@Sendable (LoopNode, String?) -> String?)? = nil,
     onReadPresence: (@Sendable (LoopNode, String?) async -> PresenceReading)? = nil,
     onReadGoalVerdict: (@Sendable (LoopNode, String?) async -> GoalVerdict?)? = nil,
+    onNodGoalDone: (@Sendable (LoopNode, String?) async -> Void)? = nil,
+    onNodGoalChanged: (@Sendable (LoopNode, String?) async -> Void)? = nil,
     onSessionAlive: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
     onSessionLiveness: (@Sendable (LoopNode, String?) async -> SessionLiveness)? = nil,
     onEndSession: (@Sendable (LoopNode, String?) async -> Bool)? = nil,
@@ -652,6 +663,8 @@ public actor GraphStore {
     self.onReadCurrentSessionTitle = onReadCurrentSessionTitle
     self.onReadPresence = onReadPresence
     self.onReadGoalVerdict = onReadGoalVerdict
+    self.onNodGoalDone = onNodGoalDone
+    self.onNodGoalChanged = onNodGoalChanged
     self.onEndSession = onEndSession
     self.onAttachedClients = onAttachedClients
     self.onRestsAtPrompt = onRestsAtPrompt
@@ -3080,6 +3093,15 @@ public actor GraphStore {
       goalFollowUps.updateValue(nil, forKey: nodeID)
     }
     graph.nodes[id: nodeID] = node
+    if node.loopType == .goalBased, update.goalSummary != nil, node.backend == .nod,
+      !isRemoteProject, let onNodGoalChanged
+    {
+      let updatedNode = node
+      let projectPath = effectPath
+      notifyNodGoal(nodeID) {
+        await onNodGoalChanged(updatedNode, projectPath)
+      }
+    }
 
     // Re-arm rather than patch: `armGoalPoller` replaces any existing poller, and an
     // update that removed both the predicate and the stall bound must also stop the
@@ -3229,6 +3251,15 @@ public actor GraphStore {
       resolvedSessionEnders.removeValue(forKey: nodeID)?.cancel()
     }
     graph.nodes[id: nodeID] = node
+    if node.loopType == .goalBased, node.backend == .nod, !isRemoteProject,
+      let onNodGoalChanged
+    {
+      let promotedNode = node
+      let projectPath = effectPath
+      notifyNodGoal(nodeID) {
+        await onNodGoalChanged(promotedNode, projectPath)
+      }
+    }
     // Attributed the way `updateNode` attributes: the promoter's title when the command
     // came from inside a loop, "a human" otherwise — except a self-promotion, which is
     // worth naming as what it is rather than as a peer that happens to share the id.
@@ -3297,6 +3328,9 @@ public actor GraphStore {
   /// a fresh launch already opens with the new shape's prompt.
   private func deliverRetype(_ nodeID: UUID, messages: [String]) async {
     guard let node = graph.nodes[id: nodeID] else { return }
+    if node.loopType == .goalBased, let pending = nodGoalNotifications[nodeID] {
+      await pending.value
+    }
     let stillCurrent = { [self] in graph.nodes[id: nodeID]?.loopType == node.loopType }
     var remaining = messages[...]
     var known = await sessionLiveness(of: node)
@@ -3381,7 +3415,7 @@ public actor GraphStore {
       return
     }
     if let waiting = goalFollowUps[nodeID] {
-      guard let followUpID = waiting, !pendingFollowUps.contains(where: { $0.id == followUpID })
+      guard let followUpID = waiting, !hasWaitingFollowUp(where: { $0.id == followUpID })
       else {
         announceError(
           "done refused: \(node.title)'s new goal has not reached its session yet — "
@@ -3472,6 +3506,7 @@ public actor GraphStore {
   /// follow-up; an ended one is brought back first — a resumed conversation still needs the
   /// goal typed in, while a fresh launch already opens with it.
   private func deliverReopenedGoal(_ nodeID: UUID, prompt: String) async {
+    if let pending = nodGoalNotifications[nodeID] { await pending.value }
     guard let node = graph.nodes[id: nodeID], !node.isResolved else {
       goalFollowUps.removeValue(forKey: nodeID)
       return
@@ -4427,6 +4462,15 @@ public actor GraphStore {
     setNodeState(nodeID, succeeded ? .succeeded : .failed)
     graph.nodes[id: nodeID]?.resolution = LoopResolution(basis: basis, detail: detail)
     cancelGoalPoller(nodeID)
+    if succeeded, basis != .nativeGoal, node.backend == .nod, node.loopType == .goalBased,
+      !isRemoteProject, let onNodGoalDone
+    {
+      let resolvedNode = graph.nodes[id: nodeID] ?? node
+      let projectPath = effectPath
+      notifyNodGoal(nodeID) {
+        await onNodGoalDone(resolvedNode, projectPath)
+      }
+    }
     recordMemory(nodeID, "resolved: \(succeeded ? "succeeded" : "failed") — \(reason)")
     // Two asks ride resolution, in one interruption. Skill distillation: a goal loop
     // that just succeeded is the one agent holding a proven method in context, and
@@ -4445,6 +4489,25 @@ public actor GraphStore {
     }
     fireOutgoingEdges(from: nodeID, sourceSucceeded: succeeded)
     if sessionMayStillBeLive { scheduleSessionEnd(nodeID) }
+  }
+
+  private func notifyNodGoal(
+    _ nodeID: UUID, _ body: @escaping @Sendable () async -> Void
+  ) {
+    let previous = nodGoalNotifications[nodeID]
+    nodGoalNotifications[nodeID] = Task {
+      await previous?.value
+      await body()
+    }
+  }
+
+  public func finishNodGoalNotifications() async {
+    while true {
+      let pending = Array(nodGoalNotifications.values)
+      guard !pending.isEmpty else { return }
+      nodGoalNotifications.removeAll()
+      for task in pending { await task.value }
+    }
   }
 
   /// The Phase 3 half of docs/07-roadmap.md's "automatic edge evaluation and firing":

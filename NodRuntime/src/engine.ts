@@ -167,6 +167,8 @@ export interface TurnResult {
   lastMessage: string;
   failure?: EngineFailure;
   interrupted?: boolean;
+  /** Commands in the background that go on after a Stop. */
+  goesOn?: string[];
   /** With `contextFull`: the engine went on to a smaller size, and the chat fits it as it is. */
   fits?: boolean;
 }
@@ -226,6 +228,8 @@ export interface Engine {
   isOwnNote?(path: string): boolean;
   /** Set by the runtime: something the person has to know that no turn is there to say. */
   onProblem?: (message: string) => void;
+  /** Whether this program of the engine still runs what an earlier turn began. */
+  leftRunning?: (pid: number, serversBegan?: number[]) => Promise<boolean>;
   /** What this session goes on without, in words for the person. */
   readonly startedWithout?: string;
   /** Set by the runtime: the tool servers that are on their way or need a sign-in. */
@@ -252,7 +256,8 @@ export interface Engine {
   restart(): Promise<EngineSession>;
   /** Starts the program again between two turns, in the same conversation, as this process has other variables now. Returns the session when it is another one. */
   renew?(servers: McpMount["servers"]): Promise<EngineSession | undefined>;
-  interrupt(): Promise<void>;
+  /** When the chat closes there is less time for it: Nod itself ends soon after. */
+  interrupt(isClosing?: boolean): Promise<void>;
   /** Something for the running turn is there now. For an engine that can wait with no step at work, after which it would ask. */
   steerCame?(): void;
   setModel(model: string): Promise<void>;

@@ -116,7 +116,7 @@ Every line carries `v`, `seq` (strictly increasing from 1) and `at`.
 | `permissionForgotten` | `kind`, `subject` | an `alwaysAllow` for this was taken back |
 | `permissionDecided` | `kind`, `subject`, `decision` (`allow` `deny`), `reason` | auto mode answered instead of a human; nothing waits on it. For `messageLoop`, `subject` names who it was sent to |
 | `goalCheck` | `turn`, `evaluatorModel`, `clauses[{text, met, evidence?}]`, `met` | run each time Nod tries to stop |
-| `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?`, `stopped?`, `cut?`, `mark?`, `endMark?` | `stopped` is true when a `stop` command ended the turn. With `cut` nobody stopped it: the runtime was ended in the middle of it. One that is killed writes no `turnEnded` at all. `mark` is where the engine can go back to just before the turn, `endMark` just after it; without a `mark` the turn's message cannot be sent again |
+| `turnEnded` | `turn`, `filesChanged`, `added`, `removed`, `summary?`, `stopped?`, `cut?`, `goesOn?`, `mark?`, `endMark?` | `stopped` is true when a `stop` command ended the turn. `goesOn` names commands in the background that still run after it. With `cut` nobody stopped it: the runtime was ended in the middle of it. One that is killed writes no `turnEnded` at all. `mark` is where the engine can go back to just before the turn, `endMark` just after it; without a `mark` the turn's message cannot be sent again |
 | `usage` | `inputTokens`, `outputTokens`, `costUSD?`, `premiumRequests?`, `contextUsed` (0…1), `contextNeeds?`, `planLeft?` | running totals for the run, so the newest one is the answer. `contextNeeds` is the smallest context, in tokens, that this chat still fits in as it is; it comes only from a provider whose person can pick a size. `planLeft` is a list of `{window: "fiveHours"\|"week", left (0…1), resetsAt?}`: what is left of the plan the person signed in with |
 | `planProposed` | `planID`, `title`, `steps[{id, text, files[], size?, editedByHuman, doneCheck}]`, `version?`, `changes[]?` | the loop is in Needs you until `planResolved` or the next `turnStarted`. `version` and `changes` (what is different, one line each) are there from the second version on. `files` are repository-relative, so Run as Composite can group steps by area; `doneCheck` (absent = false) marks the step that verifies the others |
 | `planResolved` | `planID`, `mode` (`here`/`composite`), `steps`, `loops?`, `nodeID?` | the answer to `runPlan`; `nodeID` is the composite that runs it |
@@ -163,7 +163,8 @@ names `commandID` in `options.commands`; to an earlier one nothing is sent again
 | `sendDraft` | `draftID`, `text` |
 | `compact` | shortens the chat now, or after the turn at work. Answered at once; `compacted` says that it is done, a `failure` that it could not be. What is sent meanwhile begins its turn, and reaches the agent afterwards |
 | `setModel` | `model` |
-| `markGoalDone` | |
+| `markGoalDone` | `goal?`, `by?` (`person` `loop` `predicate`); when `goal` is present, ignored if it does not match the current goal; ignored if the goal is already met |
+| `setGoal` | `goal`; replaces the loop's goal and switches goal checking back on |
 | `checkGoal` | judges the goal now; an error while a turn runs |
 | `answerQuestion` | `askID`, `answers[]`; none leaves it to Nod |
 | `resolveConflict` | `askID`, `decision` |

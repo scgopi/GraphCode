@@ -15,7 +15,7 @@ private struct CommandSender: DaemonConnection {
 
 /// A loop that works on its own comes back when its session was killed hard, with no person
 /// and no message, and not for ever.
-@Suite
+@Suite(NodIsInstalled())
 struct CrashedLoopTests {
   private typealias Machine = RebootRecoveryTests.Machine
 
@@ -69,16 +69,18 @@ struct CrashedLoopTests {
 
   private static let loops = [
     LoopNode(
-      title: "Goal", loopType: .goalBased, goal: GoalSpec(summary: "Ship it"), state: .running),
+      title: "Goal", loopType: .goalBased, goal: GoalSpec(summary: "Ship it"),
+      backend: .nod, state: .running),
     LoopNode(
-      title: "Timed", loopType: .timeBased, firstInstruction: "/loop 1h check", state: .running),
+      title: "Timed", loopType: .timeBased, firstInstruction: "/loop 1h check",
+      backend: .nod, state: .running),
   ]
 
   @Test(arguments: [CLISessionBackendKind.claudeCode, .nod])
   func anUnattendedLoopComesBackAfterACrash(backend: CLISessionBackendKind) async throws {
-    // A loop whose program is not installed is stopped when its project is opened.
-    try await NodRuntimeLocator.$rampHere.withValue(true) {
-      try await NodRuntimeLocator.$binaryHere.withValue(URL(fileURLWithPath: "/usr/bin/true")) {
+    // This shell finds every program, so Claude Code counts as installed too.
+    try await RemoteDaemons.$servingOverride.withValue(true) {
+      try await ZshLocator.$pathOverrideForTesting.withValue("/usr/bin/true") {
         for var loop in Self.loops {
           loop.backend = backend
           let rig = try await Rig(loop)
@@ -160,7 +162,7 @@ struct CrashedLoopTests {
   @Test(arguments: [LoopState.stopped, .succeeded, .running])
   func aNewSessionNobodyWaitsForStaysClosed(state: LoopState) async throws {
     var loop = Self.loops[0]
-    if state == .running { loop = LoopNode(title: "Main", loopType: .sketch) }
+    if state == .running { loop = LoopNode(title: "Main", loopType: .sketch, backend: .nod) }
     loop.state = state
     let rig = try await Rig(loop, isNew: true)
     await rig.start()
@@ -220,7 +222,8 @@ struct CrashedLoopTests {
 
   @Test
   func anAttendedLoopWaitsForItsPersonOrAMessage() async throws {
-    let rig = try await Rig(LoopNode(title: "Main", loopType: .sketch, state: .running))
+    let rig = try await Rig(
+      LoopNode(title: "Main", loopType: .sketch, backend: .nod, state: .running))
     await rig.crash()
     await rig.pass(after: 600)
     #expect(rig.starts == 0)

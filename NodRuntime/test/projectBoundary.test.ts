@@ -188,6 +188,7 @@ test("Copilot loads no hook files, and refuses a request of a kind it does not k
   expect(configs.map((config) => config.hooks?.enableRepositoryHooks)).toEqual([false, false, false, false]);
 
   const asked = askedOf((callbacks) => void one.runTurn("go", [], callbacks));
+  (one as any).onEvent({ type: "user.message", data: { content: "go" } });
   const request = (kind: string) => configs[1]!.permissions!.onRequest!({ kind, toolName: "other" } as never, { sessionId: "s" } as never);
   for (const kind of ["something-new", "custom-tool"]) expect(await request(kind)).toMatchObject({ kind: "reject" });
   expect(asked).toEqual([]);

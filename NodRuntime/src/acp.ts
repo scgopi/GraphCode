@@ -32,7 +32,6 @@ export interface AcpTurn {
 
 /** An engine that speaks the Agent Client Protocol: turns, steps and stopping. What asks for approval is up to each. */
 export abstract class AcpEngine extends InstalledEngine {
-  protected rpc?: RpcChild;
   protected session = "";
   protected active?: AcpTurn;
   private finishing?: (result: TurnResult) => void;
@@ -137,7 +136,8 @@ export abstract class AcpEngine extends InstalledEngine {
     }
   }
 
-  async interrupt(): Promise<void> {
+  async interrupt(isClosing = false): Promise<void> {
+    if (isClosing) this.limitClosing();
     const turn = this.active;
     const { rpc } = this;
     if (!turn || !rpc || turn.isInterrupted) return;

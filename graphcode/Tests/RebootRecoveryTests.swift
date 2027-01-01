@@ -5,7 +5,7 @@ import Testing
 @testable import GraphcodeKit
 
 /// What a reboot of this Mac ends, `graphcoded` brings back — with no app attached.
-@Suite
+@Suite(NodIsInstalled())
 struct RebootRecoveryTests {
   struct Launch: Equatable {
     let id: UUID
@@ -91,15 +91,16 @@ struct RebootRecoveryTests {
 
   private func goal(_ title: String, state: LoopState = .running) -> LoopNode {
     LoopNode(
-      title: title, loopType: .goalBased, goal: GoalSpec(summary: "Ship it"), state: state)
+      title: title, loopType: .goalBased, goal: GoalSpec(summary: "Ship it"),
+      backend: .nod, state: state)
   }
 
   @Test
   func aRebootBringsBackEveryLiveLoopWithNoClientConnected() async throws {
-    let main = LoopNode(title: "Main", loopType: .sketch)
-    let turn = LoopNode(title: "Turn", loopType: .turnBased)
+    let main = LoopNode(title: "Main", loopType: .sketch, backend: .nod)
+    let turn = LoopNode(title: "Turn", loopType: .turnBased, backend: .nod)
     let work = goal("Goal")
-    let closed = LoopNode(title: "Closed last month", loopType: .sketch)
+    let closed = LoopNode(title: "Closed last month", loopType: .sketch, backend: .nod)
     let machine = try Machine(nodes: [main, turn, work, closed])
 
     machine.alive.setValue([main.id, turn.id, work.id])
@@ -116,7 +117,7 @@ struct RebootRecoveryTests {
 
   @Test
   func aDaemonRestartWithinOneBootRelaunchesNoAttendedLoop() async throws {
-    let main = LoopNode(title: "Main", loopType: .sketch)
+    let main = LoopNode(title: "Main", loopType: .sketch, backend: .nod)
     let machine = try Machine(nodes: [main])
     machine.alive.setValue([main.id])
     await machine.boot("one").recoverSessions()
@@ -156,7 +157,7 @@ struct RebootRecoveryTests {
 
   @Test
   func aProjectOnAVolumeThatMountsLateIsRestoredWhenItAppears() async throws {
-    let main = LoopNode(title: "Main", loopType: .sketch)
+    let main = LoopNode(title: "Main", loopType: .sketch, backend: .nod)
     let machine = try Machine(nodes: [main])
     machine.alive.setValue([main.id])
     await machine.boot("one").recoverSessions()
@@ -186,7 +187,7 @@ struct RebootRecoveryTests {
 
   @Test
   func anAttendedLoopWithNothingToResumeIsNotTriedAgain() async throws {
-    let main = LoopNode(title: "Main", loopType: .sketch)
+    let main = LoopNode(title: "Main", loopType: .sketch, backend: .nod)
     let machine = try Machine(nodes: [main])
     machine.alive.setValue([main.id])
     await machine.boot("one").recoverSessions()
@@ -409,5 +410,20 @@ struct RebootRecoveryTests {
     #expect(
       !ZmxSessionLauncher.isDirectoryMissing(
         forNode: node, projectPath: LoopGraphScope.globalPath))
+  }
+}
+
+/// A loop whose program is not installed is stopped, and a computer that tests may have none.
+struct NodIsInstalled: SuiteTrait, TestTrait, TestScoping {
+  let isRecursive = true
+
+  func provideScope(
+    for test: Test, testCase: Test.Case?, performing body: @Sendable () async throws -> Void
+  ) async throws {
+    try await NodRuntimeLocator.$rampHere.withValue(true) {
+      try await NodRuntimeLocator.$binaryHere.withValue(URL(fileURLWithPath: "/usr/bin/true")) {
+        try await body()
+      }
+    }
   }
 }

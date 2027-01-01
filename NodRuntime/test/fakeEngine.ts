@@ -27,7 +27,7 @@ export class FakeEngine implements Engine {
 
   constructor(
     private scripts: TurnScript[] = [],
-    private answers: ((prompt: string) => string)[] = [],
+    private answers: ((prompt: string) => Promise<string> | string)[] = [],
     readonly kind: NodEngineKind = "claude",
   ) {}
 
@@ -35,7 +35,7 @@ export class FakeEngine implements Engine {
     this.scripts.push(script);
   }
 
-  queueAnswer(answer: string | ((prompt: string) => string)): void {
+  queueAnswer(answer: string | ((prompt: string) => Promise<string> | string)): void {
     this.answers.push(typeof answer === "string" ? () => answer : answer);
   }
 

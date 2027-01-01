@@ -126,6 +126,42 @@ export async function runsCommand(times: ToolTime[], root = process.pid): Promis
   });
 }
 
+/** Claude keeps the Mac awake with one of its own. */
+const keepsAwake = /^caffeinate$/;
+
+/**
+ * Whether a program still runs a command that was there `before`, at the end of an earlier turn.
+ * Only what is sure counts: `ps` has whole seconds, and a tool server that was started then is no command.
+ */
+export async function hasLeftRunning(before: Set<number>, root: number, serversBegan: number[] = []): Promise<boolean> {
+  const { all = [] } = (before.size > 0 && (await look())) || {};
+  const now = performance.now();
+  return all.some(({ pid, parent, name, seconds }) => {
+    if (parent !== root || !before.has(pid) || seconds === undefined || keepsAwake.test(name)) return false;
+    if (shells.test(name) && !all.some((row) => row.parent === pid)) return false;
+    const began = now - seconds * 1000;
+    return !serversBegan.some((at) => began >= at - 1000 && began <= at + 2000);
+  });
+}
+
+/** Ends a program that no longer listens, with everything below it. Held first, it starts nothing more meanwhile. */
+export async function endWithAllBelow(root: number): Promise<void> {
+  signal([root], "SIGSTOP");
+  const found = below((await look())?.all ?? [], root);
+  signal(found.map(({ pid }) => pid), "SIGTERM");
+  let left = found;
+  for (let tries = 0; tries < 4 && left.length > 0; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const now = new Map((await look())?.all.map((row) => [row.pid, row]));
+    // A younger one under the same number is another program.
+    left = left.filter(({ pid, seconds = 0 }) => (now.get(pid)?.seconds ?? -1) >= seconds);
+  }
+  // A shell that did not end can have begun another command meanwhile.
+  signal(left.map(({ pid }) => pid), "SIGSTOP");
+  const late = left.length > 0 ? below((await look())?.all ?? [], root) : [];
+  signal([...new Set([...left, ...late].map(({ pid }) => pid)), root], "SIGKILL");
+}
+
 function signal(pids: number[], name: NodeJS.Signals): void {
   for (const pid of pids) {
     try {

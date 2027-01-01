@@ -3461,6 +3461,15 @@ public actor ProjectRegistry {
       onReadCurrentSessionTitle: readCurrentSessionTitle,
       onReadPresence: readPresence,
       onReadGoalVerdict: readGoalVerdict,
+      onNodGoalDone: { node, _ in
+        _ = await NodControlClient.send(
+          NodControlClient.markGoalDoneCommand(for: node), toNodeID: node.id)
+      },
+      onNodGoalChanged: { node, _ in
+        _ = NodRuntimeLocator.writeGoal(of: node)
+        guard let summary = node.goal?.summary else { return }
+        _ = await NodControlClient.send(.setGoal(.init(goal: summary)), toNodeID: node.id)
+      },
       onSessionAlive: sessionAlive,
       onSessionLiveness: sessionLiveness,
       onEndSession: CLISessionBackend.endSession,

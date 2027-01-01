@@ -284,6 +284,7 @@ describe("Copilot engine mounts", () => {
     await engine.start({ cwd: "/work/repo", mcp });
     const { asked, callbacks } = recordingCallbacks();
     void engine.runTurn("go", [], callbacks);
+    (engine as any).onEvent({ type: "user.message", data: { content: "go" } });
     await config().permissions!.onRequest!({ kind: "custom-tool", toolName: "graphcode_ask", toolDescription: "" } as never, { sessionId: "s1" } as never);
     await config().permissions!.onRequest!({ kind: "mcp", serverName: "linear", toolName: "list_issues", readOnly: true } as never, { sessionId: "s1" } as never);
     expect(asked).toEqual([

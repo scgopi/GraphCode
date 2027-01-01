@@ -31,6 +31,8 @@ import type {
 import { isTooLong } from "./engine";
 import type { LeftOut } from "./instructionChoice";
 import { realPath } from "./permissions";
+import { endWithAllBelow } from "./processes";
+import { isAlive } from "./editClaims";
 import type { ProviderVerdict, ToolIntent } from "./permissions";
 import { lend, onlyHeard, stepToAsk, withFolder, type HookFile } from "./copilotHooks";
 import { PersonHooks, readHooks } from "./personHooks";
@@ -38,6 +40,7 @@ import { serverName } from "./mcp";
 import { copilotGraphcodeTools, copilotMcpServers, copilotToolPrefix, type McpMount } from "./mcpServers";
 import { efforts, wireDate, type NodAttachment, type NodContext, type NodEffort, type NodPlanLeft, type NodSignInStep, type NodToolServer } from "./protocol";
 import { sizeFor } from "./contextSize";
+import { CLOSE_MS, endedLine, StopLimit, type StopWaits } from "./stopLimit";
 import { HungServers, markOf } from "./hungServers";
 import type { GraphcodeTool } from "./mcp/tools";
 import { heldLine, ServerStart, waitForServer, waitToolName, missingLine, namesForAgent } from "./serverStart";
@@ -53,11 +56,34 @@ interface ActiveTurn {
   interrupted: boolean;
   /** Copilot has taken the abort, and begins nothing more in this turn. */
   isAborted?: boolean;
+  /** The end of all work was reported. */
+  isAllOver?: boolean;
+  goesOn?: string[];
   premiumCounted: boolean;
   /** What the person said meanwhile, until Copilot has it in the conversation. */
   unheard: string[];
   /** Copilot works on the message. */
   isOut: boolean;
+  text: string;
+  prompt?: string;
+  /** What Copilot calls this turn's message. */
+  messageID?: string;
+  /** Copilot has reported this turn's own message. What it does before that belongs to an earlier turn. */
+  isHeard?: boolean;
+  /** It waits for the end of what was before. */
+  isUnsent?: boolean;
+  /** Nod ended it, for a Stop or a refusal. Copilot also calls a turn aborted that nobody ended. */
+  isStopped?: boolean;
+  /** The message that a hook of the person refused while this turn waited, which can be one of an earlier turn. */
+  refusal?: { id?: string; reason: string; isOver?: boolean };
+  /** Copilot worked or was aborted without a word of having the message, and nothing is shown of the turn. */
+  isUnconfirmed?: boolean;
+  /** Its last words had no step with them, so Copilot goes on only when something new comes. */
+  isResting?: boolean;
+  /** What ended in the background since its last step began, and is not yet told to the model. */
+  ended?: "left" | "own";
+  /** The end of a command from before a Stop made Copilot go on with what was stopped. */
+  isWoken?: boolean;
   /** Copilot was made to go on while a server was starting. Until its own turn ends, it has the tools of none. */
   isWithoutServers?: boolean;
   /** That, for the step it is held for now. */
@@ -118,6 +144,8 @@ export interface CopilotEngineOptions {
   settingsHooks?: string;
   /** How long Copilot has, after its turn, to get a message that is on its way. To begin with it, it has twelve times that. */
   beginsWithinMs?: number;
+  /** How long Copilot has to stop, and to end when the chat closes. */
+  stopWaits?: StopWaits;
   /** Opens a sign-in page. */
   openPage?: (address: string) => void;
   signInWaits?: ToolServersOptions["waits"];
@@ -138,6 +166,9 @@ export class CopilotEngine implements Engine {
   readonly reportsHelpers = false;
   readonly picksModel = true;
   onContextRefused?: (goesOnWith: NodContext) => void;
+  onProblem?: (message: string) => void;
+  leftRunning?: (pid: number, serversBegan?: number[]) => Promise<boolean>;
+  private serversBegan: number[] = [];
   private client?: CopilotClient;
   private session?: CopilotSession;
   private start_?: EngineStart;
@@ -147,6 +178,27 @@ export class CopilotEngine implements Engine {
   private model = "";
   private isModelOpen = false;
   private isWrittenIn = false;
+  /** Copilot has a message in this conversation, and so has kept it. */
+  private isKept = false;
+  /** The conversation of a Copilot that Nod had to end, until the next message opens it again. */
+  private ended?: string;
+  private whyNot?: EngineFailure;
+  /** Before a turn Copilot is told whether it has to ask, and a Stop can come then. */
+  private isAsking = false;
+  /** Something ran in the background since this Copilot began. */
+  private hasBackground = false;
+  /** A stopped turn ended before its end of all work was reported, and that can still come. */
+  private isEndOwed = false;
+  /** Nod ended a turn that Copilot had not begun. */
+  private hasGivenUp = false;
+  /** What was stopped must not go on by itself. */
+  private wasStopped = false;
+  /** The commands a Stop left running. Undefined when Copilot did not say which. */
+  private leftByStop?: Set<string> = new Set();
+  private aborting?: Promise<void>;
+  /** Copilot works on something that is not the message of the turn at work. */
+  private isElsewhere = false;
+  private readonly stopLimit: StopLimit;
   private effort?: NodEffort;
   private context?: NodContext;
   /** A tool ran in this turn, so sending its message once more could do something twice. */
@@ -157,7 +209,7 @@ export class CopilotEngine implements Engine {
   private premiumRequests = 0;
   private contextUsed = 0;
   contextWindow?: number;
-  private tools = new Map<string, { name: string; at: number }>();
+  private tools = new Map<string, { name: string; at: number; shownIn?: ActiveTurn }>();
   /** Copilot folds `additionalContext` into the tool's result; it is cut back out for the card. */
   private injected: string[] = [];
   /** What the person allowed, for the agent, which otherwise takes it for something nobody was asked about. */
@@ -197,7 +249,9 @@ export class CopilotEngine implements Engine {
   planLeft?: NodPlanLeft[];
   onToolServers?: (servers: NodToolServer[]) => void;
 
-  constructor(private readonly options: CopilotEngineOptions) {}
+  constructor(private readonly options: CopilotEngineOptions) {
+    this.stopLimit = new StopLimit((isClosing) => this.endSilent(isClosing), options.stopWaits);
+  }
 
   async start(start: EngineStart): Promise<EngineSession> {
     this.start_ = start;
@@ -228,7 +282,9 @@ export class CopilotEngine implements Engine {
       permissions: { onRequest: (request) => this.onPermission(request) },
       interaction: {
         onUserInputRequest: async ({ question, choices }) => {
-          const reply = await this.turn?.callbacks.askQuestions([
+          const turn = this.turnAtWork();
+          if (!turn) return { answer: "No turn is running.", wasFreeform: true };
+          const reply = await turn.callbacks.askQuestions([
             { id: "1", text: question, multiple: false, options: (choices ?? []).map((label) => ({ label })) },
           ]);
           const answer = reply?.answers?.[0]?.choices.join(", ");
@@ -254,7 +310,7 @@ export class CopilotEngine implements Engine {
           // A helper's tools come here as well, and nothing of this is for a helper.
           const isOwn = !agentId && sessionId === this.session?.sessionId;
           if (isOwn && [...this.tools.keys()].every((id) => id === toolCallId)) await this.sayInTime();
-          const note = [...this.answered.splice(0), isOwn && this.turn?.isWithoutServers ? await this.serversLine() : undefined, isOwn ? this.turn?.callbacks.takeSteer("others") : undefined].filter(Boolean).join("\n\n");
+          const note = [...this.answered.splice(0), isOwn && this.turn?.isWithoutServers ? await this.serversLine() : undefined, isOwn ? this.turnAtWork()?.callbacks.takeSteer("others") : undefined].filter(Boolean).join("\n\n");
           if (!note) return undefined;
           this.injected.push(note);
           return { additionalContext: note };
@@ -265,17 +321,39 @@ export class CopilotEngine implements Engine {
     const session = await (resume ? client.resumeSession(resume, config) : client.createSession({ ...config, sessionId: randomUUID() })).finally(takeAway);
     await leaveOut(session, start.cwd, this.leftOut);
     this.use(session);
+    this.isKept = resume !== undefined;
     this.isModelOpen = start.model === undefined;
     this.model = start.model ?? (await this.currentModel()) ?? "default";
     return { conversationID: this.session!.sessionId, model: this.model };
   }
 
   get openConversation(): string | undefined {
-    return this.session?.sessionId;
+    return this.session?.sessionId ?? this.ended;
+  }
+
+  get isReady(): boolean {
+    return this.ended === undefined;
+  }
+
+  /** Opens the conversation again after Nod had to end Copilot. */
+  async wake(): Promise<EngineSession | undefined> {
+    if (this.stopLimit.at) await this.compacting;
+    if (!this.ended) return undefined;
+    this.whyNot = undefined;
+    try {
+      return await this.openAgain(this.ended);
+    } catch (error) {
+      this.whyNot = classify(error);
+      throw error;
+    }
   }
 
   private use(session: CopilotSession): void {
     this.session = session;
+    this.hasBackground = false;
+    this.isEndOwed = false;
+    this.wasStopped = this.isElsewhere = false;
+    this.leftByStop = new Set();
     this.toolServers?.close();
     this.toolServers = new ToolServers({
       login: async (name) => (await session.rpc.mcp.oauth.login({ serverName: name, clientName: "GraphCode", callbackSuccessMessage: "You can go back to GraphCode." })).authorizationUrl,
@@ -311,7 +389,10 @@ export class CopilotEngine implements Engine {
     }
     const starting = new ServerStart([...names], {
       held,
-      start: (serverName) => mcp.enable({ serverName }),
+      start: (serverName) => {
+        this.serversBegan.push(performance.now());
+        return mcp.enable({ serverName });
+      },
       mayStart: (name) => !this.turn || (this.turn.isOut && (this.turn.waitedFor.size === 0 || this.turn.waitedFor.has(name))),
       gaveUp: (name) => this.toolServers?.didNotStart(name),
       limit: this.options.serverWaits?.start,
@@ -483,12 +564,14 @@ export class CopilotEngine implements Engine {
   }
 
   async rewind(mark: string): Promise<undefined> {
+    await this.wake();
     if (!this.session) throw new Error("Copilot session is not running.");
     await this.session.rpc.history.truncate({ eventId: mark });
     this.mark = undefined;
   }
 
   async restart(): Promise<EngineSession> {
+    await this.wake();
     const old = this.session;
     const { directories, takeAway } = await this.handOnHooks(this.client!, this.config.workingDirectory!, this.options.env?.() ?? process.env);
     const session = await this.client!.createSession({
@@ -507,26 +590,35 @@ export class CopilotEngine implements Engine {
   }
 
   async renew(servers: McpMount["servers"]): Promise<EngineSession | undefined> {
-    const { start_: start, isWrittenIn } = this;
-    const resume = this.session?.sessionId ?? start?.resume;
+    const { start_: start } = this;
+    const resume = this.openConversation ?? start?.resume;
     if (!resume || !start) return undefined;
-    await this.close();
+    await this.shut();
     this.client = undefined;
     this.session = undefined;
+    return this.openAgain(resume, servers);
+  }
+
+  private async openAgain(resume: string, servers = this.start_!.mcp?.servers): Promise<EngineSession | undefined> {
+    const { start_: start, isWrittenIn } = this;
     const again: EngineStart = {
-      ...start,
+      ...start!,
+      context: this.context,
       model: this.isModelOpen ? undefined : this.model,
       effort: this.effort,
       forkFrom: undefined,
-      ...(start.mcp ? { mcp: { ...start.mcp, servers } } : {}),
+      ...(start!.mcp && servers ? { mcp: { ...start!.mcp, servers } } : {}),
     };
     try {
       await this.start({ ...again, resume });
+      this.ended = undefined;
       return undefined;
     } catch (error) {
       // Copilot keeps no conversation that nobody has written in yet. Any other must not be lost: the next message tries again.
-      if (isWrittenIn) throw error;
-      return await this.start({ ...again, resume: undefined });
+      if (this.ended ? this.isKept : isWrittenIn) throw error;
+      const session = await this.start({ ...again, resume: undefined });
+      this.ended = undefined;
+      return session;
     }
   }
 
@@ -574,36 +666,53 @@ export class CopilotEngine implements Engine {
 
   private oneTurn(text: string, attachments: NodAttachment[], callbacks: TurnCallbacks): Promise<TurnResult> {
     const session = this.session;
-    if (!session) return Promise.resolve({ lastMessage: "", failure: { kind: "engineError", message: "Copilot session is not running." } });
+    if (!session && this.ended && !this.whyNot) return Promise.resolve({ lastMessage: "", interrupted: true });
+    if (!session) return Promise.resolve({ lastMessage: "", failure: this.whyNot ?? { kind: "engineError", message: "Copilot session is not running." } });
     this.isWrittenIn = true;
     this.mark = undefined;
     this.answered = [];
     return new Promise<TurnResult>((resolve) => {
-      const turn: ActiveTurn = { callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], isOut: false, told: new Set(), waitedFor: new Set(), waitsSince: Date.now(), out: Promise.withResolvers(), stopped: new AbortController(), onTheWay: new Set(), isIdle: false, heardIdle: [], resolve };
+      const turn: ActiveTurn = { text, callbacks, lastMessage: "", streamed: new Set(), interrupted: false, premiumCounted: false, unheard: [], isOut: false, told: new Set(), waitedFor: new Set(), waitsSince: Date.now(), out: Promise.withResolvers(), stopped: new AbortController(), onTheWay: new Set(), isIdle: false, heardIdle: [], resolve };
       this.turn = turn;
+      turn.prompt = withNotes(text, attachments);
       this.askedAlready.clear();
       this.comes.resolve();
       const send = () =>
         void session
-          .send({ prompt: withNotes(text, attachments), attachments: fileAttachments(attachments, this.start_!.cwd) })
-          .catch((error) => this.finishTurn(classify(error)));
+          .send({ prompt: turn.prompt!, attachments: fileAttachments(attachments, this.start_!.cwd) })
+          .then((id) => {
+            turn.messageID = id ?? "";
+            if (this.turn === turn && turn.refusal?.isOver && isRefused(turn)) this.finishTurn();
+          })
+          .catch((error) => this.session === session && this.finishTurn(classify(error)));
       void this.letGo();
-      if (this.compacting) void this.compacting.then(() => this.turn === turn && send());
-      else send();
+      const { compacting, aborting } = this;
+      if (!compacting && !aborting) return send();
+      turn.isUnsent = true;
+      void Promise.all([compacting, aborting]).then(() => {
+        turn.isUnsent = false;
+        if (this.turn === turn) send();
+      });
     });
   }
 
-  async interrupt(): Promise<void> {
-    if (this.turn) this.turn.interrupted = true;
+  async interrupt(isClosing = false): Promise<void> {
+    if (this.turn) this.turn.interrupted = this.turn.isStopped = true;
+    if (!this.turn && !this.compacting && !this.isAsking) return;
+    this.stopLimit.begin(isClosing);
     if (this.compacting) {
       // Copilot has not got the message that waits for this.
       this.finishTurn();
       await this.session?.rpc.history.abortManualCompaction().catch(() => {});
       return;
     }
-    if (!this.turn) return;
     const { turn } = this;
-    const aborted = this.session?.abort().catch(() => {});
+    if (!turn) return;
+    if (turn.isUnsent) {
+      turn.callbacks.notTaken?.(turn.text, true);
+      return this.finishTurn();
+    }
+    const aborted = this.abort();
     if (!turn.isIdle) return void (await aborted);
     // The end of the turn sends what comes next, and an abort after it would hit that.
     await Promise.race([aborted, new Promise((resolve) => setTimeout(resolve, 2000))]);
@@ -704,9 +813,19 @@ export class CopilotEngine implements Engine {
   }
 
   async setApprovals(approvals: Approvals): Promise<string | undefined> {
-    if (!this.session) return undefined;
+    const { session } = this;
+    if (!session) return undefined;
     const wanted = approvals === "auto" ? "assisted" : "manual";
-    const { mode } = await this.session.rpc.permissions.setMode({ mode: wanted });
+    this.isAsking = true;
+    const answer = await session.rpc.permissions.setMode({ mode: wanted }).catch((error) => {
+      if (this.session === session) throw error;
+      return undefined;
+    }).finally(() => {
+      this.isAsking = false;
+      if (!this.turn && !this.compacting) this.stopLimit.over();
+    });
+    if (!answer) return undefined;
+    const { mode } = answer;
     if (mode === wanted) return undefined;
     if (wanted === "manual") throw new Error("Copilot did not go back to asking.");
     return "Copilot does not offer its assisted permissions here, so Nod asks you.";
@@ -715,6 +834,7 @@ export class CopilotEngine implements Engine {
   async stopHelpers(): Promise<void> {}
 
   async compact(callbacks: TurnCallbacks): Promise<TurnResult> {
+    await this.wake();
     const { session } = this;
     if (!session) throw new Error("Copilot session is not running.");
     const over = Promise.withResolvers<void>();
@@ -732,6 +852,7 @@ export class CopilotEngine implements Engine {
       if (!/^nothing to compact/i.test(message)) throw new Error(message);
     } finally {
       this.compacting = undefined;
+      this.stopLimit.over();
       over.resolve();
     }
     return { lastMessage: "" };
@@ -782,10 +903,70 @@ export class CopilotEngine implements Engine {
     }
   }
 
-  async close(): Promise<void> {
+  /** The turn that Copilot's words belong to now. */
+  private turnHeard(): ActiveTurn | undefined {
+    const { turn } = this;
+    return turn?.isHeard && !turn.isWoken ? turn : undefined;
+  }
+
+  /** The turn that a step of Copilot's belongs to now. */
+  private turnAtWork(): ActiveTurn | undefined {
+    const turn = this.turnHeard();
+    return turn?.interrupted ? undefined : turn;
+  }
+
+  /** Copilot drops a message that comes before it has answered this, so the next one waits, but not for a silent Copilot. */
+  private async abort(): Promise<void> {
+    const answered = this.session?.abort().catch(() => {});
+    const aborting = Promise.race([answered, new Promise<void>((resolve) => setTimeout(resolve, 2000))]).then(() => {
+      if (this.aborting === aborting) this.aborting = undefined;
+    });
+    this.aborting = aborting;
+    await answered;
+  }
+
+  private async endStopped(turn: ActiveTurn): Promise<void> {
+    if (this.turn !== turn) return;
+    const asked = this.session?.rpc.tasks.list().catch(() => undefined);
+    const known = await Promise.race([asked, new Promise<undefined>((resolve) => setTimeout(resolve, 500))]);
+    if (this.turn !== turn) return;
+    // Copilot goes on calling a detached command "running" after its end.
+    const left = known?.tasks.flatMap((task) => (task.type === "shell" && task.status === "running" && task.pid && isAlive(task.pid) ? [task] : []));
+    turn.goesOn = left?.map(({ command }) => command);
+    this.leftByStop = left && new Set(left.map(({ id }) => id));
+    this.isEndOwed ||= !turn.isAllOver;
+    this.finishTurn();
+  }
+
+  private async endSilent(isClosing: boolean): Promise<void> {
+    const { client, session } = this;
+    // From here on nothing it still says counts.
+    this.ended = session?.sessionId;
+    this.client = undefined;
+    this.session = undefined;
+    this.letServersGo();
+    const pid = pidOf(client);
+    const tookMore = !isClosing && pid !== undefined && (await this.leftRunning?.(pid, this.serversBegan));
+    await endProgram(client);
+    if (!isClosing) this.onProblem?.(endedLine("Copilot", tookMore));
+    this.finishTurn();
+  }
+
+  private letServersGo(): void {
     this.starting?.close();
     this.forgetRetries();
     this.toolServers?.close();
+  }
+
+  async close(): Promise<void> {
+    const { client } = this;
+    const limit = setTimeout(() => void endProgram(client), this.options.stopWaits?.close ?? CLOSE_MS);
+    await this.shut();
+    clearTimeout(limit);
+  }
+
+  private async shut(): Promise<void> {
+    this.letServersGo();
     await this.session?.disconnect().catch(() => {});
     await this.client?.stop().catch(() => {});
   }
@@ -798,7 +979,7 @@ export class CopilotEngine implements Engine {
   /** Only once no tool runs: Copilot puts a command into the background when a message comes. */
   private async sayMeanwhile(): Promise<void> {
     const { turn, session } = this;
-    const prompt = turn?.interrupted ? undefined : turn?.callbacks.takeSteer("person");
+    const prompt = turn?.interrupted || !turn?.isHeard ? undefined : turn?.callbacks.takeSteer("person");
     if (!turn || !session || !prompt) return;
     turn.unheard.push(prompt);
     turn.onTheWay.add(prompt);
@@ -830,16 +1011,33 @@ export class CopilotEngine implements Engine {
     turn.idleLimit = setTimeout(() => this.turn === turn && turn.isIdle && this.finishTurn(), limit);
   }
 
+  /** The report that was taken for an earlier turn's can have been the only one of this turn. */
+  private limitBegin(turn: ActiveTurn): void {
+    clearTimeout(turn.idleLimit);
+    turn.idleLimit = setTimeout(() => {
+      if (this.turn !== turn || turn.isOut) return;
+      if (this.compacting) return this.limitBegin(turn);
+      this.hasGivenUp = !turn.isUnconfirmed;
+      this.finishTurn();
+    }, (this.options.beginsWithinMs ?? 5000) * 12);
+  }
+
   private finishTurn(failure?: EngineFailure): void {
     const turn = this.turn;
     if (!turn) return;
     clearTimeout(turn.idleLimit);
     this.turn = undefined;
+    if (!this.compacting) this.stopLimit.over();
+    this.wasStopped = turn.isStopped === true;
+    if (isRefused(turn) && !turn.isStopped) this.onProblem?.(["One of your hooks refused this message, so Copilot didn't get it.", turn.refusal?.reason].filter(Boolean).join(" The hook said: "));
+    else if (turn.isUnconfirmed && !turn.isStopped && !failure && !turn.failure) {
+      this.onProblem?.("Copilot didn't confirm this message, so Nod ran nothing and can't show the answer. Please send it again.");
+    }
     turn.stopped.abort();
     turn.out.resolve();
     for (const prompt of turn.unheard.splice(0).reverse()) turn.callbacks.notTaken?.(prompt, failure === undefined && !turn.onTheWay.has(prompt));
     if (!turn.interrupted) for (const prompt of turn.heardIdle.reverse()) turn.callbacks.notTaken?.(prompt, false);
-    turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted });
+    turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted, ...(turn.goesOn ? { goesOn: turn.goesOn } : {}) });
   }
 
   /** Each tool of a server goes through the gate, whatever it says of itself. */
@@ -902,8 +1100,8 @@ export class CopilotEngine implements Engine {
   }
 
   private async onPermission(request: PermissionRequest): Promise<PermissionRequestResult> {
-    const turn = this.turn;
-    if (!turn || turn.interrupted) return { kind: "reject", feedback: "No turn is running." } as PermissionRequestResult;
+    const turn = this.turnAtWork();
+    if (!turn) return { kind: "reject", feedback: "No turn is running." } as PermissionRequestResult;
     const steps = this.startedWithout && request.kind === "hook" && !shellTools.has(request.toolName) && !this.servers.has(request.toolName) ? stepToAsk(request.toolName, request.toolArgs, this.start_!.cwd) : undefined;
     if (steps?.length === 0) return await this.refuse(turn, request, "Nod could not tell which files this patch changes, so it was not run. Name each file on a line of its own, and no line may begin with *** otherwise.");
     const asked = steps ? { intent: steps[0]! } : toolRequest(request, this.start_!.cwd, this.servers);
@@ -928,9 +1126,11 @@ export class CopilotEngine implements Engine {
   }
 
   private async refuse(turn: ActiveTurn, request: PermissionRequest, feedback: string, interrupt?: boolean): Promise<PermissionRequestResult> {
-    if (interrupt) {
-      turn.interrupted = true;
-      void this.session?.abort().catch(() => {});
+    // An abort after the turn's end would make Copilot drop the message of the next.
+    if (interrupt && this.turn === turn) {
+      turn.interrupted = turn.isStopped = true;
+      this.stopLimit.begin();
+      void this.abort();
     } else if ([...this.tools.keys()].every((id) => id === request.toolCallId)) {
       await this.sayInTime();
     }
@@ -967,7 +1167,12 @@ export class CopilotEngine implements Engine {
       }
       case "assistant.turn_start":
         this.begins(turn);
-        if (turn) {
+        if (!turn && this.wasStopped && event.agentId === undefined && !this.compacting && !this.isAsking) void this.abort();
+        this.isElsewhere = !turn?.isHeard;
+        if (turn) turn.isUnconfirmed = !turn.isHeard;
+        if (turn?.isHeard) {
+          turn.isResting = false;
+          turn.ended = undefined;
           turn.isOut = true;
           turn.wasLetGo = false;
           turn.waitsSince = undefined;
@@ -982,8 +1187,20 @@ export class CopilotEngine implements Engine {
         this.verdicts.set(event.data.permissionRequest, verdictOf(event.data));
         return;
       case "user.message":
-        if (turn) this.mark ??= event.id;
-        if (turn && heard(turn, event.data.content) && turn.isIdle) {
+        this.isKept = true;
+        if (!turn) return;
+        if (isMessageOf(turn, event.data)) {
+          this.mark ??= event.id;
+          this.hasGivenUp = false;
+          turn.isHeard = true;
+          turn.isResting = turn.isWoken = false;
+        } else {
+          // After its own message only what was said within this turn can come.
+          if (turn.isHeard && !data.source) {
+            turn.isResting = turn.isWoken = false;
+            turn.ended = undefined;
+          }
+          if (!heard(turn, event.data.content) || !turn.isIdle) return;
           turn.heardIdle.push(event.data.content);
           this.limitIdle(turn);
         }
@@ -992,40 +1209,52 @@ export class CopilotEngine implements Engine {
         this.begins(turn);
         const id = String(data.messageId);
         turn?.streamed.add(id);
-        turn?.callbacks.text(id, String(data.deltaContent ?? ""), false);
+        this.turnHeard()?.callbacks.text(id, String(data.deltaContent ?? ""), false);
         return;
       }
       case "assistant.reasoning_delta": {
         this.begins(turn);
         const id = String(data.reasoningId);
         turn?.streamed.add(id);
-        turn?.callbacks.thinking(id, String(data.deltaContent ?? ""), false);
+        this.turnHeard()?.callbacks.thinking(id, String(data.deltaContent ?? ""), false);
         return;
       }
       case "assistant.reasoning": {
-        if (!turn) return;
+        if (!turn || !this.turnHeard()) return;
         const id = String(data.reasoningId);
         turn.callbacks.thinking(id, turn.streamed.has(id) ? "" : String(data.content ?? ""), true);
         return;
       }
       case "assistant.message": {
-        if (!turn) return;
+        if (!turn || !this.turnHeard()) {
+          if (!this.hasGivenUp || !String(data.content ?? "").trim()) return;
+          this.hasGivenUp = false;
+          this.onProblem?.("Copilot answered only after Nod had stopped waiting, so the answer is not shown here. Ask Nod to repeat it.");
+          return;
+        }
         this.begins(turn);
         const id = String(data.messageId);
         const content = String(data.content ?? "");
         if (!turn.streamed.has(id) && content) turn.callbacks.text(id, content, false);
         turn.callbacks.text(id, "", true);
         if (typeof data.model === "string" && event.agentId === undefined) turn.callbacks.answeredBy?.(data.model);
-        if (content.trim()) turn.lastMessage = content;
+        if (content.trim()) {
+          turn.lastMessage = content;
+          turn.isUnconfirmed = false;
+        }
+        turn.isResting = !(data.toolRequests as unknown[] | undefined)?.length;
+        if (turn.isResting && turn.ended) turn.isWoken = turn.ended === "left";
         return;
       }
       case "tool.execution_start": {
         this.begins(turn);
         const id = String(data.toolCallId);
         const name = String(data.toolName ?? "tool");
-        this.tools.set(id, { name, at: Date.now() });
+        const shownIn = this.turnHeard();
+        if (shownIn) shownIn.isUnconfirmed = false;
+        this.tools.set(id, { name, at: Date.now(), shownIn });
         this.hasWorked = true;
-        turn?.callbacks.toolCall(id, name, data.arguments);
+        shownIn?.callbacks.toolCall(id, name, data.arguments);
         return;
       }
       case "tool.execution_complete": {
@@ -1053,7 +1282,7 @@ export class CopilotEngine implements Engine {
           if (turn) turn.waitsSince = Date.now();
           void this.sayMeanwhile();
         }
-        turn?.callbacks.toolResult(id, ok ? "ok" : "error", summarizeResult(tool?.name ?? "", output, !ok), output, tool ? Date.now() - tool.at : undefined);
+        if (tool?.shownIn === turn) turn?.callbacks.toolResult(id, ok ? "ok" : "error", summarizeResult(tool?.name ?? "", output, !ok), output, tool ? Date.now() - tool.at : undefined);
         return;
       }
       case "assistant.usage": {
@@ -1077,6 +1306,11 @@ export class CopilotEngine implements Engine {
       case "session.compaction_complete":
         if (data.success === true && !this.compacting) turn?.callbacks.compacted();
         return;
+      case "session.warning":
+        if (turn && !turn.isHeard && data.warningType === "policy_blocked" && (!turn.messageID || turn.messageID === data.originatingMessageId)) {
+          turn.refusal = { id: data.originatingMessageId as string | undefined, reason: String(data.message ?? "").replace(/\s+/g, " ").trim().slice(0, 200) };
+        }
+        return;
       case "session.model_change":
         if (typeof data.newModel === "string") this.model = data.newModel;
         return;
@@ -1087,15 +1321,57 @@ export class CopilotEngine implements Engine {
       case "abort":
         if (turn?.interrupted) turn.isAborted = true;
         return;
-      case "session.idle":
+      case "assistant.idle":
+        // A command in the background keeps the end of all work back. The other one, when it comes, would hit the next turn.
+        if (turn?.isHeard && event.agentId === undefined) turn.isResting = true;
+        if (!turn || data.aborted !== true) return;
+        if (turn.interrupted) setTimeout(() => void this.endStopped(turn), 500);
+        else if (!turn.isHeard) {
+          // For a message it dropped, this can be all that comes.
+          turn.isUnconfirmed = true;
+          this.limitBegin(turn);
+        }
+        return;
+      case "session.idle": {
+        const isElsewhere = this.isElsewhere && turn?.isHeard === undefined;
+        this.isElsewhere = false;
+        // What has not begun cannot be aborted: after a Stop that word is still about the turn before.
+        const isEarlier = data.aborted === true && turn !== undefined && !turn.isOut && !turn.failure;
+        const isOwed = !turn?.interrupted && !(turn && isRefused(turn)) && (isEarlier || ((this.isEndOwed || isElsewhere) && (data.aborted === true || !(turn?.isOut || turn?.failure))));
+        if (!turn?.interrupted) this.isEndOwed = false;
+        const isIDMissing = turn?.refusal !== undefined && turn.messageID === undefined && !turn.interrupted;
+        if (isIDMissing) turn.refusal!.isOver = true;
+        if (isOwed || isIDMissing) {
+          // Copilot drops a message it has only just got when an abort comes.
+          if (isEarlier) turn!.isUnconfirmed = true;
+          if (turn && !turn.isOut) this.limitBegin(turn);
+          return;
+        }
         if (turn && data.aborted === true) turn.interrupted = true;
+        if (turn) turn.isAllOver = true;
         if (turn && !turn.interrupted && !turn.failure && turn.unheard.length > 0) {
           turn.isIdle = true;
           turn.waitsSince = Date.now();
           this.limitIdle(turn);
           return;
         }
-        this.finishTurn();
+        if (turn?.interrupted && this.hasBackground) void this.endStopped(turn);
+        else this.finishTurn();
+        return;
+      }
+      case "system.notification": {
+        const { type, shellId } = (data.kind ?? {}) as { type?: string; shellId?: string };
+        const isShell = type === "shell_completed" || type === "shell_detached_completed";
+        if (!isShell && type !== "agent_completed" && type !== "agent_idle") return;
+        // A Stop leaves no helper.
+        const isLeft = isShell && (!this.leftByStop || this.leftByStop.delete(String(shellId)));
+        if (turn?.isResting) turn.isWoken = isLeft;
+        else if (turn?.isHeard) turn.ended = isLeft ? (turn.ended ?? "left") : "own";
+        if (!turn && isLeft) this.wasStopped = true;
+        return;
+      }
+      case "session.background_tasks_changed":
+        this.hasBackground = true;
         return;
     }
   }
@@ -1227,6 +1503,15 @@ export function toolRequest(request: PermissionRequest, cwd: string, servers = n
   return undefined;
 }
 
+function isMessageOf({ messageID, prompt }: ActiveTurn, reported: { messageId?: string; content: string; source?: string }): boolean {
+  if (messageID && reported.messageId) return messageID === reported.messageId;
+  return !reported.source && reported.content === prompt;
+}
+
+function isRefused({ refusal, messageID }: ActiveTurn): boolean {
+  return refusal !== undefined && (!messageID || !refusal.id || refusal.id === messageID);
+}
+
 /** True when it was still waiting. */
 function heard({ unheard }: ActiveTurn, prompt: string): boolean {
   const at = unheard.indexOf(prompt);
@@ -1249,6 +1534,15 @@ function sessionFailure(errorType: string, message: string): EngineFailure {
 function errorWords(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.replace(/^Request \S+ failed with message: /, "").replace(/^host-rethrow: /, "");
+}
+
+const pidOf = (client: CopilotClient | undefined) => (client as unknown as { cliProcess?: { pid?: number } } | undefined)?.cliProcess?.pid;
+
+async function endProgram(client: CopilotClient | undefined): Promise<void> {
+  // The SDK ends the program alone, and leaves what it runs.
+  const pid = pidOf(client);
+  if (pid) await endWithAllBelow(pid);
+  await client?.forceStop().catch(() => {});
 }
 
 function classify(error: unknown): EngineFailure {

@@ -78,6 +78,15 @@ with open(os.path.join(state, "conversation.json"), "w") as out:
                "conversationID": conversation}, out)
 emit("sessionStarted", engine=args.get("engine", "claude"), model=args.get("model", "fake"),
      conversationID=conversation, resumed="resume" in args)
+# As NodRuntime/src/presence.ts keeps it, or a restart would begin a new conversation.
+if os.environ.get("ZMX_SESSION"):
+    sessions = os.path.join(os.environ.get("GRAPHCODE_SUPPORT_DIR") or os.path.expanduser("~/.graphcode"),
+                            "sessions")
+    os.makedirs(sessions, exist_ok=True)
+    with open(os.path.join(sessions, f"{node}.history"), "a") as out:
+        out.write(f"{int(datetime.now().timestamp())} {conversation} {args.get('cwd', os.getcwd())}\n")
+    with open(os.path.join(sessions, f"{node}.id"), "w") as out:
+        out.write(conversation)
 print(f"nod (fake) · {conversation}", flush=True)
 
 
