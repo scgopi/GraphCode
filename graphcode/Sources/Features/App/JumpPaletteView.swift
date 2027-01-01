@@ -147,7 +147,7 @@ struct JumpPaletteView: View {
   ) -> some View {
     HStack(spacing: 10) {
       SidebarDot(tone: tone).frame(width: 15)
-      Text(SidebarQuery(store.jumpQuery).marked(title, isChosen: isChosen))
+      SidebarQuery(store.jumpQuery).marked(title, isChosen: isChosen)
         .foregroundStyle(NodStyle.body)
       Spacer(minLength: 0)
       Text(verbatim: place)
@@ -171,7 +171,7 @@ struct JumpPaletteView: View {
         .font(.system(size: 11))
         .foregroundStyle(NodStyle.secondary)
         .frame(width: 15)
-      Text(query.marked(title + AttributedString(": \(text)"), isChosen: isChosen))
+      query.marked(title + AttributedString(": \(text)"), isChosen: isChosen)
         .foregroundStyle(NodTokens.Sidebar.overText)
         .truncationMode(.tail)
       Spacer(minLength: 0)

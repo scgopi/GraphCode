@@ -80,7 +80,7 @@ struct SidebarLoopRow: View {
   private func row(_ word: String?, cuts: Bool) -> some View {
     HStack(spacing: 10) {
       SidebarDot(tone: loop.tone)
-      Text(query.marked(loop.title, isChosen: isChosen))
+      query.marked(loop.title, isChosen: isChosen)
         .font(.system(size: 13))
         .foregroundStyle(NodStyle.body)
         .truncationMode(.tail)

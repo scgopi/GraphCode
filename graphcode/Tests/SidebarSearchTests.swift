@@ -74,9 +74,9 @@ struct SidebarSearchTests {
 
   @Test
   func everyMatchIsMarkedAndNothingElse() {
-    let marked = SidebarQuery("ab").marked("xabxAB")
-    let hits = marked.runs.filter { $0.backgroundColor != nil }
-    #expect(hits.map { String(marked[$0.range].characters) } == ["ab", "AB"])
+    let pieces = SidebarQuery("ab").pieces(of: AttributedString("xabxABab"))
+    #expect(pieces.map { String($0.text.characters) } == ["x", "ab", "x", "AB", "ab"])
+    #expect(pieces.map(\.isMatch) == [false, true, false, true, true])
   }
 
   private func store(_ change: (inout LoopWorkspaceFeature.State) -> Void = { _ in })

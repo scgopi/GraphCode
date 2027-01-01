@@ -208,7 +208,7 @@ struct SidebarMessageRow: View {
 
   private var head: some View {
     HStack(alignment: .firstTextBaseline, spacing: 10) {
-      Text(title)
+      query.marked(title, isChosen: isChosen)
         .font(.system(size: 13))
         .truncationMode(.tail)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -223,23 +223,19 @@ struct SidebarMessageRow: View {
   }
 
   private var title: AttributedString {
-    query.marked(
-      SidebarMessageWords.title(message, seenFrom: query.isEmpty ? context.loop : nil),
-      isChosen: isChosen)
+    SidebarMessageWords.title(message, seenFrom: query.isEmpty ? context.loop : nil)
   }
 
   /// A few letters found deep in a long message are shown, not only said to be there.
   private var shownText: AttributedString {
-    let text =
-      isOpen
-      ? message.text : SidebarMessageWords.flat(query.excerpt(of: message.text))
-    return query.marked(text, isChosen: isChosen)
+    AttributedString(
+      isOpen ? message.text : SidebarMessageWords.flat(query.excerpt(of: message.text)))
   }
 
   @ViewBuilder
   private var words: some View {
     let style = isOpen ? SidebarStyle.text : SidebarStyle.twoLines
-    let text = Text(shownText)
+    let text = query.marked(shownText, isChosen: isChosen)
       .font(style.font)
       .lineSpacing(style.lineSpacing)
       .foregroundStyle(isNew || isOpen ? NodStyle.body : NodTokens.Sidebar.textRead)

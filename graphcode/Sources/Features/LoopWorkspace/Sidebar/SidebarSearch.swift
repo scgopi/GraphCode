@@ -1,6 +1,5 @@
 import Foundation
 import GraphcodeKit
-import SwiftUI
 
 /// What was typed, and whether a text has it. The sidebar and quick search both ask this, so they
 /// find the same.
@@ -34,25 +33,6 @@ struct SidebarQuery: Equatable {
     let start =
       text.index(hit.lowerBound, offsetBy: -before, limitedBy: text.startIndex) ?? text.startIndex
     return "…" + text[start...]
-  }
-
-  func marked(_ plain: String, isChosen: Bool = false) -> AttributedString {
-    marked(AttributedString(plain), isChosen: isChosen)
-  }
-
-  func marked(_ text: AttributedString, isChosen: Bool = false) -> AttributedString {
-    var text = text
-    let plain = String(text.characters)
-    for range in NodMarks.ranges(of: self.text, in: plain) {
-      guard let range = Range(range, in: plain),
-        let from = AttributedString.Index(range.lowerBound, within: text),
-        let to = AttributedString.Index(range.upperBound, within: text)
-      else { continue }
-      text[from..<to].backgroundColor =
-        isChosen ? NodTokens.Sidebar.markChosen : NodTokens.Sidebar.mark
-      text[from..<to].foregroundColor = NodStyle.ink
-    }
-    return text
   }
 }
 
