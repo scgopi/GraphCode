@@ -437,34 +437,67 @@ extension NodWindowSizeTests {
       $0.node.title = title
     }
     defer { bench.window.close() }
-    let atFirst = try titleRow(of: bench.window)
+    let saysWhatIsHidden = try await canSayWhatIsHidden()
     // Wider and back too: the bar has to take the new width, and give it back.
     for wide in [width, width + 300, width] {
       let size = CGSize(width: wide, height: 700)
       bench.window.setFrame(NSRect(origin: .zero, size: size), display: false)
-      try await settleTitleRow(bench)
-      let row = try titleRow(of: bench.window)
-      let report = "at \(Int(wide)): \(row.report), before any layout: \(atFirst.report)"
-      #expect(row.hidden == 0, "in the » menu \(report)")
-      #expect(row.frames.count >= 3, "the bar, the middle and the buttons \(report)")
-      for (one, next) in zip(row.frames, row.frames.dropFirst()) {
-        #expect(one.maxX <= next.minX + 1, "one over the other \(report)")
+      var trace: [String] = []
+      var problems: [String] = []
+      for push in TitleRowPush.allCases {
+        try await lay(out: bench, push)
+        let row = try titleRow(of: bench.window)
+        problems = row.problems(width: wide, saysWhatIsHidden: saysWhatIsHidden)
+        trace.append("\(push): \(row.report)")
+        if problems.isEmpty { break }
       }
-      #expect((row.frames.first?.minX ?? -1) >= 0, "cut on the left \(report)")
-      #expect((row.frames.last?.maxX ?? .infinity) <= wide, "cut on the right \(report)")
+      #expect(problems.isEmpty, "at \(Int(wide)): \(problems) \(trace.joined(separator: " || "))")
       #expect(bench.window.frame.size == size)
     }
   }
 
   /// `Bench.settle` lays out the content alone. The title row is in the view around it, which
-  /// AppKit lays out as it draws, and a machine whose display is off does not draw.
-  private func settleTitleRow(_ bench: Bench) async throws {
-    for _ in 0..<8 {
+  /// AppKit lays out as it draws, and a machine whose display is off does not draw. Each of
+  /// these asks for more than the one before.
+  private enum TitleRowPush: CaseIterable { case layout, everyView, display, onScreen }
+
+  private func lay(out bench: Bench, _ push: TitleRowPush) async throws {
+    func mark(_ view: NSView) {
+      view.needsLayout = true
+      view.needsUpdateConstraints = true
+      view.subviews.forEach(mark)
+    }
+    if push == .onScreen {
+      bench.window.alphaValue = 1
+      bench.window.orderFrontRegardless()
+    }
+    for _ in 0..<6 {
       bench.view.layoutSubtreeIfNeeded()
-      bench.window.contentView?.superview?.layoutSubtreeIfNeeded()
+      if push != .layout, let frame = bench.window.contentView?.superview { mark(frame) }
+      bench.window.layoutIfNeeded()
+      if push == .display || push == .onScreen { bench.window.display() }
       try await Task.sleep(for: .milliseconds(50))
     }
-    bench.window.contentView?.superview?.layoutSubtreeIfNeeded()
+  }
+
+  /// Whether `visibleItems` can be believed here. With the display off it may leave out every
+  /// item, one that surely fits too.
+  private func canSayWhatIsHidden() async throws -> Bool {
+    let view = NavigationStack { Color.clear.frame(width: 600, height: 300) }
+      .toolbar { ToolbarItem(placement: .primaryAction) { Button("One") {} } }
+    let window = NodWindowSettlesTests.CountingWindow(
+      contentViewController: NSHostingController(rootView: view))
+    window.isReleasedWhenClosed = false
+    window.alphaValue = 0
+    window.setFrame(NSRect(x: 0, y: 0, width: 600, height: 300), display: false)
+    window.orderBack(nil)
+    defer { window.close() }
+    for _ in 0..<6 {
+      window.layoutIfNeeded()
+      window.display()
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    return try titleRow(of: window).hidden == 0
   }
 
   private struct TitleRow {
@@ -473,6 +506,24 @@ extension NodWindowSizeTests {
     var frames: [CGRect] = []
     /// Where each item is, so that a failure on a machine nobody sees says what is wrong.
     var report = ""
+
+    func problems(width: CGFloat, saysWhatIsHidden: Bool) -> [String] {
+      var found: [String] = []
+      if saysWhatIsHidden, hidden > 0 { found.append("in the » menu") }
+      if frames.count < 3 { found.append("not all are there") }
+      if frames.contains(where: { $0.width < 1 }) { found.append("one has no width") }
+      if zip(frames, frames.dropFirst()).contains(where: { $0.maxX > $1.minX + 1 }) {
+        found.append("one over the other")
+      }
+      if (frames.first?.minX ?? -1) < 0 { found.append("cut on the left") }
+      if (frames.last?.maxX ?? .infinity) > width { found.append("cut on the right") }
+      // The bar takes what the buttons leave: one of an earlier width would fit as well.
+      let wide = frames.filter { $0.width > 20 }
+      if let bar = wide.first, let button = wide.dropFirst().first, button.minX - bar.maxX > 150 {
+        found.append("the bar leaves room unused")
+      }
+      return found
+    }
   }
 
   private func titleRow(of window: NSWindow) throws -> TitleRow {
