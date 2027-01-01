@@ -14,7 +14,7 @@ afterEach(async () => {
 });
 
 const shell = (command: string): Call => ["bash", { command, description: "try" }];
-const auto = { editsInWorktree: "auto", copilotAsksNothing: false } as const;
+const auto = { editsInWorktree: "auto", asksNothing: {} } as const;
 const ask = { editsInWorktree: "reviewHunks" } as const;
 const allow: Person = { permission: () => "allowOnce" };
 
@@ -116,7 +116,7 @@ describe("a newer Copilot switches on nothing by itself", () => {
       return c;
     };
     const hooks = { preToolUse: [{ type: "command", bash: "true" }] };
-    for (const settings of [auto, { editsInWorktree: "auto", copilotAsksNothing: true }]) {
+    for (const settings of [auto, { editsInWorktree: "auto", asksNothing: { copilot: "YOLO" } }]) {
       const c = start(settings, hooks);
       await c.runtime.start();
       await c.say("go");

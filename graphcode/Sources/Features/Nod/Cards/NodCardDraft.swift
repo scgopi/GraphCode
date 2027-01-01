@@ -95,7 +95,7 @@ enum NodChatMode: String, CaseIterable, Identifiable {
   var id: String { rawValue }
 
   func detail(
-    on engine: NodEngine, copilotAsksNothing: Bool = false, holdsOwnFolder: Bool = false
+    on engine: NodEngine, asksNothing: Bool = false, holdsOwnFolder: Bool = false
   ) -> String {
     switch self {
     case .ask: return "Shows every edit and command first"
@@ -103,8 +103,12 @@ enum NodChatMode: String, CaseIterable, Identifiable {
     where [.copilotSDK, .codex, .antigravity, .claudeAgentSDK].contains(engine)
       && holdsOwnFolder:
       return "Asks you in this folder, because GraphCode's own settings are in it"
-    case .auto where engine == .copilotSDK && copilotAsksNothing:
-      return "Runs everything without asking. Change that in Settings › Agents › Copilot CLI."
+    case .auto where asksNothing:
+      if let backend = engine.settingsBackend {
+        return "Runs everything without asking. Change that in Settings › Agents › "
+          + "\(backend.displayName)."
+      }
+      return NodChatMode.auto.detail(on: engine, asksNothing: false, holdsOwnFolder: holdsOwnFolder)
     case .auto where [.copilotSDK, .codex, .antigravity].contains(engine):
       return "Works on its own, \(engine.shortName) decides when to ask"
     case .auto where engine == .claudeAgentSDK:
@@ -116,12 +120,28 @@ enum NodChatMode: String, CaseIterable, Identifiable {
   }
 }
 
+extension NodEngine {
+  var settingsBackend: CLISessionBackendKind? {
+    switch self {
+    case .copilotSDK: return .copilotCLI
+    case .antigravity: return .antigravity
+    case .codex, .claudeAgentSDK, .openCode: return nil
+    }
+  }
+}
+
 extension GraphcodeSettings {
-  /// The same rule as `asksNothing` in NodRuntime: without one of these, Copilot looks at each
-  /// step or the chat stays on Ask.
-  var copilotAsksNothingInNod: Bool {
-    [.allowEverything, .yoloAutopilot].contains(copilotPermissions)
-      && nod.messagesOtherLoops == .send && nod.shell != .never && nod.network != .never
+  /// The same rule as `asksNothing` in NodRuntime: without one of these, the provider looks at
+  /// each step or the chat stays on Ask.
+  func asksNothingInNod(on engine: NodEngine) -> Bool {
+    guard nod.messagesOtherLoops == .send, nod.shell != .never, nod.network != .never else {
+      return false
+    }
+    switch engine {
+    case .copilotSDK: return [.allowEverything, .yoloAutopilot].contains(copilotPermissions)
+    case .antigravity: return antigravityPermissions == .skipPermissions
+    case .codex, .claudeAgentSDK, .openCode: return false
+    }
   }
 }
 

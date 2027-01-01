@@ -47,11 +47,26 @@ public final class PTYProcessSession: @unchecked Sendable {
     }
   }
 
-  public init(
+  public convenience init(
     executable: String? = nil,
     arguments: [String] = ["-l", "-c", "exec claude"],
     workingDirectory: String? = nil,
     extraEnvironment: [String: String] = [:]
+  ) throws {
+    try self.init(
+      executable: executable,
+      arguments: arguments,
+      workingDirectory: workingDirectory,
+      extraEnvironment: extraEnvironment,
+      beforeStartingReader: nil)
+  }
+
+  init(
+    executable: String? = nil,
+    arguments: [String] = ["-l", "-c", "exec claude"],
+    workingDirectory: String? = nil,
+    extraEnvironment: [String: String] = [:],
+    beforeStartingReader: (() -> Void)?
   ) throws {
     let resolvedExecutable: String
     if let executable {
@@ -74,8 +89,13 @@ public final class PTYProcessSession: @unchecked Sendable {
     guard openpty(&master, &slave, nil, nil, nil) == 0 else {
       throw SessionError.failedToOpenPTY
     }
+    _ = fcntl(master, F_SETFD, FD_CLOEXEC)
+    if slave > 2 { _ = fcntl(slave, F_SETFD, FD_CLOEXEC) }
 
-    let reader = DescriptorReader(owning: master)
+    // Keep the slave open until the master has been drained and closed: on macOS, the last
+    // close of the slave waits ~600 ms in the kernel for a master read and then discards unread
+    // output. Closing the master first avoids that wait even when unread bytes remain.
+    let reader = DescriptorReader(owning: master, companion: slave)
     let slaveHandle = FileHandle(fileDescriptor: slave, closeOnDealloc: false)
     self.master = reader
 
@@ -133,20 +153,13 @@ public final class PTYProcessSession: @unchecked Sendable {
     do {
       try process.runWithOpenSignals()
     } catch {
-      // A launch that never happened still allocated a PTY pair, and the slave half is
-      // ours alone to close — leaving it open pins a `/dev/ttys*` for the lifetime of the
-      // process, which for `graphcoded` means until the machine reboots. `kern.tty.ptmx_max`
-      // is 511, so a caller whose launch reliably fails exhausts the host's PTYs outright.
-      close(slave)
       process.terminationHandler = nil
       reader.stop()
       continuation.finish()
       throw error
     }
-    // The child has its own copy of the slave fd now; close ours so EOF on the
-    // master side is detectable once the child exits.
-    close(slave)
 
+    beforeStartingReader?()
     reader.start { data in
       if let text = String(data: data, encoding: .utf8) { continuation.yield(.output(text)) }
     }

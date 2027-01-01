@@ -54,6 +54,23 @@ struct CLIAgentSettingsPane: View {
     "Nod follows this in Auto with GitHub Copilot: with YOLO it asks nothing, otherwise Copilot "
     + "decides when to ask."
 
+  private static func settingTitle(_ displayName: String) -> String {
+    displayName.replacingOccurrences(of: " (recommended)", with: "")
+  }
+
+  static func nodNote(for backend: CLISessionBackendKind) -> String? {
+    switch backend {
+    case .copilotCLI:
+      return copilotInNod
+    case .antigravity:
+      let title = settingTitle(GraphcodeSettings.AntigravityPermissions.skipPermissions.displayName)
+      return "Nod follows this in Auto with Antigravity: with \(title) it asks nothing, "
+        + "otherwise Antigravity decides when to ask."
+    default:
+      return nil
+    }
+  }
+
   @ViewBuilder private var permissionPicker: some View {
     switch backend {
     case .claudeCode:
@@ -64,12 +81,6 @@ struct CLIAgentSettingsPane: View {
     case .copilotCLI:
       picker($settings.copilotPermissions, explanation: settings.copilotPermissions.explanation) {
         $0.displayName
-      }
-      if FeatureRamps.isEnabled(.nod) {
-        Text(Self.copilotInNod)
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
       }
     case .codex:
       picker($settings.codexApprovals, explanation: settings.codexApprovals.explanation) {
@@ -90,6 +101,12 @@ struct CLIAgentSettingsPane: View {
       ) { $0.displayName }
     case .nod:
       EmptyView()
+    }
+    if FeatureRamps.isEnabled(.nod), let note = Self.nodNote(for: backend) {
+      Text(note)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
     }
   }
 

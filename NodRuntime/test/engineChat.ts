@@ -81,7 +81,7 @@ export async function mailAnswersNothing({ runtime, of }: Pick<ReturnType<typeof
 
 /** Settings the test changes while the chat goes on. */
 export function switching(first: "auto" | "reviewHunks") {
-  const settings = { ...defaultSettings, shellAllowlist: [], editsInWorktree: first as "auto" | "reviewHunks" };
+  const settings = { ...defaultSettings, asksNothing: { ...defaultSettings.asksNothing }, shellAllowlist: [], editsInWorktree: first as "auto" | "reviewHunks" };
   return { settings, options: { currentSettings: () => settings } };
 }
 

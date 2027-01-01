@@ -97,7 +97,7 @@ struct NodChoiceLabel: View {
 
 struct NodModeMenu: View {
   let store: StoreOf<NodChatFeature>
-  var copilotAsksNothing = SettingsModel.shared.settings.copilotAsksNothingInNod
+  var settings = SettingsModel.shared.settings
   let onDone: () -> Void
 
   var body: some View {
@@ -108,7 +108,8 @@ struct NodModeMenu: View {
         NodChoiceRow(
           title: mode.rawValue,
           detail: mode.detail(
-            on: store.state.engine, copilotAsksNothing: copilotAsksNothing,
+            on: store.state.engine,
+            asksNothing: settings.asksNothingInNod(on: store.state.engine),
             holdsOwnFolder: holdsOwnFolder),
           detailLines: 3,
           isOn: mode == store.state.mode

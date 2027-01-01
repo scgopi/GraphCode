@@ -147,7 +147,7 @@ describe.each(Object.keys(real))("the real %s started again between two turns", 
 });
 
 test.each([["auto", true], ["reviewHunks", false]] as const)("Antigravity is started once more in the rules it had (%s), with the new variables", async (editsInWorktree, isAuto) => {
-  const c = standInAgy({ offersAuto: true, turn: ({ say }) => say("ok") }, undefined, { settings: { editsInWorktree } });
+  const c = standInAgy({ offersAuto: true, turn: ({ say }) => say("ok") }, undefined, { settings: { editsInWorktree, asksNothing: {} } });
   closing.push(() => c.runtime.close());
   await c.runtime.start("one");
   await c.runtime.whenIdle();
