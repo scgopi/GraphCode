@@ -106,6 +106,7 @@ test("a message on its way goes out before any server is switched on", async () 
   void engine.runTurn("go", [], {});
   await Bun.sleep(20);
   expect(switchedOn).toEqual([]);
+  tell({ type: "user.message", data: { content: "go" } });
   tell({ type: "assistant.turn_start", data: {} });
   await until(() => switchedOn.length === 1, 2000);
 });
@@ -149,6 +150,7 @@ test("two waits in a turn without tools bring them with one message, and the too
 
 test("the message that brings the tools is let go as well where it is held, and then they are still missing", async () => {
   const t = running(["a"], { message: 200 });
+  t.engine.onEvent({ type: "user.message", data: { content: "go" } });
   t.say("assistant.turn_start");
   t.engine.turn.isWithoutServers = true;
   t.engine.toldComing.add("a");
@@ -166,6 +168,7 @@ test("the server the agent waits for is the next, not while another holds the st
   const t = running(["a", "b", "c"], { tool: 400 });
   const slow = Promise.withResolvers<void>();
   t.engine.session.rpc.mcp.enable = async ({ serverName }: { serverName: string }) => (t.did.on.push(serverName), serverName === "a" ? slow.promise : undefined);
+  t.engine.onEvent({ type: "user.message", data: { content: "go" } });
   t.say("assistant.turn_start");
   await until(() => t.did.on.length === 1, 2000);
   await t.engine.serversLine();
@@ -207,6 +210,7 @@ test("a server whose turn comes while a later message is on its way starts after
   const t = running(["a", "b"]);
   const slow = Promise.withResolvers<void>();
   t.engine.session.rpc.mcp.enable = async ({ serverName }: { serverName: string }) => (t.did.on.push(serverName), serverName === "a" ? slow.promise : undefined);
+  t.engine.onEvent({ type: "user.message", data: { content: "go" } });
   t.say("assistant.turn_start");
   await until(() => t.did.on.length === 1, 2000);
   t.say("session.idle");
@@ -214,6 +218,7 @@ test("a server whose turn comes while a later message is on its way starts after
   slow.resolve();
   await Bun.sleep(150);
   expect(t.did.on).toEqual(["a"]);
+  t.engine.onEvent({ type: "user.message", data: { content: "again" } });
   t.say("assistant.turn_start");
   await until(() => t.did.on.length === 2, 2000);
 });

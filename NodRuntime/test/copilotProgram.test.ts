@@ -226,7 +226,7 @@ describe("whom a tool of Copilot belongs to", () => {
   const about = async (name: string, getCurrentMetadata: () => Promise<unknown>, mounted: string[] = []) => {
     const engine = new CopilotEngine({}) as any;
     const asked: unknown[] = [];
-    Object.assign(engine, { config: { mcp: { servers: Object.fromEntries(mounted.map((one) => [one, {}])) } }, start_: { cwd: "/x" }, session: { rpc: { tools: { getCurrentMetadata } } }, turn: { callbacks: { authorize: async ({ intent }: { intent: unknown }) => (asked.push(intent), { allow: true }) } } });
+    Object.assign(engine, { config: { mcp: { servers: Object.fromEntries(mounted.map((one) => [one, {}])) } }, start_: { cwd: "/x" }, session: { rpc: { tools: { getCurrentMetadata } } }, turn: { isHeard: true, callbacks: { authorize: async ({ intent }: { intent: unknown }) => (asked.push(intent), { allow: true }) } } });
     const answer = await engine.askAbout(name);
     if (answer) await engine.onPermission({ kind: "hook", toolName: name, toolArgs: {} });
     return [answer, asked];
@@ -261,6 +261,7 @@ describe("a message that crosses the end of Copilot's turn", () => {
   const ORDERS = ["heard idle answer", "heard answer idle", "answer heard idle", "idle heard answer", "idle answer heard", "answer idle heard", "idle heard"];
 
   /** An engine in a turn, with a session that is a script. */
+  let isUnheard = false;
   function scripted(...says: string[]) {
     const engine = new CopilotEngine({ beginsWithinMs: 50 }) as any;
     const sent: { answer(): void; refuse(): void }[] = [];
@@ -268,16 +269,17 @@ describe("a message that crosses the end of Copilot's turn", () => {
     const thoughts: string[] = [];
     const aborts: boolean[] = [];
     engine.start_ = { cwd: "/x" };
-    engine.session = { abort: () => (aborts.push(engine.turn !== undefined), Bun.sleep(20)), rpc: { mcp: { moveLoadingToBackground: async () => {} } }, send: ({ mode }: { mode?: string }) => (mode ? new Promise<string>((resolve, reject) => sent.push({ answer: () => resolve(""), refuse: () => reject(new Error("refused")) })) : Promise.resolve("")) };
+    engine.session = { abort: () => (aborts.push(engine.turn !== undefined), Bun.sleep(20)), rpc: { mcp: { moveLoadingToBackground: async () => {} }, tasks: { list: async () => ({ tasks: [] }) } }, send: ({ mode }: { mode?: string }) => (mode ? new Promise<string>((resolve, reject) => sent.push({ answer: () => resolve(""), refuse: () => reject(new Error("refused")) })) : Promise.resolve("")) };
     const callbacks = { takeSteer: () => says.shift(), notTaken: (...one: unknown[]) => back.push(one), thinking: (_: string, text: string) => thoughts.push(text), text() {}, toolCall() {}, toolResult() {} };
     const hear = (type: string, data = {}, agentId?: string) => engine.onEvent({ type, id: type, data, agentId });
     const turn = engine.runTurn("go", [], callbacks);
+    if (!isUnheard) hear("user.message", { content: "go" });
     // After one that worked it is said in Copilot's hook, which a script has not got.
     for (const toolCallId of says.map((_, at) => String(at))) {
       hear("tool.execution_start", { toolCallId, toolName: "bash" });
       hear("tool.execution_complete", { toolCallId, success: false });
     }
-    return { engine, sent, back, thoughts, aborts, hear, end: () => Promise.race([turn, Bun.sleep(2000).then(() => "never ended")]) };
+    return { engine, sent, back, thoughts, aborts, hear, callbacks, end: () => Promise.race([turn, Bun.sleep(2000).then(() => "never ended")]) };
   }
 
   test.each(ORDERS.flatMap((order) => [[order, "begins"], [order, "stays silent"]]))("ends the turn and is not lost (%s, then Copilot %s)", async (order, then) => {
@@ -326,6 +328,464 @@ describe("a message that crosses the end of Copilot's turn", () => {
     expect(back).toEqual([["use tabs", false]]);
   });
 
+  test("is over at a Stop with the end of all work, which would hit the next turn otherwise", async () => {
+    const { engine, hear, end } = scripted();
+    await engine.interrupt();
+    hear("assistant.idle", { aborted: true });
+    expect((engine as any).turn).toBeDefined();
+    hear("session.idle", { aborted: true });
+    expect((engine as any).turn).toBeUndefined();
+    expect(await end()).toMatchObject({ interrupted: true });
+    let asked = 0;
+    engine.session.rpc.tasks.list = async () => ((asked += 1), { tasks: [] });
+    await Bun.sleep(600);
+    expect(asked).toBe(0);
+  });
+
+  test.each([
+    ["aborted, before Copilot begins", { aborted: true }, false],
+    ["aborted, while Copilot works", { aborted: true }, true],
+    ["not aborted, before Copilot begins", {}, false],
+  ])("a late report of a stopped turn's end does not end the next one (%s)", async (_, late, hasBegun) => {
+    const { engine, hear, end, callbacks } = scripted();
+    await engine.interrupt();
+    hear("assistant.idle", { aborted: true });
+    expect(await end()).toMatchObject({ interrupted: true });
+    const next = engine.runTurn("next", [], callbacks);
+    await Bun.sleep(1);
+    const begin = () => (hear("user.message", { content: "next" }), hear("assistant.turn_start"));
+    if (hasBegun) begin();
+    hear("session.idle", late);
+    expect(engine.turn).toMatchObject({ interrupted: false });
+    if (!hasBegun) begin();
+    await Bun.sleep(800);
+    hear("assistant.message", { messageId: "2", content: "all of it" });
+    hear("session.idle");
+    expect(await Promise.race([next, Bun.sleep(1000)])).toMatchObject({ interrupted: false, lastMessage: "all of it" });
+  });
+
+  test("a turn that Copilot never begins ends, though its only report was taken for an earlier one's", async () => {
+    const { engine, hear, end, callbacks } = scripted();
+    await engine.interrupt();
+    hear("assistant.idle", { aborted: true });
+    await end();
+    const next = engine.runTurn("next", [], callbacks);
+    await Bun.sleep(1);
+    hear("session.idle");
+    await Bun.sleep(300);
+    expect(engine.turn).toBeDefined();
+    expect(await Promise.race([next, Bun.sleep(1500)])).toMatchObject({ interrupted: false, lastMessage: "" });
+    const said: string[] = [];
+    engine.onProblem = (line: string) => said.push(line);
+    hear("assistant.turn_start");
+    hear("assistant.message", { messageId: "2", content: " " });
+    expect(said).toEqual([]);
+    hear("assistant.message", { messageId: "3", content: "an answer" });
+    hear("assistant.message", { messageId: "4", content: "more" });
+    expect(said).toEqual(["Copilot answered only after Nod had stopped waiting, so the answer is not shown here. Ask Nod to repeat it."]);
+  });
+
+  test("a turn that fails before Copilot begins ends, though the report of a stopped one is still owed", async () => {
+    const { engine, hear, end, callbacks } = scripted();
+    await engine.interrupt();
+    hear("assistant.idle", { aborted: true });
+    await end();
+    const next = engine.runTurn("next", [], callbacks);
+    await Bun.sleep(1);
+    hear("session.error", { errorType: "query", message: "no" });
+    hear("session.idle");
+    expect(await Promise.race([next, Bun.sleep(200)])).toMatchObject({ interrupted: false, failure: { message: expect.any(String) } });
+  });
+
+  test.each(["came late", "came in time"])("only one report is taken for a stopped turn's (%s)", async (when) => {
+    const { engine, hear, end, callbacks } = scripted();
+    await engine.interrupt();
+    engine.hasBackground = true;
+    hear("assistant.idle", { aborted: true });
+    if (when === "came in time") hear("session.idle", { aborted: true });
+    await end();
+    engine.onProblem = () => expect.unreachable();
+    if (when === "came late") hear("session.idle", { aborted: true });
+    hear("assistant.message", { messageId: "9", content: "its own words" });
+    const next = engine.runTurn("next", [], callbacks);
+    await Bun.sleep(1);
+    hear("user.message", { content: "next" });
+    hear("assistant.turn_start");
+    hear("session.idle", { aborted: true });
+    expect(await Promise.race([next, Bun.sleep(1000)])).toMatchObject({ interrupted: true });
+  });
+
+  test("a step before the turn's own message is refused, and so are a question and what the person's hook allows", async () => {
+    isUnheard = true;
+    const { engine, hear, callbacks } = scripted();
+    isUnheard = false;
+    const asked: unknown[] = [];
+    Object.assign(callbacks, { authorize: async (one: unknown) => (asked.push(one), { allow: true }) });
+    engine.personHooks = { permission: async () => (asked.push("hook"), { allow: true }), notify() {} };
+    const steps = [{ kind: "shell", fullCommandText: "ls", intention: "x" }, { kind: "hook", toolName: "bash", toolArgs: { command: "ls" } }];
+    const refused = { kind: "reject", feedback: "No turn is running." };
+    const answers = async () => [await engine.onPermission(steps[0]), await engine.onPermission(steps[1])];
+    expect(await answers()).toEqual([refused, refused]);
+    hear("user.message", { content: "go", source: "skill-x" });
+    hear("assistant.turn_start");
+    expect(await answers()).toEqual([refused, refused]);
+    expect([asked, engine.turnAtWork()]).toEqual([[], undefined]);
+    hear("user.message", { content: "go" });
+    expect(await answers()).toEqual([{ kind: "approve-once" }, { kind: "approve-once" }]);
+    hear("assistant.idle");
+    engine.leftByStop.add("0");
+    hear("system.notification", { kind: { type: "shell_completed", shellId: "0" } });
+    expect(await answers()).toEqual([refused, refused]);
+    engine.turn.unheard.push("and more");
+    hear("user.message", { content: "and more" });
+    expect(await answers()).toEqual([{ kind: "approve-once" }, { kind: "approve-once" }]);
+  });
+
+  test("a turn begins with its own message, not with the same words of an earlier one", async () => {
+    isUnheard = true;
+    const { engine, hear, callbacks } = scripted();
+    isUnheard = false;
+    const shown: string[] = [];
+    const said: string[] = [];
+    engine.onProblem = (line: string) => said.push(line);
+    Object.assign(callbacks, { text: (_: string, delta: string) => delta && shown.push(delta), toolCall: (id: string) => shown.push(id), toolResult: (id: string) => shown.push(id), thinking: (_: string, delta: string) => shown.push(delta) });
+    engine.limitBegin(engine.turn);
+    await Bun.sleep(700);
+    expect(engine.turn).toBeUndefined();
+    engine.session.send = async () => "mine";
+    const next = engine.runTurn("go", [], callbacks);
+    await Bun.sleep(1);
+    const work = (id: string) => {
+      hear("assistant.turn_start");
+      hear("assistant.reasoning_delta", { reasoningId: `r${id}`, deltaContent: `thought ${id}` });
+      hear("assistant.message_delta", { messageId: id, deltaContent: `words ${id}` });
+      hear("assistant.message", { messageId: id, content: `words ${id}` });
+      hear("tool.execution_start", { toolCallId: `call ${id}`, toolName: "bash" });
+      hear("tool.execution_complete", { toolCallId: `call ${id}`, success: true });
+    };
+    hear("user.message", { content: "go", messageId: "earlier" });
+    work("old");
+    expect([shown, said.length, engine.turnAtWork()]).toEqual([[], 1, undefined]);
+    hear("session.idle");
+    expect(engine.turn).toBeDefined();
+    hear("user.message", { content: "go", messageId: "mine" });
+    work("new");
+    expect(shown).toEqual(["thought new", "words new", "call new", "call new"]);
+    hear("session.idle");
+    expect(await next).toMatchObject({ lastMessage: "words new", interrupted: false });
+    expect(said).toHaveLength(1);
+  });
+
+  test.each([
+    ["left by a Stop, before its last words", "0", false, false],
+    ["left by a Stop, before a step of its own", "0", true, true],
+    ["of its own, before its last words", "1", false, true],
+  ])("the end of a command %s", async (_, shellId, hasStep, goesOn) => {
+    const { engine, hear } = scripted();
+    engine.leftByStop.add("0");
+    const end = (id: string) => hear("system.notification", { kind: { type: "shell_completed", shellId: id } });
+    hear("assistant.turn_start");
+    end("0");
+    if (shellId === "1") end("1");
+    hear("assistant.message", { messageId: "1", content: "words", toolRequests: hasStep ? [{ name: "bash" }] : [] });
+    if (hasStep) expect(engine.turnAtWork()).toBeDefined();
+    hear("assistant.turn_start");
+    hear("assistant.message", { messageId: "2", content: "", toolRequests: [{ name: "bash" }] });
+    expect(engine.turnAtWork() !== undefined).toBe(goesOn);
+    hear("user.message", { content: "a skill", source: "skill-x" });
+    expect(engine.turnAtWork() !== undefined).toBe(goesOn);
+    hear("assistant.turn_start");
+    hear("assistant.message", { messageId: "3", content: "done", toolRequests: [] });
+    expect(engine.turnAtWork() !== undefined).toBe(goesOn);
+    hear("user.message", { content: "and more" });
+    expect(engine.turnAtWork()).toBeDefined();
+  });
+
+  test("the end of a helper sets its agent to work again, also after that of a command left by a Stop", () => {
+    const { engine, hear } = scripted();
+    engine.leftByStop.add("0");
+    hear("assistant.message", { messageId: "1", content: "I wait", toolRequests: [] });
+    hear("system.notification", { kind: { type: "shell_completed", shellId: "0" } });
+    expect(engine.turnAtWork()).toBeUndefined();
+    hear("system.notification", { kind: { type: "instruction_discovered" } });
+    expect(engine.turnAtWork()).toBeUndefined();
+    hear("system.notification", { kind: { type: "agent_completed", agentId: "a" } });
+    expect(engine.turnAtWork()).toBeDefined();
+  });
+
+  const unconfirmed = "Copilot didn't confirm this message, so Nod ran nothing and can't show the answer. Please send it again.";
+
+  test.each([
+    ["is dropped", undefined, { lines: [unconfirmed], lastMessage: "" }],
+    ["goes on all the same", undefined, { lines: [], lastMessage: "the answer" }],
+    ["was heard before", "heard", { lines: [], lastMessage: "the answer" }],
+    ["is answered as usual", "usual", { lines: [], lastMessage: "the answer" }],
+  ])("Copilot says only that its answer was aborted, and the message %s", async (then, order, { lines, lastMessage }) => {
+    isUnheard = true;
+    const { engine, hear, end } = scripted();
+    isUnheard = false;
+    const said: string[] = [];
+    engine.onProblem = (line: string) => said.push(line);
+    if (!order) hear("assistant.idle", { aborted: true });
+    if (then !== "is dropped") {
+      hear("user.message", { content: "go" });
+      if (order === "heard") hear("assistant.idle", { aborted: true });
+      hear("assistant.turn_start");
+      await Bun.sleep(700);
+      expect(engine.turn).toBeDefined();
+      hear("assistant.message", { messageId: "1", content: "the answer" });
+      hear("assistant.idle");
+      hear("session.idle");
+    }
+    expect(await end()).toMatchObject({ interrupted: false, lastMessage });
+    expect(said).toEqual(lines);
+  });
+
+  test.each([
+    ["aborted after its words", true, { aborted: true }],
+    ["over without a word of the message", false, {}],
+  ])("a turn that Copilot calls %s is not told as one it does not confirm", async (_, isHeard, data) => {
+    isUnheard = !isHeard;
+    const { engine, hear, end } = scripted();
+    isUnheard = false;
+    const said: string[] = [];
+    engine.onProblem = (line: string) => said.push(line);
+    if (isHeard) {
+      hear("assistant.turn_start");
+      hear("assistant.message", { messageId: "1", content: "the answer" });
+    }
+    hear("assistant.idle", data);
+    hear("session.idle");
+    await end();
+    expect([engine.turn, said]).toEqual([undefined, []]);
+  });
+
+  test("a second aborted end after a Stop does not end the next message", async () => {
+    const { engine, hear, aborts, callbacks, end } = scripted();
+    engine.options.beginsWithinMs = 5000;
+    hear("assistant.turn_start");
+    await engine.interrupt();
+    hear("session.idle", { aborted: true });
+    expect(await end()).toMatchObject({ interrupted: true });
+    const next = engine.runTurn("next", [], callbacks);
+    await Bun.sleep(1);
+    hear("session.idle", { aborted: true });
+    hear("user.message", { content: "next" });
+    hear("session.idle", { aborted: true });
+    hear("assistant.turn_start");
+    hear("assistant.message", { messageId: "2", content: "the answer" });
+    hear("session.idle");
+    expect(await Promise.race([next, Bun.sleep(1000)])).toMatchObject({ interrupted: false, lastMessage: "the answer" });
+    expect(aborts).toHaveLength(1);
+  });
+
+  test("a turn that Copilot calls aborted by itself is no Stop: what it does after that is not ended", async () => {
+    const { hear, aborts, end } = scripted();
+    hear("assistant.turn_start");
+    hear("session.idle", { aborted: true });
+    expect(await end()).toMatchObject({ interrupted: true });
+    hear("assistant.turn_start");
+    expect(aborts).toEqual([]);
+  });
+
+  test.each(["the gate", "the person's hook"])("what a refusal of %s ended does not go on by itself", async (who) => {
+    const { engine, hear, aborts, callbacks, end } = scripted();
+    const no = { allow: false, message: "no", interrupt: true };
+    Object.assign(callbacks, { authorize: async () => no });
+    engine.personHooks = { permission: async () => no, notify() {} };
+    hear("assistant.turn_start");
+    const request = who === "the gate" ? { kind: "shell", fullCommandText: "ls", intention: "x" } : { kind: "hook", toolName: "bash", toolArgs: { command: "ls" } };
+    expect(await engine.onPermission(request)).toMatchObject({ kind: "reject" });
+    hear("session.idle", { aborted: true });
+    expect(await end()).toMatchObject({ interrupted: true });
+    expect(aborts).toHaveLength(1);
+    hear("assistant.turn_start");
+    expect(aborts).toHaveLength(2);
+  });
+
+  test.each([
+    ["a Stop", "is answered"],
+    ["a refusal", "is answered"],
+    ["a Stop", "is never answered"],
+  ])("the next message waits for Copilot's answer to the abort of %s, which %s", async (who, then) => {
+    const { engine, hear, callbacks, end } = scripted();
+    const answer = Promise.withResolvers<void>();
+    engine.session.abort = () => answer.promise;
+    const sent: string[] = [];
+    engine.session.send = async ({ prompt }: { prompt: string }) => (sent.push(prompt), "id");
+    hear("assistant.turn_start");
+    if (who === "a Stop") void engine.interrupt();
+    else {
+      Object.assign(callbacks, { authorize: async () => ({ allow: false, message: "no", interrupt: true }) });
+      await engine.onPermission({ kind: "shell", fullCommandText: "ls", intention: "x" });
+    }
+    hear("session.idle", { aborted: true });
+    await end();
+    void engine.runTurn("next", [], callbacks);
+    await Bun.sleep(100);
+    expect(sent).toEqual([]);
+    if (then === "is answered") answer.resolve();
+    await Bun.sleep(then === "is answered" ? 5 : 2100);
+    expect(sent).toEqual(["next"]);
+  });
+
+  test("a Stop while the next message waits for that answer ends the turn at once, and nothing is sent", async () => {
+    const { engine, hear, back, callbacks, end } = scripted();
+    const answer = Promise.withResolvers<void>();
+    engine.session.abort = () => answer.promise;
+    const sent: string[] = [];
+    engine.session.send = async ({ prompt }: { prompt: string }) => (sent.push(prompt), "id");
+    hear("assistant.turn_start");
+    void engine.interrupt();
+    hear("session.idle", { aborted: true });
+    await end();
+    const next = engine.runTurn("next", [], callbacks);
+    void engine.interrupt();
+    expect(await Promise.race([next, Bun.sleep(500)])).toMatchObject({ interrupted: true });
+    answer.resolve();
+    await Bun.sleep(5);
+    expect(sent).toEqual([]);
+    expect(back).toEqual([["next", true]]);
+  });
+
+  test("a refusal that comes after its turn does not abort the next one", async () => {
+    const { engine, hear, aborts, callbacks, end } = scripted();
+    const late = Promise.withResolvers<object>();
+    Object.assign(callbacks, { authorize: () => late.promise });
+    hear("assistant.turn_start");
+    const answer = engine.onPermission({ kind: "shell", fullCommandText: "ls", intention: "x" });
+    await Bun.sleep(5);
+    hear("session.idle");
+    await end();
+    void engine.runTurn("next", [], callbacks);
+    late.resolve({ allow: false, message: "no", interrupt: true });
+    expect(await answer).toMatchObject({ kind: "reject" });
+    expect([aborts, engine.turn.interrupted]).toEqual([[], false]);
+  });
+
+  test.each([
+    ["and nothing follows", false],
+    ["and an error of this one came before", true],
+  ])("an aborted end before the message is confirmed, %s", async (_, hasError) => {
+    isUnheard = true;
+    const { engine, hear, end } = scripted();
+    isUnheard = false;
+    const said: string[] = [];
+    engine.onProblem = (line: string) => said.push(line);
+    if (hasError) hear("session.error", { errorType: "other", message: "broken" });
+    hear("session.idle", { aborted: true });
+    expect(engine.turn === undefined).toBe(hasError);
+    await end();
+    expect([engine.turn, said]).toEqual([undefined, hasError ? [] : [unconfirmed]]);
+  });
+
+  test("a message that a hook refuses ends its turn at once, not one of another turn", async () => {
+    const { engine, hear, callbacks, end } = scripted();
+    engine.options.beginsWithinMs = 5000;
+    hear("session.idle");
+    await end();
+    engine.session.send = async () => "mine";
+    const said: string[] = [];
+    engine.onProblem = (line: string) => said.push(line);
+    const next = engine.runTurn("next", [], callbacks);
+    await Bun.sleep(1);
+    hear("assistant.turn_start");
+    hear("session.warning", { warningType: "policy_blocked", originatingMessageId: "earlier" });
+    hear("session.idle", { aborted: true });
+    expect(engine.turn).toBeDefined();
+    hear("session.warning", { warningType: "policy_blocked", originatingMessageId: "mine" });
+    hear("session.idle", { aborted: true });
+    expect(await Promise.race([next, Bun.sleep(1000).then(() => "never ended")])).toMatchObject({ lastMessage: "" });
+    expect(said).toEqual(["One of your hooks refused this message, so Copilot didn't get it."]);
+  });
+
+  test.each([
+    ["mine", true],
+    ["earlier", false],
+  ])("a refusal that comes before Copilot's id for the message counts by that id (%s)", async (refused, ends) => {
+    const { engine, hear, callbacks, end } = scripted();
+    engine.options.beginsWithinMs = 5000;
+    hear("session.idle");
+    await end();
+    const id = Promise.withResolvers<string>();
+    engine.session.send = () => id.promise;
+    const said: string[] = [];
+    engine.onProblem = (line: string) => said.push(line);
+    const next = engine.runTurn("next", [], callbacks);
+    await Bun.sleep(1);
+    hear("session.warning", { warningType: "policy_blocked", message: "not that", originatingMessageId: refused });
+    hear("session.idle");
+    expect([engine.turn !== undefined, said]).toEqual([true, []]);
+    id.resolve("mine");
+    await Bun.sleep(1);
+    expect([engine.turn === undefined, said]).toEqual([ends, ends ? ["One of your hooks refused this message, so Copilot didn't get it. The hook said: not that"] : []]);
+    if (ends) return;
+    hear("user.message", { content: "next", messageId: "mine" });
+    hear("assistant.turn_start");
+    hear("assistant.message", { messageId: "2", content: "the answer" });
+    hear("session.idle");
+    expect(await next).toMatchObject({ interrupted: false, lastMessage: "the answer" });
+  });
+
+  test.each([
+    ["never", [unconfirmed]],
+    ["after the answer", [unconfirmed]],
+    ["before the last words", []],
+    ["before a step", []],
+    ["never, and the person stopped it", []],
+    ["never, and Copilot told an error", []],
+  ])("a message that Copilot works on without a word of having it, reported %s", async (when, lines) => {
+    isUnheard = true;
+    const { engine, hear, end } = scripted();
+    isUnheard = false;
+    const said: string[] = [];
+    engine.onProblem = (line: string) => said.push(line);
+    hear("assistant.turn_start");
+    if (when === "before the last words") hear("user.message", { content: "go" });
+    if (when === "before a step") {
+      hear("user.message", { content: "go" });
+      hear("tool.execution_start", { toolCallId: "1", toolName: "bash" });
+      hear("tool.execution_complete", { toolCallId: "1", success: true });
+    } else hear("assistant.message", { messageId: "1", content: "the answer" });
+    if (when.endsWith("stopped it")) await engine.interrupt();
+    if (when.endsWith("an error")) hear("session.error", { errorType: "other", message: "broken" });
+    hear("session.idle", { aborted: when.endsWith("stopped it") });
+    if (when === "after the answer") hear("user.message", { content: "go" });
+    await end();
+    expect(engine.turn).toBeUndefined();
+    hear("assistant.message", { messageId: "2", content: "more" });
+    expect(said).toEqual(lines);
+  });
+
+  test("the next message waits until what was stopped has ended once more", async () => {
+    const { engine, hear, end, callbacks } = scripted();
+    await engine.interrupt();
+    hear("session.idle", { aborted: true });
+    await end();
+    const order: string[] = [];
+    engine.session.abort = async () => (order.push("stop"), await Bun.sleep(100), order.push("stopped"));
+    engine.session.send = async ({ prompt }: { prompt: string }) => (order.push(prompt), "");
+    hear("assistant.turn_start", {}, "helper");
+    expect(order).toEqual([]);
+    hear("assistant.turn_start");
+    void engine.runTurn("next", [], callbacks);
+    await Bun.sleep(200);
+    expect(order).toEqual(["stop", "stopped", "next"]);
+  });
+
+  test("a turn that is stopped itself ends, though the report of an earlier one is still owed", async () => {
+    const { engine, hear, end, callbacks } = scripted();
+    await engine.interrupt();
+    hear("assistant.idle", { aborted: true });
+    await end();
+    const next = engine.runTurn("next", [], callbacks);
+    await Bun.sleep(1);
+    hear("assistant.turn_start");
+    await engine.interrupt();
+    hear("session.idle", { aborted: true });
+    expect(await Promise.race([next, Bun.sleep(1000)])).toMatchObject({ interrupted: true });
+  });
+
   test("is not taken as begun when a sub-agent works", async () => {
     const { back, thoughts, hear, end } = scripted("use tabs");
     hear("session.idle");
@@ -352,7 +812,7 @@ describe("what Copilot says about a request", () => {
   test("an organisation's wish reaches the gate, also in Ask", async () => {
     const engine = new CopilotEngine({});
     const asked: unknown[] = [];
-    Object.assign(engine, { start_: { cwd: "/x" }, turn: { callbacks: { authorize: async (request: { provider: unknown }) => (asked.push(request.provider), { allow: true }) } } });
+    Object.assign(engine, { start_: { cwd: "/x" }, turn: { isHeard: true, callbacks: { authorize: async (request: { provider: unknown }) => (asked.push(request.provider), { allow: true }) } } });
     for (const managedApprovalRequired of [true, undefined]) await (engine as any).onPermission({ kind: "shell", fullCommandText: "ls", commands: [], managedApprovalRequired });
     expect(asked).toEqual([{ verdict: { decision: "ask" }, needsPerson: true }, { verdict: { decision: "ask" }, needsPerson: false }]);
   });

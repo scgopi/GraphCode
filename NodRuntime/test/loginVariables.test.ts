@@ -542,7 +542,7 @@ describe("the program itself", () => {
       keep({ PATH: "/usr/bin:/bin" }, keptFile(support));
       const c = run({}, support);
       const running = join(c.state, "running");
-      await until(() => existsSync(running));
+      await until(() => existsSync(running) && readFileSync(running, "utf8") !== "");
       expect(readFileSync(running, "utf8")).toBe(String(c.child.pid));
       c.child.kill(signal);
       await c.child.exited;

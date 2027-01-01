@@ -13,7 +13,8 @@ export const FULL = "\0full";
 export type Verdict = string | { fail: number };
 
 /** The real Copilot runtime with a model and a judge that are scripts on loopback: no account, no cost, and a home of its own. */
-export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdict = () => "ALLOW: fine", organisation?: SessionPolicyOptions["managedSettings"], beforeSummary?: () => void | Promise<void>, modelId = "gpt-4.1") {
+export function scriptedCopilot(calls: Step[] | ((body: any) => Step | Promise<Step>), judge: (request: string) => Verdict = () => "ALLOW: fine", organisation?: SessionPolicyOptions["managedSettings"], beforeSummary?: () => void | Promise<void>, modelId = "gpt-4.1") {
+  const listed = typeof calls === "function" ? [] : calls;
   const home = realpathSync(mkdtempSync(join(tmpdir(), "nod-copilot-")));
   mkdirSync(join(home, "temp"));
   const judged: string[] = [];
@@ -39,9 +40,9 @@ export function scriptedCopilot(calls: Step[], judge: (request: string) => Verdi
       if (isAgent) {
         requests.push(body);
         // Copilot tries a refused request again, and the chat stays full until it is asked for a summary.
-        const isFull = calls[next] === FULL && !/detailed summary/i.test(wordsOf(body.messages.at(-1)?.content));
-        if (calls[next] === FULL && !isFull) next += 1;
-        const step = isFull ? FULL : (calls[next++] ?? "done");
+        const isFull = listed[next] === FULL && !/detailed summary/i.test(wordsOf(body.messages.at(-1)?.content));
+        if (listed[next] === FULL && !isFull) next += 1;
+        const step = isFull ? FULL : typeof calls === "function" ? await calls(body) : (listed[next++] ?? "done");
         if (step === FULL) return Response.json({ error: { message: "This model's maximum context length is 128000 tokens. However, your messages resulted in 140000 tokens.", type: "invalid_request_error", code: "context_length_exceeded" } }, { status: 400 });
         if (typeof step === "string") message = { role: "assistant", content: step };
         else {

@@ -557,6 +557,8 @@ public enum NodEvent: Equatable, Sendable {
     public var stopped: Bool?
     /// The runtime ended in the middle of it. `stopped` is set as well, for older readers.
     public var cut: Bool?
+    /// Commands in the background that still run after a Stop.
+    public var goesOn: [String]?
     /// Where the conversation stood before this turn, in the engine's own words. With one, the
     /// chat can go back to there.
     public var mark: String?
@@ -1146,6 +1148,30 @@ public enum NodCommand: Equatable, Sendable {
     }
   }
 
+  public enum GoalDoneBy: String, Codable, Equatable, Sendable {
+    case person
+    case loop
+    case predicate
+  }
+
+  public struct MarkGoalDone: Codable, Equatable, Sendable {
+    public var goal: String?
+    public var by: GoalDoneBy?
+
+    public init(goal: String? = nil, by: GoalDoneBy? = nil) {
+      self.goal = goal
+      self.by = by
+    }
+  }
+
+  public struct SetGoal: Codable, Equatable, Sendable {
+    public var goal: String
+
+    public init(goal: String) {
+      self.goal = goal
+    }
+  }
+
   case send(Send)
   case stop
   case resolveHunk(ResolveHunk)
@@ -1157,6 +1183,8 @@ public enum NodCommand: Equatable, Sendable {
   case compact
   case setModel(SetModel)
   case markGoalDone
+  case markGoalDoneFor(MarkGoalDone)
+  case setGoal(SetGoal)
   case checkGoal
   case stopHelpers
   case answerQuestion(AnswerQuestion)

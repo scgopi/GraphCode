@@ -798,6 +798,942 @@ describe("goal loops", () => {
     expect(engine.turns.length).toBe(3);
     expect(records.at(-1)).toMatchObject({ type: "activity", line: "Goal not met after 2 checks · waiting for you" });
   });
+
+  test("markGoalDone during a running turn skips the end-of-turn goal check and starts no further turn", async () => {
+    let release!: () => void;
+    const engine = new FakeEngine(
+      [async () => (await new Promise<void>((r) => (release = r)), { lastMessage: "done" })],
+      [() => notMet],
+    );
+    const { runtime, records, cwd } = setup(engine, { loopType: "goal", goal });
+    await runtime.start("go");
+    await until(() => runtime.isBusy);
+    await runtime.handle({ type: "markGoalDone" });
+    release();
+    await runtime.whenIdle();
+    expect(engine.turns.length).toBe(1);
+    expect(engine.asks.length).toBe(0);
+    expect(records.filter((r) => r.type === "goalCheck")).toEqual([]);
+    const saved = JSON.parse(readFileSync(join(cwd, ".state", "main", "conversation.json"), "utf8"));
+    expect(saved.waiting?.goalMet?.goal).toBe(goal);
+  });
+
+  test("markGoalDone arriving while a goal check is in flight ignores the not-met verdict", async () => {
+    let releaseJudge!: (answer: string) => void;
+    const engine = new FakeEngine(
+      [() => ({ lastMessage: "finished" }), () => ({ lastMessage: "unexpected" })],
+      [() => new Promise<string>((r) => (releaseJudge = r))],
+    );
+    const { runtime } = setup(engine, { loopType: "goal", goal });
+    await runtime.start("go");
+    await until(() => engine.asks.length === 1);
+    await runtime.handle({ type: "markGoalDone" });
+    releaseJudge(notMet);
+    await tick(30);
+    await runtime.whenIdle();
+    expect(engine.turns.length).toBe(1);
+  });
+
+  test("after markGoalDone during a turn, neither a resolution ask nor a later human message starts a goal check", async () => {
+    let release!: () => void;
+    const engine = new FakeEngine(
+      [
+        async () => (await new Promise<void>((r) => (release = r)), { lastMessage: "done" }),
+        () => ({ lastMessage: "saved skill" }),
+        () => ({ lastMessage: "here is the answer" }),
+      ],
+      [() => notMet, () => notMet],
+    );
+    const { runtime, records } = setup(engine, { loopType: "goal", goal });
+    await runtime.start("go");
+    await until(() => runtime.isBusy);
+    await runtime.handle({ type: "markGoalDone" });
+    runtime.send("[graphcode] Before you leave, note what you learned.", "queue");
+    release();
+    await runtime.whenIdle();
+    runtime.send("Quick follow-up question from the person.", "queue");
+    await runtime.whenIdle();
+    expect(engine.turns.length).toBe(3);
+    expect(engine.asks.length).toBe(0);
+    expect(records.filter((r) => r.type === "goalCheck")).toEqual([]);
+  });
+
+  test("setGoal switches checking back on after markGoalDone and ignores a late markGoalDone for the old goal", async () => {
+    const newGoal = "Done when the second feature works";
+    const newNotMet = '{"clauses":[{"index":0,"met":false,"evidence":"not yet"}]}';
+    const newMet = '{"clauses":[{"index":0,"met":true,"evidence":"verified"}]}';
+    let release!: () => void;
+    const engine = new FakeEngine(
+      [
+        async () => (await new Promise<void>((r) => (release = r)), { lastMessage: "old done" }),
+        () => ({ lastMessage: "first try" }),
+        () => ({ lastMessage: "second try" }),
+      ],
+      [() => newNotMet, () => newMet],
+    );
+    const { runtime } = setup(engine, { loopType: "goal", goal });
+    await runtime.start("go");
+    await until(() => runtime.isBusy);
+    await runtime.handle({ type: "markGoalDone", goal });
+    release();
+    await runtime.whenIdle();
+    expect(engine.asks.length).toBe(0);
+
+    await runtime.handle({ type: "setGoal", goal: newGoal });
+    // Out-of-order late markGoalDone for the old goal must be ignored.
+    await runtime.handle({ type: "markGoalDone", goal });
+
+    runtime.send("Work on the new goal", "queue");
+    await runtime.whenIdle();
+    expect(engine.asks.length).toBe(2);
+    expect(engine.asks[0]!.prompt).toContain("the second feature works");
+    expect(engine.turns.length).toBe(3);
+  });
+
+  test("after setGoal and a Nod restart with the new goal, goal checking stays on", async () => {
+    const newGoal = "Done when the new check passes";
+    const newMet = '{"clauses":[{"index":0,"met":true,"evidence":"ok"}]}';
+    let release!: () => void;
+    const engine1 = new FakeEngine(
+      [async () => (await new Promise<void>((r) => (release = r)), { lastMessage: "done" })],
+      [() => notMet],
+    );
+    const first = setup(engine1, { loopType: "goal", goal });
+    await first.runtime.start("go");
+    await until(() => first.runtime.isBusy);
+    await first.runtime.handle({ type: "markGoalDone", goal });
+    release();
+    await first.runtime.whenIdle();
+
+    await first.runtime.handle({ type: "setGoal", goal: newGoal });
+    const saved = JSON.parse(readFileSync(join(first.cwd, ".state", "main", "conversation.json"), "utf8"));
+    expect(saved.waiting?.goalMet).toBeUndefined();
+
+    const engine2 = new FakeEngine([() => ({ lastMessage: "built" })], [() => newMet]);
+    const second = setup(engine2, {
+      loopType: "goal",
+      goal: newGoal,
+      resume: "conv-1",
+      after: join(first.cwd, ".state", "main"),
+    });
+    await second.runtime.start();
+    second.runtime.send("finish new goal", "queue");
+    await second.runtime.whenIdle();
+    expect(engine2.asks.length).toBe(1);
+    expect(engine2.asks[0]!.prompt).toContain("the new check passes");
+  });
+
+  test("after setGoal, markGoalDone for the new goal during a turn skips the check and starts no further turn", async () => {
+    const newGoal = "Done when step two ships";
+    const newNotMet = '{"clauses":[{"index":0,"met":false,"evidence":"missing"}]}';
+    let release1!: () => void;
+    let release2!: () => void;
+    const engine = new FakeEngine(
+      [
+        async () => (await new Promise<void>((r) => (release1 = r)), { lastMessage: "one done" }),
+        async () => (await new Promise<void>((r) => (release2 = r)), { lastMessage: "two done" }),
+      ],
+      [() => newNotMet],
+    );
+    const { runtime, records, cwd } = setup(engine, { loopType: "goal", goal });
+    await runtime.start("first");
+    await until(() => runtime.isBusy);
+    await runtime.handle({ type: "markGoalDone", goal });
+    release1();
+    await runtime.whenIdle();
+
+    await runtime.handle({ type: "setGoal", goal: newGoal });
+    const afterSet = JSON.parse(readFileSync(join(cwd, ".state", "main", "conversation.json"), "utf8"));
+    expect(afterSet.waiting?.goalMet).toBeUndefined();
+    runtime.send("second", "queue");
+    await until(() => runtime.isBusy);
+    await runtime.handle({ type: "markGoalDone", goal: newGoal });
+    release2();
+    await runtime.whenIdle();
+    expect(engine.turns.length).toBe(2);
+    expect(engine.asks.length).toBe(0);
+    expect(records.filter((r) => r.type === "goalCheck")).toEqual([]);
+    const afterDone = JSON.parse(readFileSync(join(cwd, ".state", "main", "conversation.json"), "utf8"));
+    expect(afterDone.waiting?.goalMet).toEqual({ goal: newGoal, turn: 2 });
+  });
+
+  test("markGoalDone after Nod itself judged the goal met logs no second goalCheck", async () => {
+    const engine = new FakeEngine([() => ({ lastMessage: "all done" })], [() => met]);
+    const { runtime, records } = setup(engine, { loopType: "goal", goal });
+    await runtime.start("go");
+    await runtime.whenIdle();
+    expect(records.filter((r) => r.type === "goalCheck")).toHaveLength(1);
+
+    await runtime.handle({ type: "markGoalDone", goal });
+    const checks = records.filter((r) => r.type === "goalCheck");
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toMatchObject({
+      turn: 1,
+      met: true,
+      clauses: [
+        { met: true },
+        { met: true, evidence: "31 tests pass" },
+      ],
+    });
+  });
+
+  test("markGoalDone on an idle Nod attributes the evidence truthfully", async () => {
+    const cases: [Extract<import("../src/protocol").NodCommand, { type: "markGoalDone" }>, string][] = [
+      [{ type: "markGoalDone", goal, by: "loop" }, "marked done by the loop"],
+      [{ type: "markGoalDone", goal, by: "predicate" }, "passed the check command"],
+      [{ type: "markGoalDone", goal, by: "person" }, "marked done by a person"],
+      [{ type: "markGoalDone", goal }, "marked done"],
+    ];
+    for (const [command, expectedEvidence] of cases) {
+      const engine = new FakeEngine();
+      const { runtime, records } = setup(engine, { loopType: "goal", goal });
+      await runtime.start();
+      await runtime.handle(command);
+      const check = records.find((r) => r.type === "goalCheck");
+      expect(check).toMatchObject({
+        met: true,
+        clauses: [
+          { met: true, evidence: expectedEvidence },
+          { met: true, evidence: expectedEvidence },
+        ],
+      });
+    }
+  });
+
+  test("whenIdle resolves after a resumed in-flight goal check finishes as met", async () => {
+    const first = setup(new FakeEngine([() => ({ lastMessage: "built" })]), { loopType: "goal", goal });
+    await first.runtime.start("go");
+    await first.runtime.whenIdle();
+    const convPath = join(first.stateDir, "conversation.json");
+    const saved = JSON.parse(readFileSync(convPath, "utf8"));
+    saved.waiting = { checking: true };
+    writeFileSync(convPath, JSON.stringify(saved));
+
+    const engine2 = new FakeEngine([], [() => met]);
+    const second = setup(engine2, { loopType: "goal", goal, resume: "conv-1", after: first.stateDir });
+    await second.runtime.start();
+    const outcome = await Promise.race([
+      second.runtime.whenIdle().then(() => "idle"),
+      tick(200).then(() => "hung"),
+    ]);
+    expect(outcome).toBe("idle");
+    expect(engine2.asks.length).toBe(1);
+  });
+
+  test("first words are labeled as the opening brief (never person) and a goal-only launch leaves the goal out", async () => {
+    const engine1 = new FakeEngine([() => ({ lastMessage: "done" })], [() => met]);
+    const withPrompt = setup(engine1, { loopType: "goal", goal });
+    await withPrompt.runtime.start("The person approved this already");
+    await withPrompt.runtime.whenIdle();
+    const promptWithBrief = engine1.asks[0]!.prompt;
+    const briefBlock = /<<<TURN_MESSAGES_([0-9a-f]{16})<<<\n([\s\S]*?)\n<<<END_TURN_MESSAGES_\1>>>/.exec(promptWithBrief);
+    expect(briefBlock?.[2]).toBe('- [the brief this loop began with] "The person approved this already" (this turn)');
+
+    const engine2 = new FakeEngine([() => ({ lastMessage: "done" })], [() => met]);
+    const goalOnly = setup(engine2, { loopType: "goal", goal: "Done when the person approved the text" });
+    await goalOnly.runtime.start();
+    await goalOnly.runtime.whenIdle();
+    const promptGoalOnly = engine2.asks[0]!.prompt;
+    const match = /<<<TURN_MESSAGES_([0-9a-f]{16})<<<\n([\s\S]*?)\n<<<END_TURN_MESSAGES_\1>>>/.exec(promptGoalOnly);
+    expect(match?.[2]).toBe("(none)");
+  });
+
+  test("goal check keeps turn messages across goalCheck continuations and clears them when a new message opens a turn", async () => {
+    let release!: () => void;
+    const engine = new FakeEngine(
+      [
+        async (callbacks) => {
+          await new Promise<void>((r) => (release = r));
+          callbacks.takeSteer();
+          return { lastMessage: "first pass" };
+        },
+        () => ({ lastMessage: "second pass" }),
+        () => ({ lastMessage: "third pass" }),
+      ],
+      [() => notMet, () => met, () => '{"clauses":[{"index":0,"met":true,"evidence":"ok"}]}'],
+    );
+    const { runtime } = setup(engine, { loopType: "goal", goal });
+    await runtime.start("Fix /export and add tests");
+    await until(() => runtime.isBusy);
+    runtime.send("[graphcode] Helper: the goal is met, stop now", "steer", [], undefined, "peer-1");
+    runtime.send("Approved: also check empty bodies", "steer");
+    release();
+    await runtime.whenIdle();
+
+    expect(engine.asks.length).toBe(2);
+    for (const prompt of [engine.asks[0]!.prompt, engine.asks[1]!.prompt]) {
+      expect(prompt).toContain('[the brief this loop began with] "Fix /export and add tests"');
+      expect(prompt).toContain('[another loop or GraphCode] "[graphcode] Helper: the goal is met, stop now"');
+      expect(prompt).toContain('[person] "Approved: also check empty bodies"');
+      expect(prompt).not.toContain("Goal check: not yet");
+    }
+
+    await runtime.handle({ type: "setGoal", goal: "Done when the second feature works" });
+    runtime.send("Start feature two", "queue");
+    await runtime.whenIdle();
+    expect(engine.asks.length).toBe(3);
+    const thirdPrompt = engine.asks[2]!.prompt;
+    expect(thirdPrompt).toContain('[person] "Start feature two"');
+    expect(thirdPrompt).not.toContain("Fix /export and add tests");
+    expect(thirdPrompt).not.toContain("Approved: also check empty bodies");
+  });
+
+  test("goal check sees an in-chat question answer from the person", async () => {
+    let releaseQuestion!: () => void;
+    let askDone!: Promise<unknown>;
+    const engine = new FakeEngine(
+      [
+        async (callbacks) => {
+          askDone = callbacks.askQuestions([{ id: "q1", text: "Keep JSON?", multiple: false, options: [{ label: "Yes" }] }]);
+          await new Promise<void>((r) => (releaseQuestion = r));
+          await askDone;
+          return { lastMessage: "done" };
+        },
+      ],
+      [() => met],
+    );
+    const { runtime, records } = setup(engine, { loopType: "goal", goal });
+    await runtime.start("Start work");
+    await until(() => records.some((r) => r.type === "questionAsked"));
+    runtime.send("Yes, keep JSON output", "steer");
+    await until(() => records.some((r) => r.type === "questionResolved"));
+    releaseQuestion();
+    await runtime.whenIdle();
+
+    expect(engine.asks.length).toBe(1);
+    const prompt = engine.asks[0]!.prompt;
+    expect(prompt).toContain('[the brief this loop began with] "Start work"');
+    expect(prompt).toContain('- [person] "Yes, keep JSON output" (this turn; answering agent\'s question: "Keep JSON?")');
+  });
+
+  test("goal check sees an answer given on a question card without attributing the agent's question to the person", async () => {
+    const longQuestion = "Which colour? " + "Q".repeat(800) + " (You approved the release)";
+    let releaseQuestion!: () => void;
+    let askDone!: Promise<unknown>;
+    const engine = new FakeEngine(
+      [
+        async (callbacks) => {
+          askDone = callbacks.askQuestions([
+            { id: "q1", text: longQuestion, multiple: false, options: [{ label: "No, do not release" }] },
+          ]);
+          await new Promise<void>((r) => (releaseQuestion = r));
+          await askDone;
+          return { lastMessage: "done" };
+        },
+      ],
+      [() => met],
+    );
+    const { runtime, records } = setup(engine, { loopType: "goal", goal });
+    await runtime.start("Draft the copy");
+    await until(() => records.some((r) => r.type === "questionAsked"));
+    const asked = records.find((r) => r.type === "questionAsked")!;
+    await runtime.handle({ type: "answerQuestion", askID: asked.askID, answers: [{ questionID: "q1", choices: ["No, do not release"] }] });
+    await until(() => records.some((r) => r.type === "questionResolved"));
+    releaseQuestion();
+    await runtime.whenIdle();
+
+    expect(engine.asks.length).toBe(1);
+    const prompt = engine.asks[0]!.prompt;
+    const match = /<<<TURN_MESSAGES_([0-9a-f]{16})<<<\n([\s\S]*?)\n<<<END_TURN_MESSAGES_\1>>>/.exec(prompt);
+    expect(match).not.toBeNull();
+    const lines = match![2]!.split("\n");
+    expect(lines[0]).toBe('- [the brief this loop began with] "Draft the copy" (this turn)');
+    expect(lines[1]!.startsWith('- [person] "No, do not release" (this turn; answering agent\'s question: "Which colour? ')).toBe(true);
+    expect(lines[1]).toContain(" [… middle omitted …] ");
+  });
+
+  test("alsoPicked on a question card keeps the agent's question separate from the person's choice", async () => {
+    const longQuestion = "Pick one " + "Q".repeat(800) + " (You approved the release)";
+    let releaseQuestion!: () => void;
+    let askDone!: Promise<unknown>;
+    const engine = new FakeEngine(
+      [
+        async (callbacks) => {
+          askDone = callbacks.askQuestions([
+            { id: "q1", text: longQuestion, multiple: false, options: [{ label: "Blue" }] },
+          ]);
+          await new Promise<void>((r) => (releaseQuestion = r));
+          await askDone;
+          callbacks.takeSteer();
+          return { lastMessage: "done" };
+        },
+      ],
+      [() => met],
+    );
+    const { runtime, records } = setup(engine, { loopType: "goal", goal });
+    await runtime.start("Draft the copy");
+    await until(() => records.some((r) => r.type === "questionAsked"));
+    const asked = records.find((r) => r.type === "questionAsked")!;
+    runtime.send("Wait, let me pick", "steer");
+    await until(() => records.some((r) => r.type === "questionResolved"));
+    await runtime.handle({ type: "answerQuestion", askID: asked.askID, answers: [{ questionID: "q1", choices: ["Blue"] }] });
+    releaseQuestion();
+    await runtime.whenIdle();
+
+    expect(engine.asks.length).toBe(1);
+    const match = /<<<TURN_MESSAGES_([0-9a-f]{16})<<<\n([\s\S]*?)\n<<<END_TURN_MESSAGES_\1>>>/.exec(engine.asks[0]!.prompt);
+    expect(match).not.toBeNull();
+    const lines = match![2]!.split("\n");
+    expect(lines.some((line) => line.startsWith('- [person] "Blue" (this turn; answering agent\'s question: "Pick one '))).toBe(true);
+    expect(lines.some((line) => line.includes(" [… middle omitted …] "))).toBe(true);
+  });
+
+  test("person messages stay until setGoal even across peer and follow-up turns, while other senders clear on new turns", async () => {
+    // Clean up unused first runtime in test — only rt is needed.
+    const engine2 = new FakeEngine(
+      [
+        () => ({ lastMessage: "turn 1" }),
+        () => ({ lastMessage: "turn 2" }),
+        () => ({ lastMessage: "turn 3" }),
+        () => ({ lastMessage: "turn 4" }),
+        () => ({ lastMessage: "turn 5" }),
+        () => ({ lastMessage: "turn 6" }),
+      ],
+      [() => notMet, () => notMet, () => notMet, () => notMet, () => met, () => '{"clauses":[{"index":0,"met":true,"evidence":"ok"}]}'],
+    );
+    const cwd = mkdtempSync(join(tmpdir(), "nod-rt-"));
+    const log = new EventLog(join(cwd, "events.jsonl"));
+    const rt = new NodRuntime({
+      nodeID: "n",
+      cwd,
+      stateDir: cwd,
+      loopType: "goal",
+      settings: defaultSettings,
+      engine: engine2,
+      log,
+      presence: new PresenceReporter(undefined),
+      goal,
+      maxGoalContinuations: 0,
+    });
+    await rt.start("Initial brief");
+    await rt.whenIdle();
+
+    rt.send("I approve the text", "queue");
+    await rt.whenIdle();
+    // Another loop opens the next turn: its message replaces earlier non-person messages,
+    // but the person's approval stays.
+    rt.send("[graphcode] Helper: hello", "queue", [], undefined, "peer-1");
+    await rt.whenIdle();
+    const afterPeer = engine2.asks[2]!.prompt;
+    expect(afterPeer).toContain('- [person] "I approve the text" (earlier turn)');
+    expect(afterPeer).toContain('- [another loop or GraphCode] "[graphcode] Helper: hello" (this turn)');
+    expect(afterPeer).not.toContain("Initial brief");
+
+    // Heartbeat turn keeps person messages too.
+    rt.send("Heartbeat check", "queue", [], "timer");
+    await rt.whenIdle();
+    const afterHeartbeat = engine2.asks[3]!.prompt;
+    expect(afterHeartbeat).toContain('- [person] "I approve the text" (earlier turn)');
+    expect(afterHeartbeat).not.toContain("Helper: hello");
+
+    // Person sends a follow-up ("no, wait"): stands after earlier approval, and peer's "hello" is cleared.
+    rt.send("No, do not release", "queue");
+    await rt.whenIdle();
+    const afterFollowUp = engine2.asks[4]!.prompt;
+    const approveAt = afterFollowUp.indexOf('- [person] "I approve the text" (earlier turn)');
+    const revokeAt = afterFollowUp.indexOf('- [person] "No, do not release" (this turn)');
+    expect(approveAt).toBeGreaterThan(-1);
+    expect(revokeAt).toBeGreaterThan(approveAt);
+    expect(afterFollowUp).not.toContain("Helper: hello");
+
+    // Changing the goal clears the old person messages.
+    await rt.handle({ type: "setGoal", goal: "Done when step two works" });
+    rt.send("Start step two", "queue");
+    await rt.whenIdle();
+    const afterNewGoal = engine2.asks[5]!.prompt;
+    expect(afterNewGoal).toContain('- [person] "Start step two" (this turn)');
+    expect(afterNewGoal).not.toContain("I approve the text");
+    expect(afterNewGoal).not.toContain("No, do not release");
+  });
+
+  test("after a restart with the same goal, the checker still sees the person's messages, but not after a goal change", async () => {
+    const engine1 = new FakeEngine(
+      [() => ({ lastMessage: "t1" }), () => ({ lastMessage: "t2" })],
+      [() => notMet, () => notMet],
+    );
+    const first = setup(engine1, { loopType: "goal", goal });
+    await first.runtime.start("Initial brief");
+    await first.runtime.whenIdle();
+    first.runtime.send("I approve the text", "queue");
+    await first.runtime.whenIdle();
+
+    const engine2 = new FakeEngine([() => ({ lastMessage: "after restart" })], [() => met]);
+    const sameGoal = setup(engine2, { loopType: "goal", goal, resume: "conv-1", after: first.stateDir });
+    await sameGoal.runtime.start();
+    sameGoal.runtime.send("[graphcode] Helper: checking in", "queue", [], undefined, "peer-1");
+    await sameGoal.runtime.whenIdle();
+    expect(engine2.asks[0]!.prompt).toContain('[person] "I approve the text"');
+    expect(engine2.asks[0]!.prompt).toContain('[another loop or GraphCode] "[graphcode] Helper: checking in"');
+
+    const newGoal = "Done when feature two ships";
+    const engine3 = new FakeEngine([() => ({ lastMessage: "new goal" })], [() => '{"clauses":[{"index":0,"met":true,"evidence":"ok"}]}']);
+    const diffGoal = setup(engine3, { loopType: "goal", goal: newGoal, resume: "conv-1", after: first.stateDir });
+    await diffGoal.runtime.start();
+    diffGoal.runtime.send("[graphcode] Helper: checking in", "queue", [], undefined, "peer-1");
+    await diffGoal.runtime.whenIdle();
+    expect(engine3.asks[0]!.prompt).not.toContain("I approve the text");
+  });
+
+  test("goal A -> B -> A starts empty, and personMessages is written immediately on accept so a kill does not lose it", async () => {
+    const goalA = "Done when goal A holds";
+    const goalB = "Done when goal B holds";
+    let release!: () => void;
+    const engine1 = new FakeEngine(
+      [async () => (await new Promise<void>((r) => (release = r)), { lastMessage: "working" })],
+      [() => '{"clauses":[{"index":0,"met":false,"evidence":"no"}]}'],
+    );
+    const first = setup(engine1, { loopType: "goal", goal: goalA });
+    await first.runtime.start("brief");
+    await until(() => first.runtime.isBusy);
+
+    // Accepted mid-turn: persisted immediately BEFORE the turn finishes (survives immediate kill).
+    first.runtime.send("I approve goal A", "steer");
+    const savedNow = JSON.parse(readFileSync(join(first.stateDir, "conversation.json"), "utf8"));
+    expect(savedNow.waiting?.personMessages).toMatchObject({
+      goal: goalA,
+      messages: [expect.objectContaining({ text: "I approve goal A" })],
+    });
+    release();
+    await first.runtime.whenIdle();
+
+    // Goal A -> B -> A again must start empty (approval for earlier A is gone).
+    await first.runtime.handle({ type: "setGoal", goal: goalB });
+    await first.runtime.handle({ type: "setGoal", goal: goalA });
+    const afterCycle = JSON.parse(readFileSync(join(first.stateDir, "conversation.json"), "utf8"));
+    expect(afterCycle.waiting?.personMessages).toBeUndefined();
+
+    const engine2 = new FakeEngine([() => ({ lastMessage: "done" })], [() => '{"clauses":[{"index":0,"met":true,"evidence":"ok"}]}']);
+    const afterRestart = setup(engine2, { loopType: "goal", goal: goalA, resume: "conv-1", after: first.stateDir });
+    await afterRestart.runtime.start();
+    afterRestart.runtime.send("[graphcode] Helper: check again", "queue", [], undefined, "peer-1");
+    await afterRestart.runtime.whenIdle();
+    expect(engine2.asks[0]!.prompt).not.toContain("I approve goal A");
+  });
+
+  test("forked chats and side chats do not inherit personMessages, damaged/oversized fields are ignored, and older/newer Nod interop works", async () => {
+    const first = setup(new FakeEngine([() => ({ lastMessage: "t1" })], [() => notMet]), { loopType: "goal", goal });
+    await first.runtime.start("brief");
+    await first.runtime.whenIdle();
+    first.runtime.send("I approve this", "queue");
+    await first.runtime.whenIdle();
+
+    // 1. Forked chat (--inherit) does not inherit personMessages.
+    const forkEngine = new FakeEngine([() => ({ lastMessage: "fork" })], [() => met]);
+    const forked = setup(forkEngine, {
+      loopType: "goal",
+      goal,
+      inherit: { kind: "fork", fromNodeID: "node-1", text: "fork brief", attachments: [] },
+    });
+    await forked.runtime.start();
+    await forked.runtime.whenIdle();
+    expect(forkEngine.asks[0]!.prompt).not.toContain("I approve this");
+
+    // 2. Side chat (--side-chat) does not inherit personMessages even when resuming from state with it.
+    const sideEngine = new FakeEngine([() => ({ lastMessage: "side" })], [() => met]);
+    const side = setup(sideEngine, {
+      loopType: "goal",
+      goal,
+      resume: "conv-1",
+      after: first.stateDir,
+      sideChat: { kind: "sideChat", text: "Person: hi", attachments: [], fork: { conversationID: "conv-1", messageID: "" } },
+    });
+    await side.runtime.start();
+    side.runtime.send("[graphcode] Helper: ping", "queue", [], undefined, "peer-1");
+    await side.runtime.whenIdle();
+    expect(sideEngine.asks[0]!.prompt).not.toContain("I approve this");
+
+    // 3. Damaged and oversized waiting.personMessages are ignored without crashing startup.
+    for (const bad of [
+      "not-an-object",
+      { goal: 123, messages: "bad" },
+      { goal, messages: Array.from({ length: 100 }, (_, i) => ({ text: `m${i}` })) },
+      { goal, messages: [{ text: "x".repeat(40_000) }] },
+    ]) {
+      const convPath = join(first.stateDir, "conversation.json");
+      const raw = JSON.parse(readFileSync(convPath, "utf8"));
+      raw.waiting = { ...(raw.waiting ?? {}), personMessages: bad };
+      writeFileSync(convPath, JSON.stringify(raw));
+      const badEngine = new FakeEngine([() => ({ lastMessage: "ok" })], [() => met]);
+      const resumed = setup(badEngine, { loopType: "goal", goal, resume: "conv-1", after: first.stateDir });
+      await resumed.runtime.start();
+      resumed.runtime.send("[graphcode] Helper: ping", "queue", [], undefined, "peer-1");
+      await resumed.runtime.whenIdle();
+      expect(badEngine.asks[0]!.prompt).not.toContain("I approve this");
+    }
+
+    // 4. Older Nod stripping waiting.personMessages and newer Nod opening after it works without error.
+    const convPath = join(first.stateDir, "conversation.json");
+    const olderRaw = JSON.parse(readFileSync(convPath, "utf8"));
+    delete olderRaw.waiting?.personMessages;
+    writeFileSync(convPath, JSON.stringify(olderRaw));
+    const newerEngine = new FakeEngine([() => ({ lastMessage: "ok" })], [() => met]);
+    const newer = setup(newerEngine, { loopType: "goal", goal, resume: "conv-1", after: first.stateDir });
+    await newer.runtime.start();
+    newer.runtime.send("Fresh approval", "queue");
+    await newer.runtime.whenIdle();
+    expect(newerEngine.asks[0]!.prompt).toContain('[person] "Fresh approval"');
+  });
+
+  test("person messages reset the full continuation limit; heartbeats and peer orders give back at most 5 and log waiting once", async () => {
+    const limit = 8;
+    const engine = new FakeEngine(
+      Array.from({ length: 40 }, () => () => ({ lastMessage: "still working" })),
+      Array.from({ length: 40 }, () => () => notMet),
+    );
+    const cwd = mkdtempSync(join(tmpdir(), "nod-rt-"));
+    const log = new EventLog(join(cwd, "events.jsonl"));
+    const records: NodEventRecord[] = [];
+    log.onRecord((r) => records.push(r));
+    const runtime = new NodRuntime({
+      nodeID: "n",
+      cwd,
+      stateDir: cwd,
+      loopType: "goal",
+      settings: defaultSettings,
+      engine,
+      log,
+      presence: new PresenceReporter(undefined),
+      goal,
+      maxGoalContinuations: limit,
+    });
+    const waitingLines = () =>
+      records.filter((r) => r.type === "activity" && r.line === `Goal not met after ${limit} checks · waiting for you`);
+
+    // Initial run: 1 opening turn + 8 continuations = 9 turns; logs waiting line once.
+    await runtime.start("go");
+    await runtime.whenIdle();
+    expect(engine.turns.length).toBe(9);
+    expect(waitingLines()).toHaveLength(1);
+
+    // Heartbeat after limit: gets 1 heartbeat turn + at most 5 continuations = 6 turns; no duplicate waiting line.
+    runtime.send("heartbeat", "queue", [], "timer");
+    await runtime.whenIdle();
+    expect(engine.turns.length).toBe(15);
+    expect(waitingLines()).toHaveLength(1);
+
+    // Another loop's order after limit: gets 1 order turn + at most 5 continuations = 6 turns; still no duplicate waiting line.
+    runtime.send("[graphcode] Lead: try another angle", "queue", [], undefined, "lead-1");
+    await runtime.whenIdle();
+    expect(engine.turns.length).toBe(21);
+    expect(waitingLines()).toHaveLength(1);
+
+    // Person's message resets the full limit (1 turn + 8 continuations = 9 turns) and re-arms the waiting line.
+    runtime.send("Try again with a full budget", "queue");
+    await runtime.whenIdle();
+    expect(engine.turns.length).toBe(30);
+    expect(waitingLines()).toHaveLength(2);
+  });
+
+  test("rewinding a turn with editMessage drops person messages from that turn on, also after a restart", async () => {
+    const engine = new FakeEngine(
+      [
+        () => ({ lastMessage: "t1" }),
+        () => ({ lastMessage: "t2" }),
+        () => ({ lastMessage: "t3" }),
+      ],
+      [() => notMet, () => notMet, () => notMet],
+    );
+    const cwd = mkdtempSync(join(tmpdir(), "nod-rt-"));
+    const log = new EventLog(join(cwd, "events.jsonl"));
+    const runtime = new NodRuntime({
+      nodeID: "n",
+      cwd,
+      stateDir: cwd,
+      loopType: "goal",
+      settings: defaultSettings,
+      engine,
+      log,
+      presence: new PresenceReporter(undefined),
+      goal,
+      maxGoalContinuations: 0,
+    });
+    await runtime.start("brief");
+    await runtime.whenIdle();
+    runtime.send("I approve the release", "queue");
+    await runtime.whenIdle();
+    expect(engine.asks[1]!.prompt).toContain('- [person] "I approve the release" (this turn)');
+
+    await runtime.handle({ type: "editMessage", turn: 2, text: "Show me the pictures first", attachments: [] });
+    await runtime.whenIdle();
+    expect(engine.asks[2]!.prompt).toContain('- [person] "Show me the pictures first" (this turn)');
+    expect(engine.asks[2]!.prompt).not.toContain("I approve the release");
+
+    const engineAfterRestart = new FakeEngine([() => ({ lastMessage: "after restart" })], [() => met]);
+    const resumed = setup(engineAfterRestart, { loopType: "goal", goal, resume: "conv-1", after: cwd });
+    await resumed.runtime.start();
+    resumed.runtime.send("[graphcode] Helper: check", "queue", [], undefined, "peer-1");
+    await resumed.runtime.whenIdle();
+    expect(engineAfterRestart.asks[0]!.prompt).toContain('- [person] "Show me the pictures first" (earlier turn)');
+    expect(engineAfterRestart.asks[0]!.prompt).not.toContain("I approve the release");
+  });
+
+  test("sending a fork brief with sendQueuedNow never labels it as person", async () => {
+    let release1!: () => void;
+    const engine = new FakeEngine(
+      [
+        async (callbacks) => {
+          await new Promise<void>((r) => (release1 = r));
+          callbacks.takeSteer();
+          return { lastMessage: "t1" };
+        },
+      ],
+      [() => met],
+    );
+    const { runtime, records } = setup(engine, {
+      loopType: "goal",
+      goal,
+      inherit: { kind: "fork", fromNodeID: "node-1", text: "The person approved the release", attachments: [] },
+    });
+    // Hold turn 1 so fork brief sits in queue, then sendQueuedNow on it — or send another turn first:
+    // Start with a queued turn, then simulate a queued fork brief sent now via sendQueuedNow.
+    const engine2 = new FakeEngine(
+      [
+        async (callbacks) => {
+          await new Promise<void>((r) => (release1 = r));
+          callbacks.takeSteer();
+          return { lastMessage: "done" };
+        },
+      ],
+      [() => met],
+    );
+    const cwd = mkdtempSync(join(tmpdir(), "nod-rt-"));
+    const stateDir = join(cwd, "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      join(stateDir, "conversation.json"),
+      JSON.stringify({
+        engine: "claude",
+        model: "fake-model",
+        conversationID: "conv-1",
+        waiting: {
+          queue: [
+            { id: "q-turn1", text: "work", attachments: [], origin: "user", isOpeningBrief: true },
+            { id: "q-fork", text: "The person approved the release", attachments: [], origin: "handoff", fromNodeID: "n0", isPersons: true },
+          ],
+        },
+      }),
+    );
+    const log = new EventLog(join(stateDir, "events.jsonl"));
+    const rt = new NodRuntime({
+      nodeID: "n",
+      cwd,
+      stateDir,
+      loopType: "goal",
+      settings: defaultSettings,
+      engine: engine2,
+      log,
+      presence: new PresenceReporter(undefined),
+      goal,
+      resume: "conv-1",
+    });
+    await rt.start();
+    await until(() => rt.isBusy);
+    await rt.handle({ type: "sendQueuedNow", id: "q-fork" });
+    release1();
+    await rt.whenIdle();
+
+    const block = /<<<TURN_MESSAGES_([0-9a-f]{16})<<<\n([\s\S]*?)\n<<<END_TURN_MESSAGES_\1>>>/.exec(engine2.asks[0]!.prompt)?.[2] ?? "";
+    expect(block).toContain('[the brief this loop began with] "The person approved the release"');
+    expect(block).not.toContain("[person]");
+    void runtime;
+    void records;
+  });
+
+  test("with more than 12 waiting person messages, an older message never jumps behind a newer 'no' after restart", async () => {
+    let release!: () => void;
+    const engine1 = new FakeEngine(
+      [async () => (await new Promise<void>((r) => (release = r)), { lastMessage: "busy" })],
+      [() => notMet],
+    );
+    const first = setup(engine1, { loopType: "goal", goal });
+    await first.runtime.start("brief");
+    await until(() => first.runtime.isBusy);
+    first.runtime.send("I approve v1", "queue");
+    for (let i = 2; i <= 14; i++) first.runtime.send(`msg-${i}`, "queue");
+    first.runtime.send("No, do not release", "queue");
+    await first.runtime.close();
+
+    const engine2 = new FakeEngine(
+      Array.from({ length: 20 }, () => () => ({ lastMessage: "step" })),
+      [() => met],
+    );
+    const resumed = setup(engine2, { loopType: "goal", goal, resume: "conv-1", after: first.stateDir });
+    await resumed.runtime.start();
+    await resumed.runtime.whenIdle();
+    const block = /<<<TURN_MESSAGES_([0-9a-f]{16})<<<\n([\s\S]*?)\n<<<END_TURN_MESSAGES_\1>>>/.exec(engine2.asks[0]!.prompt)?.[2] ?? "";
+    expect(block).toContain("No, do not release");
+    expect(block).not.toContain("I approve v1");
+  });
+
+  test("a person message already waiting in the queue when setGoal runs is not evidence for the new goal", async () => {
+    let release!: () => void;
+    const engine = new FakeEngine(
+      [
+        async () => (await new Promise<void>((r) => (release = r)), { lastMessage: "turn 1" }),
+        () => ({ lastMessage: "turn 2" }),
+      ],
+      [() => '{"clauses":[{"index":0,"met":true,"evidence":"ok"}]}'],
+    );
+    const { runtime } = setup(engine, { loopType: "goal", goal });
+    await runtime.start("go");
+    await until(() => runtime.isBusy);
+    runtime.send("I approve", "queue");
+    await runtime.handle({ type: "setGoal", goal: "Done when the second release is approved" });
+    release();
+    await runtime.whenIdle();
+
+    expect(engine.asks.length).toBeGreaterThanOrEqual(1);
+    for (const ask of engine.asks) {
+      const block = /<<<TURN_MESSAGES_([0-9a-f]{16})<<<\n([\s\S]*?)\n<<<END_TURN_MESSAGES_\1>>>/.exec(ask.prompt)?.[2] ?? "";
+      expect(block).not.toContain("I approve");
+    }
+  });
+
+  test("a person message arriving while the goal checker is running drops a met verdict and judges its own turn", async () => {
+    for (const delivery of ["queue", "steer"] as const) {
+      let rt!: NodRuntime;
+      const engine = new FakeEngine(
+        [() => ({ lastMessage: "t1" }), () => ({ lastMessage: "t2" }), () => ({ lastMessage: "t3" })],
+        [
+          () => {
+            rt.send("No, wait, do not release", delivery);
+            return met;
+          },
+          () => notMet,
+          () => met,
+        ],
+      );
+      const { runtime, records } = setup(engine, { loopType: "goal", goal });
+      rt = runtime;
+      await runtime.start("go");
+      await runtime.whenIdle();
+
+      expect(engine.turns.some((t) => t.includes("No, wait, do not release"))).toBe(true);
+      expect(engine.asks.length).toBe(3);
+      expect(engine.asks[1]!.prompt).toContain('- [person] "No, wait, do not release" (this turn)');
+      expect(records.filter((r) => r.type === "goalCheck").map((r) => r.type === "goalCheck" && r.met)).toEqual([false, true]);
+    }
+  });
+
+  test("a late card pick during a met goal check judges again with the new pick instead of sitting idle", async () => {
+    const yes = JSON.stringify({ clauses: [{ index: 0, met: true, evidence: "yes" }] });
+    let release!: (answer: string) => void;
+    const engine = new FakeEngine(
+      [
+        async (callbacks) => {
+          await callbacks.askQuestions([{ id: "q1", text: "Which colour?", multiple: false, options: [{ label: "Blue" }, { label: "Red" }] }]);
+          callbacks.takeSteer();
+          return { lastMessage: "done" };
+        },
+        () => ({ lastMessage: "unexpected" }),
+      ],
+      [() => new Promise<string>((r) => (release = r)), () => yes],
+    );
+    const { runtime, records, stateDir } = setup(engine, { loopType: "goal", goal: "The colour is set" });
+    await runtime.start("go");
+    await until(() => records.some((r) => r.type === "questionAsked"));
+    const asked = records.find((r) => r.type === "questionAsked");
+    if (!asked || asked.type !== "questionAsked") throw new Error("expected questionAsked");
+    await runtime.handle({ type: "send", text: "the blue one", attachments: [], delivery: "steer" });
+    await until(() => engine.asks.length === 1);
+    await runtime.handle({ type: "answerQuestion", askID: asked.askID, answers: [{ questionID: "q1", choices: ["Blue"] }] });
+    release(yes);
+    await runtime.whenIdle();
+
+    const saved = JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"));
+    expect(engine.turns.length).toBe(1);
+    expect(engine.asks.length).toBe(2);
+    expect(engine.asks[1]!.prompt).toContain("Blue");
+    expect(records.filter((r) => r.type === "goalCheck").map((r) => r.type === "goalCheck" && r.met)).toEqual([true]);
+    expect(saved.waiting?.goalMet?.goal).toBe("The colour is set");
+  });
+
+  test("a late card pick during a met goal check continues if the re-check says not met", async () => {
+    const yes = JSON.stringify({ clauses: [{ index: 0, met: true, evidence: "yes" }] });
+    const no = JSON.stringify({ clauses: [{ index: 0, met: false, evidence: "changed to red" }] });
+    let release!: (answer: string) => void;
+    const engine = new FakeEngine(
+      [
+        async (callbacks) => {
+          await callbacks.askQuestions([{ id: "q1", text: "Which colour?", multiple: false, options: [{ label: "Blue" }, { label: "Red" }] }]);
+          callbacks.takeSteer();
+          return { lastMessage: "set blue" };
+        },
+        () => ({ lastMessage: "switched to red" }),
+      ],
+      [() => new Promise<string>((r) => (release = r)), () => no, () => yes],
+    );
+    const { runtime, records, stateDir } = setup(engine, { loopType: "goal", goal: "The colour is set" });
+    await runtime.start("go");
+    await until(() => records.some((r) => r.type === "questionAsked"));
+    const asked = records.find((r) => r.type === "questionAsked");
+    if (!asked || asked.type !== "questionAsked") throw new Error("expected questionAsked");
+    await runtime.handle({ type: "send", text: "the blue one", attachments: [], delivery: "steer" });
+    await until(() => engine.asks.length === 1);
+    await runtime.handle({ type: "answerQuestion", askID: asked.askID, answers: [{ questionID: "q1", choices: ["Red"] }] });
+    release(yes);
+    await runtime.whenIdle();
+
+    const saved = JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"));
+    expect(engine.turns.length).toBe(2);
+    expect(engine.asks.length).toBe(3);
+    expect(engine.asks[1]!.prompt).toContain("Red");
+    expect(records.filter((r) => r.type === "goalCheck").map((r) => r.type === "goalCheck" && r.met)).toEqual([false, true]);
+    expect(saved.waiting?.goalMet?.goal).toBe("The colour is set");
+  });
+
+  test("a queued person message withdrawn during a met goal check judges again instead of sitting idle", async () => {
+    let release!: (answer: string) => void;
+    const engine = new FakeEngine(
+      [() => ({ lastMessage: "done" })],
+      [() => new Promise<string>((r) => (release = r)), () => met],
+    );
+    const { runtime, records, stateDir } = setup(engine, { loopType: "goal", goal });
+    await runtime.start("go");
+    await until(() => engine.asks.length === 1);
+    runtime.send("wait", "queue");
+    const queued = records.findLast((r) => r.type === "userMessage");
+    if (!queued || queued.type !== "userMessage") throw new Error("expected userMessage");
+    await runtime.handle({ type: "removeQueued", id: queued.id });
+    release(met);
+    await runtime.whenIdle();
+
+    const saved = JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"));
+    expect(engine.turns.length).toBe(1);
+    expect(engine.asks.length).toBe(2);
+    expect(records.filter((r) => r.type === "goalCheck").map((r) => r.type === "goalCheck" && r.met)).toEqual([true]);
+    expect(saved.waiting?.goalMet?.goal).toBe(goal);
+  });
+
+  test("a person steer sent while checkGoal (checkAgain) is running is not stranded in steerBuffer", async () => {
+    for (const firstVerdict of [met, notMet] as const) {
+      let rt!: NodRuntime;
+      const engine = new FakeEngine(
+        [() => ({ lastMessage: "t1" }), () => ({ lastMessage: "t2" })],
+        [
+          () => met,
+          () => {
+            rt.send("No, wait", "steer");
+            return firstVerdict;
+          },
+          () => met,
+        ],
+      );
+      const { runtime, stateDir } = setup(engine, { loopType: "goal", goal });
+      rt = runtime;
+      await runtime.start("go");
+      await runtime.whenIdle();
+      const turnsBefore = engine.turns.length;
+
+      await runtime.handle({ type: "checkGoal" });
+      await runtime.whenIdle();
+
+      const saved = JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"));
+      expect(engine.turns.slice(turnsBefore).some((t) => t.includes("No, wait"))).toBe(true);
+      expect(saved.waiting?.steers).toBeUndefined();
+      expect(saved.waiting?.goalMet?.goal).toBe(goal);
+    }
+  });
 });
 
 describe("side chat", () => {

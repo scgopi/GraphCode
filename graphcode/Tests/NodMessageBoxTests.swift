@@ -125,6 +125,27 @@ struct NodMessageBoxTests {
     #expect(notes.first?.hasSuffix("Edits to 2 files were kept.") == true)
   }
 
+  @Test(arguments: [
+    (["bun run dev"], " “bun run dev” goes on running."),
+    (["a", "b"], " 2 commands go on running."),
+  ])
+  func aStopSaysWhatGoesOnRunning(commands: [String], words: String) {
+    var log = NodLog()
+    log.session()
+    log.turn(1)
+    log.add(
+      "turnEnded",
+      [
+        "turn": 1, "filesChanged": 2, "added": 3, "removed": 0, "stopped": true,
+        "goesOn": commands,
+      ])
+    let notes = rows(log).compactMap { row -> String? in
+      if case .stopped(let text, _, _) = row.content { return text } else { return nil }
+    }
+    #expect(notes.count == 1)
+    #expect(notes.first?.hasSuffix(". Edits to 2 files were kept." + words) == true)
+  }
+
   @Test
   func aTurnARestartCutIsNotOneThePersonStopped() {
     func note(_ log: NodLog) -> (text: String, canContinue: Bool, canUndo: Bool)? {

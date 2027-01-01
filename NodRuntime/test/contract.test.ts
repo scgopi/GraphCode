@@ -1,10 +1,16 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { planLeft } from "../src/antigravityEngine";
+import { ControlSocket } from "../src/controlSocket";
 import { EventLog } from "../src/eventLog";
+import { PresenceReporter } from "../src/presence";
 import { parseCommand, type NodEvent } from "../src/protocol";
+import { NodRuntime } from "../src/runtime";
+import { defaultSettings } from "../src/settings";
+import { FakeEngine, until } from "./fakeEngine";
 
 const domain = join(import.meta.dir, "..", "..", "GraphcodeKit", "Sources", "Domain");
 const protocolSwift = [join(domain, "NodProtocol.swift"), join(domain, "NodProtocol+Coding.swift")];
@@ -73,26 +79,115 @@ test.skipIf(!swiftc)(
     expect(out.filter((l) => !l.startsWith("OK") && !l.startsWith("CMD"))).toEqual([]);
     expect(out.filter((l) => l.startsWith("OK")).length).toBe(everyEvent.length);
     expect(run.exitCode).toBe(0);
-    const commands = out.filter((l) => l.startsWith("CMD ")).map((l) => parseCommand(l.slice(4)));
+    const rawCommands = out.filter((l) => l.startsWith("CMD ")).map((l) => l.slice(4));
+    const commands = rawCommands.map((l) => parseCommand(l));
     expect(commands.map((c) => c.type)).toEqual([
       "send", "stop", "resolveHunk", "resolvePermission", "runPlan", "fork", "sendDraft", "compact", "setModel", "markGoalDone",
-      "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort", "setContext",
+      "markGoalDone", "setGoal", "checkGoal", "answerQuestion", "resolveConflict", "stopHelpers", "setMode", "setEffort", "setContext",
       "holdQueued", "editQueued", "removeQueued", "sendQueuedNow", "editMessage", "undoEdits",
       "stopCommand", "startFresh", "runPlan", "forgetPermission", "send", "send", "renew",
     ]);
     // Only a heartbeat may name its origin from outside.
-    expect(commands[27]).toEqual({ type: "send", text: "beat", delivery: "queue", attachments: [], origin: "timer" });
-    expect(commands[28]).toEqual({ type: "send", text: "not a beat", delivery: "queue", attachments: [] });
+    expect(commands[29]).toEqual({ type: "send", text: "beat", delivery: "queue", attachments: [], origin: "timer" });
+    expect(commands[30]).toEqual({ type: "send", text: "not a beat", delivery: "queue", attachments: [] });
     expect(commands[0]).not.toHaveProperty("origin");
-    expect(commands[21]).toMatchObject({ type: "editMessage", turn: 3, text: "better", attachments: [{ reference: "A.swift" }] });
-    expect(commands[22]).toEqual({ type: "undoEdits", turn: 3 });
-    expect(commands[23]).toEqual({ type: "stopCommand", callID: "c1" });
-    expect(commands[11]).toEqual({ type: "answerQuestion", askID: "q1", answers: [{ questionID: "1", choices: ["A", "B"] }] });
-    expect(commands[18]).toEqual({ type: "editQueued", id: "u", text: "hello", attachments: [{ kind: "file", reference: "A.swift", label: undefined }] });
-    expect(commands[25]).toMatchObject({ mode: "composite", loops: 3, nodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" });
-    expect(commands[26]).toEqual({ type: "forgetPermission", kind: "shell", subject: "a \"b\"\nc" });
+    expect(commands[10]).toEqual({ type: "markGoalDone", goal: "Ship it", by: "loop" });
+    expect(commands[11]).toEqual({ type: "setGoal", goal: "Ship it" });
+    expect(commands[23]).toMatchObject({ type: "editMessage", turn: 3, text: "better", attachments: [{ reference: "A.swift" }] });
+    expect(commands[24]).toEqual({ type: "undoEdits", turn: 3 });
+    expect(commands[25]).toEqual({ type: "stopCommand", callID: "c1" });
+    expect(commands[13]).toEqual({ type: "answerQuestion", askID: "q1", answers: [{ questionID: "1", choices: ["A", "B"] }] });
+    expect(commands[20]).toEqual({ type: "editQueued", id: "u", text: "hello", attachments: [{ kind: "file", reference: "A.swift", label: undefined }] });
+    expect(commands[27]).toMatchObject({ mode: "composite", loops: 3, nodeID: "9B3408F9-9B16-447F-A439-FC2AA8C02D06" });
+    expect(commands[28]).toEqual({ type: "forgetPermission", kind: "shell", subject: "a \"b\"\nc" });
     expect(commands[0]).toMatchObject({ delivery: "steer", attachments: [{ kind: "loopTranscript", reference: "A1", label: "Pricing" }] });
     expect(commands[4]).toMatchObject({ steps: [{ files: ["A.swift"], size: "small", editedByHuman: true }] });
+  },
+  180_000,
+);
+
+test.skipIf(!swiftc)(
+  "Swift-encoded setGoal then markGoalDone over control.sock switches the goal and starts no further turn",
+  async () => {
+    const dir = mkdtempSync(join("/tmp", "nod-c2c-"));
+    const cwd = join(dir, "w");
+    const stateDir = join(dir, "s");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(stateDir, { recursive: true });
+    const log = new EventLog(join(stateDir, "events.jsonl"));
+    const empty = join(dir, "empty.jsonl");
+    writeFileSync(empty, "");
+    const binary = join(dir, "contract");
+    const build = Bun.spawnSync([swiftc!, "-O", "-module-name", "Contract", ...protocolSwift, join(import.meta.dir, "swift", "main.swift"), "-o", binary]);
+    expect(build.exitCode).toBe(0);
+    const run = Bun.spawnSync([binary, empty]);
+    expect(run.exitCode).toBe(0);
+    const cmdLines = run.stdout.toString().trim().split("\n").filter((l) => l.startsWith("CMD ")).map((l) => l.slice(4));
+    const setGoalLine = cmdLines.find((l) => l.includes('"type":"setGoal"'))!;
+    const markGoalDoneLine = cmdLines.find((l) => l.includes('"type":"markGoalDone"') && l.includes('"goal":"Ship it"'))!;
+    expect(setGoalLine).toBeTruthy();
+    expect(markGoalDoneLine).toBeTruthy();
+
+    let releaseTurn2!: () => void;
+    const engine = new FakeEngine(
+      [
+        () => ({ lastMessage: "first goal met" }),
+        async () => (await new Promise<void>((r) => (releaseTurn2 = r)), { lastMessage: "second goal done" }),
+      ],
+      [
+        () => '{"clauses":[{"index":0,"met":true,"evidence":"ok"}]}',
+        () => '{"clauses":[{"index":0,"met":false,"evidence":"judge disagrees"}]}',
+      ],
+    );
+    const presence = new PresenceReporter("graphcode-node-1", async () => {}, dir);
+    const runtime = new NodRuntime({
+      nodeID: "node-1",
+      cwd,
+      stateDir,
+      loopType: "goal",
+      settings: defaultSettings,
+      engine,
+      log,
+      presence,
+      goal: "Initial goal",
+    });
+    const socketPath = join(dir, "control.sock");
+    const control = new ControlSocket(socketPath, (command, id) => runtime.handle(command, id));
+    await control.listen();
+    const sendLine = (line: string) =>
+      new Promise<string>((resolve, reject) => {
+        const client = connect(socketPath, () => client.write(line + "\n"));
+        let buf = "";
+        client.setEncoding("utf8");
+        client.on("data", (chunk: string) => {
+          buf += chunk;
+          if (buf.includes("\n")) {
+            client.end();
+            resolve(buf.trim());
+          }
+        });
+        client.on("error", reject);
+      });
+    try {
+      await runtime.start("first");
+      await runtime.whenIdle();
+      expect(engine.asks.length).toBe(1);
+
+      expect(JSON.parse(await sendLine(setGoalLine))).toEqual({ ok: true });
+      runtime.send("second", "queue");
+      await until(() => runtime.isBusy);
+      expect(JSON.parse(await sendLine(markGoalDoneLine))).toEqual({ ok: true });
+      releaseTurn2();
+      await runtime.whenIdle();
+
+      expect(engine.turns.length).toBe(2);
+      expect(engine.asks.length).toBe(1);
+      const saved = JSON.parse(readFileSync(join(stateDir, "conversation.json"), "utf8"));
+      expect(saved.waiting?.goalMet).toEqual({ goal: "Ship it", turn: 2 });
+    } finally {
+      await control.close();
+      await runtime.close();
+    }
   },
   180_000,
 );

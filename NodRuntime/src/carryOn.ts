@@ -24,6 +24,12 @@ export interface Pending {
   carriesOn?: boolean;
   /** The agent may have seen it in a turn that failed or was cut. */
   isRepeated?: boolean;
+  /** Launch-time opening prompt whose author is not known to be the person. */
+  isOpeningBrief?: boolean;
+  /** The goal text itself sent as turn 1 when no prompt or brief was given. */
+  isGoalPrompt?: boolean;
+  /** Accepted before the current goal was set; not evidence for the new goal. */
+  isPriorGoal?: boolean;
 }
 
 export interface Steer {
@@ -32,6 +38,9 @@ export interface Steer {
   attachments: NodAttachment[];
   fromNodeID?: string;
   fromOthers?: boolean;
+  isOpeningBrief?: boolean;
+  isGoalPrompt?: boolean;
+  isPriorGoal?: boolean;
   at?: number;
 }
 
@@ -53,6 +62,14 @@ export interface Current {
   costBaseline: number;
 }
 
+export interface SavedPersonMessage {
+  id?: string;
+  text: string;
+  inReplyToQuestion?: string;
+  turn?: number;
+  at?: number;
+}
+
 /** What `conversation.json` keeps under `waiting` for the process after this one. */
 export interface Waiting {
   /** Ids of the messages it has taken. One whose answer was lost comes again. */
@@ -67,10 +84,45 @@ export interface Waiting {
   checking?: boolean;
   /** The goal is not judged before a message comes. */
   goalRests?: boolean;
+  /** "Goal not met after N checks" was already written for the current run. */
+  goalLimitReported?: boolean;
   /** Nothing starts before the person says something. */
   paused?: boolean;
   lastRequest?: string;
   goalMet?: { goal: string; turn: number };
+  personMessages?: { goal: string; messages: SavedPersonMessage[] };
+}
+
+const MAX_READ_PERSON_MESSAGES = 64;
+const MAX_READ_PERSON_CHARS = 32_000;
+
+/** Validates saved person messages from `conversation.json`; ignores damaged or oversized fields. */
+export function readSavedPersonMessages(raw: unknown, activeGoal: string | undefined): SavedPersonMessage[] {
+  if (!activeGoal || typeof raw !== "object" || raw === null || Array.isArray(raw)) return [];
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.goal !== "string" || obj.goal.trim() !== activeGoal.trim()) return [];
+  if (!Array.isArray(obj.messages) || obj.messages.length > MAX_READ_PERSON_MESSAGES) return [];
+  const result: SavedPersonMessage[] = [];
+  let totalChars = 0;
+  for (const entry of obj.messages) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return [];
+    const item = entry as Record<string, unknown>;
+    if (typeof item.text !== "string") return [];
+    if (item.id !== undefined && typeof item.id !== "string") return [];
+    if (item.inReplyToQuestion !== undefined && typeof item.inReplyToQuestion !== "string") return [];
+    if (item.turn !== undefined && (typeof item.turn !== "number" || !Number.isInteger(item.turn) || item.turn < 0)) return [];
+    if (item.at !== undefined && (typeof item.at !== "number" || !Number.isFinite(item.at))) return [];
+    totalChars += item.text.length + (item.inReplyToQuestion?.length ?? 0);
+    if (totalChars > MAX_READ_PERSON_CHARS) return [];
+    result.push({
+      ...(item.id ? { id: item.id } : {}),
+      text: item.text,
+      ...(item.inReplyToQuestion ? { inReplyToQuestion: item.inReplyToQuestion } : {}),
+      ...(item.turn !== undefined ? { turn: item.turn } : {}),
+      ...(item.at !== undefined ? { at: item.at } : {}),
+    });
+  }
+  return result;
 }
 
 const FILE = "conversation.json";

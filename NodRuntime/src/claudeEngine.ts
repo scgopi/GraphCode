@@ -24,7 +24,9 @@ import type { ProviderVerdict } from "./permissions";
 import { projectWords } from "./projectWords";
 import { longCostsMore, sizeFor } from "./contextSize";
 import { efforts, type NodAttachment, type NodContext, type NodEffort, type NodQuestion } from "./protocol";
+import { endWithAllBelow } from "./processes";
 import { comingLine } from "./serverStart";
+import { CLOSE_MS, endedLine, StopLimit, type StopWaits } from "./stopLimit";
 import { summarizeResult } from "./tools";
 
 /** Tools that only look, or only keep the agent's own notes. Every other one is asked about. */
@@ -124,6 +126,8 @@ export interface ClaudeEngineOptions {
   executable?: string;
   /** Rules of an organisation; only tests set them. */
   managed?: Options["managedSettings"];
+  /** How long Claude Code has to stop, and to end when the chat closes. */
+  stopWaits?: StopWaits;
   /** The SDK's `query`; tests pass a fake to see the options a session opens with. */
   query?: typeof query;
 }
@@ -205,6 +209,7 @@ export class ClaudeEngine implements Engine {
   /** Files as they were before an edit that Claude decides about, by the tool's use. */
   private before = new Map<string, { path: string; text: string | undefined }>();
   onProblem?: (message: string) => void;
+  leftRunning?: (pid: number, serversBegan?: number[]) => Promise<boolean>;
   /** The helpers at work, each with the tool call that started it. */
   private helpers = new Map<string, string>();
   private thinkingBlocks = 0;
@@ -214,7 +219,19 @@ export class ClaudeEngine implements Engine {
   /** The newest entry this conversation could be resumed at; see `opening`. */
   endMark?: string;
 
-  constructor(private readonly options: ClaudeEngineOptions) {}
+  /** The process of the newest one. */
+  private pid?: number;
+  /** Its tool servers begin with it. */
+  private programBegan = 0;
+  /** The one Nod had to end. What it leaves unanswered means nothing. */
+  private silent?: Query;
+  /** Before a turn Claude Code is told whether it has to ask, and a Stop can come then. */
+  private isAsking = false;
+  private readonly stopLimit: StopLimit;
+
+  constructor(private readonly options: ClaudeEngineOptions) {
+    this.stopLimit = new StopLimit((isClosing) => this.endSilent(isClosing), options.stopWaits);
+  }
 
   async start(start: EngineStart): Promise<EngineSession> {
     this.start_ = start;
@@ -247,7 +264,7 @@ export class ClaudeEngine implements Engine {
   }
 
   async rewind(mark: string): Promise<EngineSession> {
-    await this.close();
+    await this.shut();
     if (mark === EMPTY || mark.startsWith(COPY)) this.conversationID = randomUUID();
     this.endMark = mark;
     this.settle();
@@ -314,7 +331,13 @@ export class ClaudeEngine implements Engine {
       ...(this.options.executable ? { pathToClaudeCodeExecutable: this.options.executable } : {}),
       stderr: () => {},
     };
-    this.q = (this.options.query ?? query)({ prompt: this.inbox, options });
+    this.pid = undefined;
+    // The SDK has this option and does not list it.
+    const watched = { ...options, onProcessSpawned: (pid: number) => {
+      this.pid = pid;
+      this.programBegan = performance.now();
+    } };
+    this.q = (this.options.query ?? query)({ prompt: this.inbox, options: watched });
     this.consumer = this.consume(this.q);
     void this.readWindow();
     this.opened = conversation.resume ? this.readTotalsAtOpen(this.q) : Promise.resolve();
@@ -348,7 +371,7 @@ export class ClaudeEngine implements Engine {
     const gone: TurnResult = { ...result, failure: { kind: "engineError", message: GONE } };
     if (!isUnanswered?.()) return gone;
     // Claude Code keeps no conversation before its first message, so it is opened the way it began.
-    await this.close();
+    await this.shut();
     this.endMark = isEntry(beginning) ? EMPTY : beginning;
     this.mark = this.endMark;
     this.open(this.opening(this.endMark));
@@ -360,13 +383,33 @@ export class ClaudeEngine implements Engine {
   async setApprovals(approvals: Approvals): Promise<string | undefined> {
     if (!this.options.apiKey || (approvals === "ask" && this.approvals === "ask")) return undefined;
     if (!this.q) this.openAgain();
+    const q = this.q!;
     if (this.turn) this.turn.allowedAnyway = [];
+    this.isAsking = true;
+    try {
+      return await this.tellApprovals(q, approvals);
+    } catch (error) {
+      if (this.silent === q) return undefined;
+      throw error;
+    } finally {
+      this.isAsking = false;
+      if (!this.turn) this.stopLimit.over();
+    }
+  }
+
+  private async tellApprovals(q: Query, approvals: Approvals): Promise<string | undefined> {
     if (approvals === "ask") {
-      await this.q!.setPermissionMode("default");
+      await q.setPermissionMode("default");
       this.approvals = "ask";
       return undefined;
     }
-    const refused = await this.q!.setPermissionMode("auto").then((answer) => answer?.mode !== "auto", () => true);
+    const refused = await q.setPermissionMode("auto").then(
+      (answer) => answer?.mode !== "auto",
+      (error) => {
+        if (this.silent === q) throw error;
+        return true;
+      },
+    );
     this.approvals = refused ? "ask" : "auto";
     return refused ? NO_AUTO : undefined;
   }
@@ -374,7 +417,7 @@ export class ClaudeEngine implements Engine {
   private async goShort(mark?: string): Promise<void> {
     this.context = "short";
     this.onContextRefused?.("short");
-    await this.close();
+    await this.shut();
     // Claude Code has begun this conversation, so it cannot begin once more under its id.
     this.open(mark !== undefined && isEntry(mark) ? this.opening(mark) : { resume: this.conversationID });
   }
@@ -384,7 +427,7 @@ export class ClaudeEngine implements Engine {
     if (context === this.context) return;
     this.context = context;
     if (!this.q) return;
-    await this.close();
+    await this.shut();
     this.openAgain();
     await this.readWindow();
   }
@@ -403,7 +446,7 @@ export class ClaudeEngine implements Engine {
   async renew(servers: McpMount["servers"]): Promise<undefined> {
     if (this.start_?.mcp) this.start_.mcp = { ...this.start_.mcp, servers };
     if (!this.q) return;
-    await this.close();
+    await this.shut();
     this.openAgain();
   }
 
@@ -427,8 +470,10 @@ export class ClaudeEngine implements Engine {
     this.inbox?.push({ ...userMessage(text, attachments, this.start_!.cwd), uuid });
   }
 
-  async interrupt(): Promise<void> {
+  async interrupt(isClosing = false): Promise<void> {
     const { turn } = this;
+    if (!turn && !this.isAsking) return;
+    this.stopLimit.begin(isClosing);
     if (!turn) return;
     turn.interrupted = true;
     // The message has to be on its way before the Stop.
@@ -572,7 +617,26 @@ export class ClaudeEngine implements Engine {
     return text;
   }
 
+  private async endSilent(isClosing: boolean): Promise<void> {
+    const { q, pid } = this;
+    this.silent = q;
+    // The next message opens another one.
+    this.q = undefined;
+    this.inbox = undefined;
+    const tookMore = !isClosing && pid !== undefined && (await this.leftRunning?.(pid, [this.programBegan]));
+    if (pid) await endWithAllBelow(pid);
+    if (!isClosing) this.onProblem?.(endedLine("Claude", tookMore));
+    q?.close();
+  }
+
   async close(): Promise<void> {
+    const { pid } = this;
+    const limit = setTimeout(() => pid && void endWithAllBelow(pid), this.options.stopWaits?.close ?? CLOSE_MS);
+    await this.shut();
+    clearTimeout(limit);
+  }
+
+  private async shut(): Promise<void> {
     this.inbox?.end();
     this.q?.close();
     await this.consumer?.catch(() => {});
@@ -720,6 +784,7 @@ export class ClaudeEngine implements Engine {
     const turn = this.turn;
     if (!turn) return;
     this.turn = undefined;
+    this.stopLimit.over();
     if (turn.next) turn.callbacks.notTaken?.(turn.next, true);
     turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted });
   }

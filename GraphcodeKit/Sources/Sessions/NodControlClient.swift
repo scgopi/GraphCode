@@ -21,6 +21,18 @@ public enum NodControlClient {
   /// daemon's delivery, which falls back to typing the message instead.
   public static let timeout: TimeInterval = 2
 
+  public static func markGoalDoneCommand(for node: LoopNode) -> NodCommand {
+    let by: NodCommand.GoalDoneBy? =
+      switch node.resolution?.basis {
+      case .human: .person
+      case .agentReported: .loop
+      case .predicate: .predicate
+      default: nil
+      }
+    guard node.goal != nil || by != nil else { return .markGoalDone }
+    return .markGoalDoneFor(.init(goal: node.goal?.summary, by: by))
+  }
+
   public static func send(_ command: NodCommand, toNodeID nodeID: UUID) async -> Result<
     Void, Failure
   > {

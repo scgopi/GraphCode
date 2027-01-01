@@ -39,6 +39,8 @@ let commands: [NodCommand] = [
   .compact,
   .setModel(.init(model: "opus")),
   .markGoalDone,
+  .markGoalDoneFor(.init(goal: "Ship it", by: .loop)),
+  .setGoal(.init(goal: "Ship it")),
   .checkGoal,
   .answerQuestion(.init(askID: "q1", answers: [.init(questionID: "1", choices: ["A", "B"])])),
   .resolveConflict(.init(askID: "c1", decision: .wait)),

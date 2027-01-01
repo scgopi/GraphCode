@@ -82,7 +82,6 @@ export class CodexEngine extends InstalledEngine {
   readonly canFork = true;
   readonly keepsInstructions = true;
   readonly decidesAlone = true;
-  private rpc?: RpcChild;
   private tools?: McpEndpoint;
   private servers = new Map<string, string>();
   private threadID = "";
@@ -426,7 +425,8 @@ export class CodexEngine extends InstalledEngine {
     }
   }
 
-  async interrupt(): Promise<void> {
+  async interrupt(isClosing = false): Promise<void> {
+    if (isClosing) this.limitClosing();
     const turn = this.active;
     if (!turn) return;
     turn.isInterrupted = true;

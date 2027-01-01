@@ -1,7 +1,8 @@
 import ComposableArchitecture
 import Foundation
-import GraphcodeKit
 import Testing
+
+@testable import GraphcodeKit
 
 /// `graphcode node done` — the completion report every backend can send (#346).
 @Suite
@@ -144,5 +145,99 @@ struct NodeDoneTests {
     #expect(
       try GraphcodeCommand.parse(["node", "done", "/p", id.uuidString])
         == .completeNode(projectPath: "/p", nodeID: id, result: nil))
+  }
+
+  @Test
+  func doneRefusedWhileReopenedGoalDeliveryIsInFlightAndAcceptedAfter() async {
+    let work = StoreWork()
+    let errors = LockIsolated<[String]>([])
+    let deliveryGate = LockIsolated<CheckedContinuation<MessageDelivery, Never>?>(nil)
+    let store = GraphStore(
+      onDeliverMessage: { _, text, _ in
+        guard text.contains("Second goal") else { return .typed }
+        return await withCheckedContinuation { continuation in
+          deliveryGate.setValue(continuation)
+        }
+      },
+      onReadPresence: { _, _ in PresenceReading(presence: .idle, confidence: .reported) },
+      onSessionLiveness: { _, _ in .live },
+      onAnnounceError: { message in errors.withValue { $0.append(message) } },
+      work: work)
+
+    await store.handle(
+      .createNode(
+        NodeDraft(
+          title: "Worker", loopType: .goalBased, goal: GoalSpec(summary: "First goal"))))
+    let goalID = await store.graph.nodes[0].id
+    await store.handle(.completeNode(goalID, result: "done 1", from: goalID))
+    #expect(await store.graph.nodes[id: goalID]?.state == .succeeded)
+
+    await store.handle(.updateNode(goalID, update: NodeUpdate(goalSummary: "Second goal")))
+    #expect(await eventually { deliveryGate.value != nil })
+
+    await store.handle(.completeNode(goalID, result: "stale done", from: goalID))
+    #expect(await store.graph.nodes[id: goalID]?.state == .running)
+    #expect(errors.value.contains { $0.contains("new goal has not reached its session yet") })
+
+    deliveryGate.withValue {
+      $0?.resume(returning: .typed)
+      $0 = nil
+    }
+    #expect(await eventually { work.names.isEmpty })
+
+    await store.handle(.completeNode(goalID, result: "done 2", from: goalID))
+    #expect(await store.graph.nodes[id: goalID]?.state == .succeeded)
+    #expect(await store.graph.nodes[id: goalID]?.resolution?.detail == "done 2")
+  }
+
+  @Test
+  func doneAcceptedAfterReopenedGoalDeliveryIsDroppedForGood() async {
+    let work = StoreWork()
+    let errors = LockIsolated<[String]>([])
+    let reopenLivenessChecks = LockIsolated<Int?>(nil)
+    let resumeGate = LockIsolated<CheckedContinuation<Bool, Never>?>(nil)
+    let store = GraphStore(
+      onDeliverMessage: { _, _, _ in .typed },
+      onReadPresence: { _, _ in PresenceReading(presence: .idle, confidence: .reported) },
+      onSessionLiveness: { _, _ in
+        reopenLivenessChecks.withValue { count in
+          guard let current = count else { return .live }
+          count = current + 1
+          return current == 0 ? .live : .absent
+        }
+      },
+      onResumeSession: { _, _ in
+        await withCheckedContinuation { continuation in
+          resumeGate.setValue(continuation)
+        }
+      },
+      onAnnounceError: { message in errors.withValue { $0.append(message) } },
+      work: work)
+
+    await store.handle(
+      .createNode(
+        NodeDraft(
+          title: "Worker", loopType: .goalBased, goal: GoalSpec(summary: "First goal"))))
+    let goalID = await store.graph.nodes[0].id
+    await store.handle(.completeNode(goalID, result: "done 1", from: goalID))
+    #expect(await store.graph.nodes[id: goalID]?.state == .succeeded)
+
+    reopenLivenessChecks.setValue(0)
+    await store.handle(.updateNode(goalID, update: NodeUpdate(goalSummary: "Second goal")))
+    #expect(await eventually { resumeGate.value != nil })
+
+    await store.handle(.completeNode(goalID, result: "early done", from: goalID))
+    #expect(await store.graph.nodes[id: goalID]?.state == .running)
+    #expect(errors.value.contains { $0.contains("new goal has not reached its session yet") })
+
+    resumeGate.withValue {
+      $0?.resume(returning: false)
+      $0 = nil
+    }
+    #expect(await eventually { work.names.isEmpty })
+
+    await store.handle(.completeNode(goalID, result: "done after drop", from: goalID))
+    #expect(await store.graph.nodes[id: goalID]?.state == .succeeded)
+    #expect(await store.graph.nodes[id: goalID]?.resolution?.detail == "done after drop")
   }
 }

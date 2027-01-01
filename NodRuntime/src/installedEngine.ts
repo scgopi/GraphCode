@@ -10,6 +10,8 @@ import type { McpMount } from "./mcpServers";
 import { supportDirectory } from "./settings";
 import { withDefaultLevel } from "./level";
 import { listedVersions } from "./testedVersions";
+import type { RpcChild } from "./rpc";
+import { CLOSE_MS } from "./stopLimit";
 
 export type InstalledKind = Extract<NodEngineKind, "codex" | "opencode" | "antigravity">;
 
@@ -190,7 +192,9 @@ export abstract class InstalledEngine implements Engine {
   protected effort?: NodEffort;
   protected start_!: EngineStart;
   protected program = "";
+  protected rpc?: RpcChild;
   private isOpen = false;
+  private leaving?: ReturnType<typeof setTimeout>;
   private failure?: EngineFailure;
   private hasLostConversation = false;
   private waking?: Promise<EngineSession | undefined>;
@@ -208,7 +212,7 @@ export abstract class InstalledEngine implements Engine {
 
   abstract rewind(mark: string): Promise<EngineSession | undefined>;
   abstract restart(): Promise<EngineSession>;
-  abstract interrupt(): Promise<void>;
+  abstract interrupt(isClosing?: boolean): Promise<void>;
   abstract setModel(model: string): Promise<void>;
   abstract efforts(): Promise<NodEffort[] | undefined>;
   abstract setEffort(effort?: NodEffort): Promise<void>;
@@ -309,9 +313,22 @@ export abstract class InstalledEngine implements Engine {
     return this.turn(text, attachments, callbacks);
   }
 
+  /** From the first of the steps of closing on, whatever they wait for. */
+  protected limitClosing(): void {
+    const { rpc } = this;
+    this.leaving ??= setTimeout(async () => {
+      await (rpc ?? this.rpc)?.end();
+      this.lost();
+      await this.shut();
+    }, CLOSE_MS);
+  }
+
   async close(): Promise<void> {
+    this.limitClosing();
     this.isOpen = false;
     await this.shut();
+    clearTimeout(this.leaving);
+    this.leaving = undefined;
   }
 }
 

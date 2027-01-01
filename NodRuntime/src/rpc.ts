@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import { programEnvironment } from "./installedEngine";
+import { endWithAllBelow } from "./processes";
 
 type Params = Record<string, any>;
 
@@ -65,6 +66,14 @@ export class RpcChild {
 
   notify(method: string, params?: unknown): void {
     this.write({ method, ...(params === undefined ? {} : { params }) });
+  }
+
+  /** For one that no longer listens. */
+  async end(): Promise<void> {
+    this.onLost = () => {};
+    if (this.isOver || !this.child.pid) return;
+    await endWithAllBelow(this.child.pid);
+    await this.over;
   }
 
   async close(): Promise<void> {
