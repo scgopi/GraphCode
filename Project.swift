@@ -58,7 +58,7 @@ let project = Project(
       destinations: .macOS,
       product: .staticFramework,
       bundleId: "\(bundleIdPrefix).mailroom",
-      deploymentTargets: .macOS("15.0"),
+      deploymentTargets: .macOS("26.0"),
       buildableFolders: [
         "MailroomKit/Sources"
       ]
@@ -68,7 +68,7 @@ let project = Project(
       destinations: .macOS,
       product: .staticFramework,
       bundleId: "\(bundleIdPrefix).kit",
-      deploymentTargets: .macOS("15.0"),
+      deploymentTargets: .macOS("26.0"),
       buildableFolders: [
         "GraphcodeKit/Sources"
       ],
@@ -82,7 +82,7 @@ let project = Project(
       destinations: .macOS,
       product: .app,
       bundleId: "\(bundleIdPrefix).app",
-      deploymentTargets: .macOS("15.0"),
+      deploymentTargets: .macOS("26.0"),
       infoPlist: .extendingDefault(
         with: [
           // The name a human sees — menu bar, Finder, Dock, About. Distinct from
@@ -141,7 +141,7 @@ let project = Project(
       destinations: .macOS,
       product: .unitTests,
       bundleId: "\(bundleIdPrefix).app.tests",
-      deploymentTargets: .macOS("15.0"),
+      deploymentTargets: .macOS("26.0"),
       infoPlist: .default,
       buildableFolders: [
         "graphcode/Tests"
@@ -160,7 +160,7 @@ let project = Project(
       // out of the target name. The thing a human types is `graphcode`.
       productName: "graphcode",
       bundleId: "\(bundleIdPrefix).cli",
-      deploymentTargets: .macOS("15.0"),
+      deploymentTargets: .macOS("26.0"),
       buildableFolders: [
         "graphcode-cli/Sources"
       ],
@@ -174,7 +174,7 @@ let project = Project(
       destinations: .macOS,
       product: .commandLineTool,
       bundleId: "\(bundleIdPrefix).graphcoded",
-      deploymentTargets: .macOS("15.0"),
+      deploymentTargets: .macOS("26.0"),
       // Only the version. With a bundle id in here codesign would sign the daemon under
       // that id, and macOS would ask again for each permission it had been given.
       infoPlist: .dictionary(appVersion),
