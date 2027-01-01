@@ -22,11 +22,12 @@ struct NodWindowSizeTests {
     let store: StoreOf<LoopWorkspaceFeature>
     static let sidebar: CGFloat = 248
     var host: HostStatus?
-    var hidesSidebar = false
+    /// Not a constant: with one, macOS 26 shows the window's title again.
+    @State var columns = NavigationSplitViewVisibility.all
     var waiting = 0
 
     var body: some View {
-      NavigationSplitView(columnVisibility: .constant(hidesSidebar ? .detailOnly : .all)) {
+      NavigationSplitView(columnVisibility: $columns) {
         List { Text("Notes") }.navigationSplitViewColumnWidth(Self.sidebar)
           .toolbar { ToolbarItem(placement: .primaryAction) { Button("Add") {} } }
       } detail: {
@@ -110,7 +111,8 @@ struct NodWindowSizeTests {
       ? NSHostingController(
         rootView: LoopWorkspaceView(store: store).environment(\.colorScheme, .dark))
       : NSHostingController(
-        rootView: Root(store: store, host: host, hidesSidebar: hidesSidebar, waiting: waiting))
+        rootView: Root(
+          store: store, host: host, columns: hidesSidebar ? .detailOnly : .all, waiting: waiting))
     let window = NodWindowSettlesTests.CountingWindow(contentViewController: controller)
     window.isReleasedWhenClosed = false
     if isAlone {
@@ -325,6 +327,7 @@ struct NodWindowSizeTests {
       let bench = try await open(log, in: root, beside: beside, size: size)
       #expect(bench.window.frame.size == size, "before \(target)")
       try await click("the notes", bench)
+      try await waitForThePanel(target, beside, bench)
       #expect(bench.window.frame.size == size, "\(target)")
       let shown =
         bench.store.layout.side.isVisible ? bench.store.layout.side.selectedTab?.kind : nil
@@ -437,6 +440,31 @@ extension NodWindowSizeTests {
   }
 }
 
+extension NodWindowSizeTests {
+  /// A busy Mac may need longer than `click` waits. Late is no fault, and never is one.
+  private func waitForThePanel(_ target: Target, _ beside: Beside, _ bench: Bench) async throws {
+    func hasCome() -> Bool {
+      let shown = bench.store.layout.side.selectedTab?.kind
+      switch target {
+      case .outside, .missing, .picture: return true
+      case .changed: return shown == .diff && bench.store.sideDiff?.files.count == 1
+      case .web: return shown == .browser
+      case .folder: return shown == .files
+      default: return shown == .files && bench.store.sideFiles?.page?.content != nil
+      }
+    }
+    guard !hasCome() else { return }
+    let clicked = ContinuousClock.now
+    while !hasCome(), ContinuousClock.now - clicked < .seconds(10) { try await bench.settle(50) }
+    let waited = ContinuousClock.now - clicked
+    if hasCome() {
+      print("The panel for \(target) beside \(beside) was late by \(waited)")
+    } else {
+      Issue.record("the panel for \(target) beside \(beside) never came, in \(waited)")
+    }
+  }
+}
+
 // MARK: The bar in the title row
 
 extension NodWindowSizeTests {
@@ -499,6 +527,7 @@ extension NodWindowSizeTests {
       $0.isRailVisible = false
     }
     defer { bench.window.close() }
+    #expect(bench.window.titleVisibility == .hidden, "as in the app, or the title takes room")
     // Wider and back too: the bar has to take the new width, and give it back.
     for (step, wide) in [("opened", width), ("wider", width + 300), ("back", width)] {
       let size = CGSize(width: wide, height: 700)
