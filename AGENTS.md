@@ -189,7 +189,8 @@ mise exec -- tuist install        # Tuist/SwiftPM dependencies
 ```
 
 Pinned tool versions live in `mise.toml`: `tuist` 4.197.3, `swiftlint` 0.65.0,
-`xcbeautify` 3.2.1, and `zig` 0.15.2. Apple's `swift-format` ships with the
+`xcbeautify` 3.2.1, and `zig` 0.15.2. GhosttyKit alone is built with `zig` 0.17.0,
+which the `Makefile` names in `GHOSTTY_ZIG`. Apple's `swift-format` ships with the
 Xcode toolchain and is deliberately not pinned there. The `Makefile` runs the
 pinned tools through `mise exec --`; do the same rather than calling a tool
 straight off `PATH`.
@@ -231,9 +232,9 @@ specific to this repository: even `zig build --help` fails the same way.
 Zig has no `SDKROOT` support and resolves the SDK by shelling out to exactly
 `xcrun --sdk macosx --show-sdk-path`. `Tools/zig-sdk-shim/xcrun` intercepts that
 one query, answers it with a macOS 15 SDK, and delegates everything else to the
-real `xcrun`. The `Makefile` prepends the shim to `PATH` for every Zig build, so
-`make build-zmx` and `make build-ghostty` already do the right thing. If you
-invoke Zig directly on macOS, do the same:
+real `xcrun`. The `Makefile` prepends the shim to `PATH` for `make build-zmx`.
+`make build-ghostty` uses Zig 0.17.0, which links against the current SDK and
+needs no shim. If you invoke Zig 0.15.2 directly on macOS, do the same:
 
 ```sh
 PATH="$PWD/Tools/zig-sdk-shim:$PATH" zig build ...
@@ -373,6 +374,7 @@ These are the single source of truth. Never silently upgrade one.
 | --- | --- | --- |
 | Swift | 6.3.3 | `.github/workflows/windows-*.yml` (`swift-version: swift-6.3.3-release`), `Tools/windows/bootstrap.ps1` |
 | Zig (shell) | 0.15.2 | `mise.toml`, `graphcode-windows/build.zig.zon` (`minimum_zig_version`) |
+| Zig (GhosttyKit only) | 0.17.0 | `Makefile` (`GHOSTTY_ZIG`) |
 | Zig (zmx only) | 0.16.0 | `graphcode-windows/provider-pins.json` |
 | Winghostty | `4b48d90fd1c6658dfdaa588f2b2d685e52336030` | `graphcode-windows/provider-pins.json` |
 | zmx | `785b3fd15dcafd1882b495c831a10f98c201b908` | `graphcode-windows/provider-pins.json` |

@@ -22,7 +22,7 @@ BUILD_DIR := $(CURDIR)/.build
 # `arm64-macos` slice from libSystem.tbd, so every libc symbol resolves to
 # undefined. Tools/zig-sdk-shim/xcrun answers zig's SDK query with a macOS 15 SDK
 # instead. See that script's header for the full explanation; it is prepended to
-# PATH for every zig build below and is a no-op for all other xcrun calls.
+# PATH for the zmx build below and is a no-op for all other xcrun calls.
 ZIG_SDK_SHIM := $(CURDIR)/Tools/zig-sdk-shim
 
 SUPPORT_DIR := $(HOME)/.graphcode
@@ -31,6 +31,11 @@ DAEMON_LABEL := dev.graphcode.graphcoded
 DAEMON_PLIST := $(LAUNCH_AGENTS_DIR)/$(DAEMON_LABEL).plist
 
 MISE := mise exec --
+
+# Ghostty 1.4.0 needs zig 0.17.0, which links against the current SDK without the shim.
+# zmx stays on the zig that mise.toml pins.
+GHOSTTY_ZIG ?= mise exec zig@0.17.0 -- zig
+GHOSTTY_SRC ?= $(CURDIR)/ThirdParty/ghostty
 
 # ---------------------------------------------------------------------------
 # doctor — verify every build prerequisite and print fixes for anything missing.
@@ -74,7 +79,7 @@ doctor:
 
 # ---------------------------------------------------------------------------
 # third-party (zig) builds — zmx for session persistence, GhosttyKit for the
-# terminal surface. Both go through the SDK shim; see Tools/zig-sdk-shim/xcrun.
+# terminal surface. zmx goes through the SDK shim; see Tools/zig-sdk-shim/xcrun.
 # ---------------------------------------------------------------------------
 third-party: build-zmx build-ghostty
 
@@ -122,8 +127,8 @@ install-zmx: build-zmx
 		|| { echo "zmx installed but won't run — check its code signature"; exit 1; }
 	@echo "zmx installed: $(SUPPORT_DIR)/bin/zmx"
 
-build-ghostty: zig-sdk
-	@test -d ThirdParty/ghostty || { echo "ThirdParty/ghostty missing — run: git submodule update --init --recursive"; exit 1; }
+build-ghostty:
+	@test -d "$(GHOSTTY_SRC)" || { echo "ThirdParty/ghostty missing — run: git submodule update --init --recursive"; exit 1; }
 	@if xcrun metal --version 2>&1 | grep -q "missing Metal Toolchain"; then \
 		echo "[missing] Metal toolchain — GhosttyKit compiles Metal shaders."; \
 		echo "          Install it with: xcodebuild -downloadComponent MetalToolchain"; exit 1; fi
@@ -133,16 +138,16 @@ build-ghostty: zig-sdk
 	@# -Doptimize for the same reason as build-zmx: without it GhosttyKit is a zig
 	@# Debug build — the app's terminal emulation with runtime safety checks the
 	@# real Ghostty.app compiles out. ReleaseFast matches Ghostty's own releases.
-	cd ThirdParty/ghostty && PATH="$(ZIG_SDK_SHIM):$$PATH" $(MISE) zig build \
+	@# zig 0.17.0 takes the cache folder from the environment only.
+	cd "$(GHOSTTY_SRC)" && ZIG_GLOBAL_CACHE_DIR="$(BUILD_DIR)/ghostty-cache" $(GHOSTTY_ZIG) build \
 		-Doptimize=ReleaseFast \
 		-Demit-xcframework=true -Dxcframework-target=native -Demit-macos-app=false \
-		--prefix "$(BUILD_DIR)/ghostty" \
-		--global-cache-dir "$(BUILD_DIR)/ghostty-cache"
+		--prefix "$(BUILD_DIR)/ghostty"
 	@# Zig emits the xcframework into the submodule; mirror it into .build so every
 	@# consumer (Project.swift, doctor) has one stable path to point at.
 	@rm -rf "$(BUILD_DIR)/ghostty/GhosttyKit.xcframework"
 	@mkdir -p "$(BUILD_DIR)/ghostty"
-	@ditto ThirdParty/ghostty/macos/GhosttyKit.xcframework "$(BUILD_DIR)/ghostty/GhosttyKit.xcframework"
+	@ditto "$(GHOSTTY_SRC)/macos/GhosttyKit.xcframework" "$(BUILD_DIR)/ghostty/GhosttyKit.xcframework"
 	@echo "GhosttyKit built: $(BUILD_DIR)/ghostty/GhosttyKit.xcframework"
 
 # When no macOS 15 SDK exists (GitHub's macos-26 runners), a patched view of the

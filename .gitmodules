@@ -1,11 +1,6 @@
 [submodule "ThirdParty/ghostty"]
 	path = ThirdParty/ghostty
-	# A fork of ghostty-org/ghostty because graphcode pins a commit that only exists
-	# on the fork's `graphcode-patches` branch: upstream's 3b8141f (opener stderr
-	# drain spins a core forever) backported onto the pinned revision, and a hidden
-	# terminal keeps one picture of itself instead of three. Drop the fork once
-	# upstream has both.
-	url = https://github.com/scgopi/ghostty.git
+	url = https://github.com/ghostty-org/ghostty.git
 	shallow = true
 [submodule "ThirdParty/zmx"]
 	path = ThirdParty/zmx

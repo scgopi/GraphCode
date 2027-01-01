@@ -30,6 +30,8 @@ runs:
       run: |
         git submodule update --init --recursive
         mise install
+        # Only GhosttyKit is built with it; see GHOSTTY_ZIG in the Makefile.
+        mise install zig@0.17.0
         mise exec -- make build-ghostty build-zmx
 
     - name: Install zmx

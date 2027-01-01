@@ -1,5 +1,5 @@
 #!/bin/sh
-# xcrun shim for graphcode's zig-built third-party deps (zmx, ghostty).
+# xcrun shim for graphcode's zig-built third-party dep zmx.
 #
 # ── Why this exists ────────────────────────────────────────────────────────────
 # usr/lib/libSystem.B.tbd is a multi-document YAML file: one `!tapi-tbd` document

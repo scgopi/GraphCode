@@ -137,6 +137,7 @@ final class TerminalSurfaceStore {
     origins[id] = nil
     guard let view = surfaces.removeValue(forKey: id) else { return }
     view.isRetired = true
+    view.refuseClipboardQuestions()
     if let window = view.window, window.firstResponder === view {
       window.makeFirstResponder(nil)
     }
