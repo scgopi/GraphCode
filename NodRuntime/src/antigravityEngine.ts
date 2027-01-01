@@ -191,6 +191,7 @@ export class AntigravityEngine extends AcpEngine {
       { ...Object.fromEntries(foreign.map((name) => [name, undefined])), ...gate.environment, ...(path ? { PATH: path } : {}) },
     );
     const commands = new Commands(rpc.child.pid ?? -1);
+    rpc.beforeClose = () => commands.lastLook();
     const running: Running = {
       rpc, home, gate, commands, isSandboxed,
       offered: new Map(),

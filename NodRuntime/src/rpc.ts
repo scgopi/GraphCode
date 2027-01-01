@@ -24,6 +24,8 @@ export class RpcChild {
   };
   /** The program ended without being asked to. */
   onLost: (reason: string) => void = () => {};
+  /** The last moment at which the program is still there. */
+  beforeClose: () => Promise<void> = async () => {};
   private readonly over: Promise<void>;
 
   constructor(readonly program: string, args: string[], cwd: string, environment: Record<string, string | undefined> = {}) {
@@ -78,6 +80,7 @@ export class RpcChild {
 
   async close(): Promise<void> {
     this.onLost = () => {};
+    if (!this.isOver) await this.beforeClose();
     if (this.isOver) return;
     this.child.stdin!.end();
     const soon = setTimeout(() => this.child.kill("SIGTERM"), 2000);

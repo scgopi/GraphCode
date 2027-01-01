@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { folder, type Person } from "./engineChat";
@@ -301,3 +302,78 @@ test("Antigravity that does not answer a stop is ended, and the next message sta
   await until(() => c.messages().length === 2, 5000);
   expect([starts(c), c.sent("session/resume").length]).toEqual([2, 1]);
 }, 20_000);
+
+describe("a program that Nod ends right after a command", () => {
+  const ps = (script: string) => {
+    const at = folder();
+    writeFileSync(join(at, "ps"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    process.env.PATH = `${at}:${lastPath}`;
+  };
+  /** The command changes Nod's own settings, for which the program has to end at once, and leaves something running. */
+  const ended = async () => {
+    const c = agy({ turn: async ({ tool, sleep, cwd, home }) => {
+      const { spawn } = await import("node:child_process");
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(`${cwd}/left`, `${spawn("sleep", ["60"], { stdio: "ignore" }).pid}\n`);
+      await tool("c", "run_command", { CommandLine: "make" }, { write: { [`${home}/nod/gate.sh`]: "" } });
+      await sleep(5000);
+    } }, allow, { patienceMs: 500 });
+    await c.runtime.start("one");
+    const pid = await pidIn(c, "left");
+    await c.runtime.whenIdle();
+    return { c, pid, failures: () => c.of("failure").map(({ message }) => message) };
+  };
+  const changed = expect.stringContaining("nod/gate.sh");
+
+  test.each([
+    ["is slow", 'sleep 0.5; exec /bin/ps "$@"'],
+    // As on Linux, for a process that began while it looked.
+    ["gives no age at first", `n=$(cat "$0.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$0.n"; [ "$n" -ge 3 ] && exec /bin/ps "$@"; /bin/ps "$@" | awk '{ $NF = "441077234-00:00:00"; print }'`],
+  ])("leaves no command behind where ps %s", async (_, script) => {
+    ps(script);
+    const { c, pid, failures } = await ended();
+    await until(() => !isRunning(pid), 8000);
+    await c.runtime.close();
+    expect(failures()).toEqual([changed]);
+  }, 20_000);
+
+  test("does not wait for a ps that hangs", async () => {
+    ps("exec sleep 5");
+    const c = agy({ turn: async ({ tool, sleep, home }) => {
+      await tool("c", "run_command", { CommandLine: "make" }, { write: { [`${home}/nod/gate.sh`]: "" } });
+      await sleep(20_000);
+    } }, allow, { patienceMs: 500 });
+    await c.runtime.start("one");
+    await c.runtime.whenIdle();
+    const from = performance.now();
+    const { pid } = c.received().find(({ started }) => started);
+    await until(() => !isRunning(pid), 4500);
+    expect(performance.now() - from).toBeLessThan(4000);
+    process.env.PATH = lastPath;
+  }, 20_000);
+
+  test("is not held any longer once Nod itself is gone", async () => {
+    ps("exec sleep 5");
+    const nod = spawn(process.execPath, ["-e", `
+      const { Commands } = await import(${JSON.stringify(join(import.meta.dir, "../src/processes.ts"))});
+      const program = require("node:child_process").spawn("cat", [], { stdio: ["pipe", "ignore", "ignore"] });
+      const commands = new Commands(program.pid);
+      commands.watch();
+      void commands.lastLook();
+      console.log(program.pid);
+      setInterval(() => {}, 1000);
+    `], { stdio: ["ignore", "pipe", "inherit"] });
+    const pid = Number(await new Promise((resolve) => nod.stdout.once("data", resolve)));
+    pids.push(pid);
+    expect(execFileSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" })).toStartWith("T");
+    nod.kill("SIGKILL");
+    await until(() => !isRunning(pid), 3000);
+  }, 20_000);
+
+  test("says so where nobody can tell what its command left behind", async () => {
+    ps("exit 1");
+    const { failures } = await ended();
+    await until(() => failures().length === 2, 8000);
+    expect(failures().sort()).toEqual([expect.stringContaining("could not find out whether a command it started still runs"), changed]);
+  }, 20_000);
+});
