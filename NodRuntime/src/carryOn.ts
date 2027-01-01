@@ -22,6 +22,8 @@ export interface Pending {
   held?: boolean;
   /** Takes up a turn that a restart cut. It does so once: cut as well, it is not taken up again. */
   carriesOn?: boolean;
+  /** Mail carried inside a `carriesOn` turn, kept in case that turn fails too. */
+  carriedMail?: Pending[];
   /** The agent may have seen it in a turn that failed or was cut. */
   isRepeated?: boolean;
   /** Launch-time opening prompt whose author is not known to be the person. */

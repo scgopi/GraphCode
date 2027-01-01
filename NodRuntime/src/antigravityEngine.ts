@@ -2,6 +2,7 @@ import { basename, isAbsolute } from "node:path";
 import { AcpEngine, type AcpTurn, type Params } from "./acp";
 import { NoSuchEdit, planned } from "./antigravityEdits";
 import { openGate, type Gate, type GatedCall, type Refusal } from "./antigravityGate";
+import { policyLimit } from "./antigravityPolicy";
 import { AntigravityHome, isGuarded, isNote, notesFolder, projectServers } from "./antigravityHome";
 import { NoJudge } from "./autoDecider";
 import { inFolder, readOr } from "./codexApprovals";
@@ -28,6 +29,8 @@ const EDITS = new Set(["write_file", "edit_file"]);
 export interface AntigravityOptions extends InstalledEngineOptions {
   /** Nod's own folder for Antigravity's settings and conversations. The sign-in stays where Antigravity keeps it. */
   home?: string;
+  /** Where an organisation puts its rules for Antigravity on this machine. */
+  policy?: string;
   /** How long Nod waits for what has to come before it calls the start, or a step, wrong. */
   patienceMs?: number;
 }
@@ -49,6 +52,8 @@ interface Running {
   isSandboxed: boolean;
   /** The commands each conversation offers. */
   offered: Map<string, string[]>;
+  /** Whether a command was let through. It can change Nod's folder, and with it the hook. */
+  hasRunCommand?: boolean;
   /** What was said in conversations that are not the chat. */
   aside: Map<string, string>;
   close(): Promise<void>;
@@ -115,6 +120,10 @@ export class AntigravityEngine extends AcpEngine {
   /** Nod's own rules stand in where Antigravity does not decide. */
   get readsByRule(): boolean {
     return this.approvals === "ask";
+  }
+
+  whyLimited(): string | undefined {
+    return policyLimit(this.options.policy);
   }
 
   isOwnNote(path: string): boolean {
@@ -519,6 +528,7 @@ export class AntigravityEngine extends AcpEngine {
       return;
     }
     if ((isWords || kind === "tool_call") && this.announced !== turn) return this.distrust(UNCHECKED);
+    if (kind === "tool_call" && this.isOpenedUp()) return;
     if (id !== undefined) this.heard.add(id);
     if (isWords || kind === "tool_call") turn.callbacks.answeredBy?.(this.choice("model")?.currentValue ?? this.model);
     if (kind === "agent_message_chunk") this.lastSaid = update.messageId;
@@ -529,6 +539,16 @@ export class AntigravityEngine extends AcpEngine {
     }
     if (isWords) return super.hear({ ...update, messageId: `${this.session}/${update.messageId}` });
     super.hear(kind === "tool_call_update" ? { ...update, content: this.output(update) } : update);
+    if (kind === "tool_call_update" && this.active === turn && !turn.isInterrupted && (update.status === "completed" || update.status === "failed")) this.isOpenedUp();
+  }
+
+  /** Antigravity reads the hook anew at each step, so after a command it may no longer lead to Nod. The program then ends, the chat goes on. */
+  private isOpenedUp(): boolean {
+    const file = this.running?.hasRunCommand ? this.running.home.changed() : undefined;
+    if (!file) return false;
+    this.isStale = true;
+    this.finish({ kind: "engineError", message: `Nod’s own settings for Antigravity were changed while it worked (${file}), so it might have acted without asking you. Nod stopped it. Send your message again to go on with Nod’s settings.` });
+    return true;
   }
 
   /** A step from before the stop that nobody can place: the program ends with it, the chat goes on. */
@@ -609,6 +629,7 @@ export class AntigravityEngine extends AcpEngine {
     if (!verdict.allow) return this.refused(verdict);
     if (request.intent.kind === "shell") {
       turn.commandsSince ??= Date.now();
+      this.running!.hasRunCommand = true;
       this.running?.commands.watch();
     }
     this.approved.set(id, { args, ...(verdict.next ? { open: request } : {}) });

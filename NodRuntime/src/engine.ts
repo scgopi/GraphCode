@@ -267,6 +267,8 @@ export interface Engine {
   readonly decidesAlone?: boolean;
   /** Its Auto is not to be had yet, so with Auto switched on Nod's own rules let plain reads and everyday work run. */
   readonly readsByRule?: boolean;
+  /** Why it has to be the one who decides, whatever the person's permission setting for it is: the start of a sentence. */
+  whyLimited?(): string | undefined;
   /** How hard the current model can be asked to think; empty when it offers no choice, undefined when the engine cannot say. */
   efforts(): Promise<NodEffort[] | undefined>;
   /** Without one, the model decides. */

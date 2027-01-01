@@ -14,8 +14,8 @@ afterEach(async () => {
 });
 
 const shell = (command: string): Call => ["bash", { command, description: "try" }];
-const auto = { editsInWorktree: "auto" as const, copilotAsksNothing: false };
-const yolo = { editsInWorktree: "auto", copilotAsksNothing: true } as const;
+const auto = { editsInWorktree: "auto" as const, asksNothing: {} };
+const yolo = { editsInWorktree: "auto", asksNothing: { copilot: "YOLO" } } as const;
 
 function copilot(calls: Step[], judge?: (request: string) => Verdict, person?: Person, options: Parameters<typeof chat>[2] = {}) {
   const model = scriptedCopilot(calls, judge);
@@ -648,6 +648,50 @@ describe("a message that crosses the end of Copilot's turn", () => {
     expect(back).toEqual([["next", true]]);
   });
 
+  test("a Stop while the next message waits for Copilot to shorten the chat returns it as unsent", async () => {
+    const { engine, hear, back, callbacks, end } = scripted();
+    hear("session.idle");
+    await end();
+    const compacting = Promise.withResolvers<void>();
+    engine.compacting = compacting.promise;
+    engine.session.rpc.history = { abortManualCompaction: async () => {} };
+    const sent: string[] = [];
+    engine.session.send = async ({ prompt }: { prompt: string }) => (sent.push(prompt), "id");
+    const next = engine.runTurn("next", [], callbacks);
+    await engine.interrupt();
+    expect(await Promise.race([next, Bun.sleep(500)])).toMatchObject({ interrupted: true });
+    compacting.resolve();
+    await Bun.sleep(5);
+    expect(sent).toEqual([]);
+    expect(back).toEqual([["next", true]]);
+  });
+
+  test.each([
+    ["Stop and send fails", "sendFails", [["go", false]]],
+    ["Stop and Copilot never reports the message", "stopUnheard", [["go", false]]],
+    ["Copilot drops the message without a Stop", "dropped", [["go", false]]],
+    ["a hook refuses the message", "refused", []],
+    ["Copilot reported the message before Stop", "heard", []],
+  ])("when a turn ends after %s, notTaken is called only if Copilot never confirmed it", async (_, kind, expected) => {
+    isUnheard = kind !== "heard";
+    const { engine, back, hear, end } = scripted();
+    isUnheard = false;
+    if (kind === "sendFails") {
+      void engine.interrupt();
+      engine.finishTurn({ kind: "engineError", message: "Message admission cancelled by queue clear" });
+    } else if (kind === "stopUnheard" || kind === "heard") {
+      void engine.interrupt();
+      hear("session.idle", { aborted: true });
+    } else if (kind === "dropped") {
+      hear("assistant.idle", { aborted: true });
+    } else if (kind === "refused") {
+      hear("session.warning", { warningType: "policy_blocked", message: "nope" });
+      hear("session.idle");
+    }
+    await end();
+    expect(back).toEqual(expected);
+  });
+
   test("a refusal that comes after its turn does not abort the next one", async () => {
     const { engine, hear, aborts, callbacks, end } = scripted();
     const late = Promise.withResolvers<object>();
@@ -1024,7 +1068,7 @@ describe("the real Copilot in Auto, with GraphCode's permission setting for it o
   const free = (calls: (Call | string)[], options: Parameters<typeof chat>[2] = {}, person?: Person) => copilot(calls, undefined, person ?? { hunk: () => undefined }, { settings: yolo, ...options });
   const reason = "Your permission setting for GitHub Copilot is YOLO.";
   function moving(more: Partial<NodSettings> = {}) {
-    const settings: NodSettings = { ...defaultSettings, ...yolo, ...more };
+    const settings: NodSettings = { ...defaultSettings, ...yolo, asksNothing: { ...yolo.asksNothing }, ...more };
     return { settings, options: { currentSettings: () => settings } };
   }
 
@@ -1154,7 +1198,7 @@ describe("the real Copilot in Auto, with GraphCode's permission setting for it o
   });
 
   test("nothing is said of that where the setting is not YOLO", async () => {
-    await go(copilot([], undefined, undefined, { settings: { ...yolo, copilotAsksNothing: false, network: "never" } }));
+    await go(copilot([], undefined, undefined, { settings: { ...yolo, asksNothing: {}, network: "never" } }));
   });
 
   test.each(["never", "draftForMe"] as const)("with messages set to %s it is on Ask, and says why", async (messagesOtherLoops) => {
@@ -1170,32 +1214,32 @@ describe("the real Copilot in Auto, with GraphCode's permission setting for it o
     const steps: (Call | string)[] = [shell("touch a.txt"), shell("touch b.txt"), shell("touch c.txt"), shell("touch d.txt"), "done", shell("touch e.txt")];
     // Copilot may be back in its Assisted mode before the next step or not: the person is asked either way.
     const c = copilot(steps, () => "REVIEW: not sure", { permission: ({ subject }) => {
-      if (subject === "touch b.txt") settings.copilotAsksNothing = true;
+      if (subject === "touch b.txt") settings.asksNothing = { copilot: "YOLO" };
       return "allowOnce";
     } }, options);
     const { requests } = c.model;
     const push = requests.push.bind(requests);
     requests.push = (...all: any[]) => {
-      if (requests.length === 1) settings.copilotAsksNothing = false;
+      if (requests.length === 1) settings.asksNothing = {};
       return push(...all);
     };
     await go(c);
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch b.txt"]);
     expect(["a", "b", "c", "d"].map((name) => c.has(`${name}.txt`))).toEqual([true, true, true, true]);
     expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual(["touch a.txt", "touch c.txt", "touch d.txt"]);
-    settings.copilotAsksNothing = false;
+    settings.asksNothing = {};
     const judged = c.model.judged.length;
     await c.say("more");
     expect(c.model.judged).toHaveLength(judged + 1);
   });
 
   test("holds in a chat that goes on after a restart, whichever way it was before", async () => {
-    const { settings, options } = moving({ copilotAsksNothing: false });
+    const { settings, options } = moving({ asksNothing: {} });
     const c = copilot([shell("touch a.txt"), "done", shell("touch b.txt")], undefined, undefined, options);
     await go(c);
     expect(c.model.judged).toHaveLength(1);
     await c.runtime.close();
-    settings.copilotAsksNothing = true;
+    settings.asksNothing = { copilot: "YOLO" };
     const again = chat(c.model.make(), undefined, { model: "fake", ...options, cwd: c.cwd, stateDir: c.stateDir, resume: c.of("sessionStarted")[0]!.conversationID });
     closing.push(() => again.runtime.close());
     await again.runtime.start();

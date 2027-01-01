@@ -48,7 +48,7 @@ export interface ProviderStep {
 }
 
 export type GateVerdict =
-  | { verdict: "allow"; byPerson?: boolean }
+  | { verdict: "allow"; byPerson?: boolean; bySetting?: boolean }
   /** Nod has nothing against it, so it is the provider's to decide. */
   | { verdict: "open" }
   /** An edit inside the worktree: allowed, but through the hunk stager. */
@@ -79,8 +79,8 @@ export interface GateOptions {
   readsFreely?: () => boolean;
   /** Whether Nod's own rules let plain reads and everyday work run, for a provider whose Auto is not to be had. */
   readsByRule?: () => boolean;
-  /** Whether the person chose that this provider's Auto asks nothing. Nod then gives the yes itself. */
-  asksNothing?: () => boolean;
+  /** Reason string when the person's setting for this provider asks nothing in Auto, so Nod gives the yes itself. */
+  asksNothing?: () => string | undefined;
   /** Auto mode decides what would otherwise be asked; without a judge everything is asked. */
   auto?: { judge: AutoJudge; task: () => string };
   /** Of the program before, when this one took its place in the same run. */
@@ -93,7 +93,6 @@ type ShellState = Pick<ReadContext, "cwd" | "isAstray" | "isChanged"> & { isAddr
 const changesShell =
   /(^|[;&|({\n]|\bthen\b|\bdo\b)\s*(?:(?:builtin|command|noglob|nocorrect)\s+)*(alias|unalias|source|eval|function|hash|enable|autoload|setopt|shopt|exec|\.)\s|\(\s*\)|\b(PATH|CDPATH|FPATH|HOME|GIT_\w+|BASH_ENV|ENV|ZDOTDIR|LD_\w+|DYLD_\w+)\+?=|(^|[;&|({\n])\s*(path|fpath|aliases|galiases|saliases|functions|commands)(\[|\+?=)|(^|[;&|({\n])\s*(read|printf\s+-v|mapfile|readarray)\s[^;&|\n]*\b(PATH|path)\b/;
 
-const BY_SETTING = "Your permission setting for GitHub Copilot is YOLO.";
 const OUTSIDE = "outside its sandbox, where it can reach everything you can";
 const ORGANISATION = "Your organisation wants a person to decide this each time.";
 
@@ -147,7 +146,7 @@ export class PermissionGate {
 
   async check(intent: ToolIntent, provider?: ProviderStep): Promise<GateVerdict> {
     const verdict = await this.judge(intent, provider);
-    if (intent.kind === "shell" && intent.leavesSandbox && verdict.verdict === "allow" && !verdict.byPerson) {
+    if (intent.kind === "shell" && intent.leavesSandbox && verdict.verdict === "allow" && !verdict.byPerson && !verdict.bySetting) {
       const [kind, subject] = namesOf(intent);
       this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: `Runs ${OUTSIDE}. Your settings allow it, so nobody was asked.` });
     }
@@ -229,8 +228,9 @@ export class PermissionGate {
     const asksPerson = isPlanning && intent.kind === "mcp";
     const readsFreely = isPlanning && intent.kind === "shell" && this.options.readsFreely?.();
     const isOpen = isUndecided && isAuto;
-    const isFree = !asksPerson && !needsPerson && this.options.asksNothing?.() === true;
-    const log = (kind: NodPermissionKind, subject: string) => this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: BY_SETTING });
+    const freeReason = !asksPerson && !needsPerson ? this.options.asksNothing?.() : undefined;
+    const isFree = freeReason !== undefined;
+    const log = (kind: NodPermissionKind, subject: string) => this.options.log.append({ type: "permissionDecided", kind, subject, decision: "allow", reason: freeReason! });
     const answer: ProviderVerdict | undefined = readsFreely ? { decision: "allow" } : isAuto && !asksPerson ? verdict : undefined;
     const decide = (policy: Ask, kind: NodPermissionKind, subject: string, reason: string): Promise<GateVerdict> | GateVerdict => {
       if (policy === "never") return deny(kind, subject);
@@ -241,7 +241,7 @@ export class PermissionGate {
       const canKeep = (intent.kind === "shell" && !intent.leavesSandbox) || intent.kind === "fetch" || (intent.kind === "mcp" && !intent.server.includes("/"));
       if (isFree) {
         log(kind, subject);
-        return { verdict: "allow" };
+        return { verdict: "allow", bySetting: true };
       }
       const isKept = canKeep && !asksPerson && this.sessionAllowed.has(key(kind, subject));
       if (isKept) return { verdict: "allow" };

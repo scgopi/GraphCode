@@ -17,6 +17,7 @@
   /// using it. That kills the process.
   final class DescriptorReader: @unchecked Sendable {
     private let descriptor: Int32
+    private let companion: Int32
     // Recursive: the handler may stop its own reader, or drop the last owner that does.
     private let lock = NSRecursiveLock()
     private var isStopped = false
@@ -30,8 +31,9 @@
       private var isPolled = false
     #endif
 
-    init(owning descriptor: Int32) {
+    init(owning descriptor: Int32, companion: Int32 = -1) {
       self.descriptor = descriptor
+      self.companion = companion
       #if canImport(Darwin)
         handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
       #endif
@@ -106,6 +108,7 @@
         else { return }
         handle.readabilityHandler = nil
         try? handle.close()
+        closeDescriptor(companion)
       }
     #else
       /// Only asks the reading thread, which closes: a number that is still polled must not
@@ -115,7 +118,12 @@
           guard !isStopped else { return }
           isStopped = true
           onData = nil
-          if isPolled { _ = systemWrite(wakeUp[1]) } else { closeDescriptor(descriptor) }
+          if isPolled {
+            _ = systemWrite(wakeUp[1])
+          } else {
+            closeDescriptor(descriptor)
+            closeDescriptor(companion)
+          }
         }
       }
     #endif
@@ -166,6 +174,7 @@
           if isOver { break }
         }
         closeDescriptor(descriptor)
+        closeDescriptor(companion)
         for end in wakeUp { closeDescriptor(end) }
       }
     #endif

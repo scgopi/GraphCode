@@ -29,7 +29,7 @@ describe("git for Antigravity's sandbox", () => {
 });
 
 test("only a start with the sandbox gets another PATH, and only where that is needed", async () => {
-  const c = standInAgy({ offersAuto: true, turn: ({ say }) => say("ok") }, {}, { settings: { editsInWorktree: "auto" } });
+  const c = standInAgy({ offersAuto: true, turn: ({ say }) => say("ok") }, {}, { settings: { editsInWorktree: "auto", asksNothing: {} } });
   open.push(c);
   await c.runtime.start("go");
   await c.runtime.whenIdle();

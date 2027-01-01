@@ -110,10 +110,15 @@ You are the coding agent of a chat in GraphCode.
 
   /** What stands in the way of a message, in words for the person. Antigravity reads all of this again at each one. */
   problem(): string | undefined {
+    const file = this.changed();
+    return file && `Nod’s own settings for Antigravity were changed (${file}), so it might act without asking you. Nod did not send your message. Send it again to go on with Nod’s settings.`;
+  }
+
+  changed(): string | undefined {
     const changed = Object.entries(this.files).find(([name, content]) => !holds(join(this.path, name), content))?.[0];
     const added = [...this.neverHere, "empty"].find((name) => !isBlank(join(this.path, name)));
     const file = changed ?? added;
-    return file && `Nod’s own settings for Antigravity were changed (${join(this.path, file)}), so it might act without asking you. Nod did not send your message. Send it again to go on with Nod’s settings.`;
+    return file && join(this.path, file);
   }
 
   /** Conversations of Nod's own that nobody will open again. */

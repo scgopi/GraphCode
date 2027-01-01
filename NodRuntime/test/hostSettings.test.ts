@@ -106,23 +106,50 @@ test("a host's own choices of models give way to the Mac's", () => {
   expect(settings.choicesByEngine).toBeUndefined();
 });
 
-test("Copilot asks nothing in Auto where GraphCode's own setting for it is YOLO, which it is until somebody changes it", () => {
+test.each([
+  ["copilot", "copilotPermissions", ["allowEverything", "yoloAutopilot"], ["ask", "allowTools", "fromTheFuture", 7], "YOLO"],
+  ["antigravity", "antigravityPermissions", ["skipPermissions"], ["ask", "auto", "fromTheFuture", 7], "Skip permissions"],
+] as const)("%s asks nothing in Auto where GraphCode's own setting for it allows that", (engine, key, free, strict, title) => {
   const own = (text?: string) => {
     const directory = mkdtempSync(join(tmpdir(), "nod-own-"));
     if (text !== undefined) writeFileSync(join(directory, "settings.json"), text);
-    return loadSettings(join(directory, "settings.json")).copilotAsksNothing;
+    return loadSettings(join(directory, "settings.json")).asksNothing[engine];
   };
-  expect([own(), own("{}"), own('{"copilotPermissions":null}'), own('{"copilotPermissions":"allowEverything"}'), own('{"copilotPermissions":"yoloAutopilot"}')]).toEqual([true, true, true, true, true]);
-  expect(["ask", "allowTools", "fromTheFuture", 7].map((copilotPermissions) => own(JSON.stringify({ copilotPermissions })))).toEqual([false, false, false, false]);
-  expect(own("{")).toBe(false);
-  const running = { ...defaultSettings, copilotAsksNothing: true };
+  expect([own(), own("{}"), own(JSON.stringify({ [key]: null })), ...free.map((v) => own(JSON.stringify({ [key]: v })))]).toEqual(Array(3 + free.length).fill(title));
+  expect(strict.map((v) => own(JSON.stringify({ [key]: v })))).toEqual(Array(strict.length).fill(undefined));
+  expect(own("{")).toBeUndefined();
+  const running = { ...defaultSettings, asksNothing: { [engine]: title } };
   const broken = machine({ isHost: false });
   writeFileSync(broken, "{");
-  expect(loadSettings(broken, running).copilotAsksNothing).toBe(true);
+  expect(loadSettings(broken, running).asksNothing[engine]).toBe(title);
 });
 
-test("on a host the Mac's word counts for that, and without one Copilot asks", () => {
-  const sent = (copilotPermissions?: unknown) => loadSettings(machine({ own: {}, sent: { nod: { editsInWorktree: "auto" }, copilotPermissions } })).copilotAsksNothing;
-  expect([sent("allowEverything"), sent("yoloAutopilot"), sent("ask"), sent("new"), sent()]).toEqual([true, true, false, false, false]);
-  expect(loadSettings(machine({})).copilotAsksNothing).toBe(false);
+test.each([
+  ["copilot", "copilotPermissions", ["allowEverything", "yoloAutopilot"], ["ask", "new", undefined], "YOLO"],
+  ["antigravity", "antigravityPermissions", ["skipPermissions"], ["ask", "auto", "new", undefined], "Skip permissions"],
+] as const)("on a host the Mac's word counts for %s, and without one it asks", (engine, key, free, strict, title) => {
+  const sent = (value?: unknown) => loadSettings(machine({ own: {}, sent: { nod: { editsInWorktree: "auto" }, ...(value !== undefined ? { [key]: value } : {}) } })).asksNothing[engine];
+  expect(free.map((v) => sent(v))).toEqual(Array(free.length).fill(title));
+  expect(strict.map((v) => sent(v))).toEqual(Array(strict.length).fill(undefined));
+  expect(loadSettings(machine({})).asksNothing[engine]).toBeUndefined();
+});
+
+test.each([
+  ["without the keys", JSON.stringify({ nod: { editsInWorktree: "auto" } })],
+  ["with null for them", JSON.stringify({ nod: { editsInWorktree: "auto" }, copilotPermissions: null, antigravityPermissions: null, codexApprovals: null, claudePermissionMode: null })],
+  ["that cannot be read", "{"],
+  ["that is a list", "[]"],
+])("with a file of the Mac %s no provider asks nothing on a host, whatever the host's own file says", (_, sent) => {
+  const path = machine({});
+  writeFileSync(path, JSON.stringify({ copilotPermissions: "allowEverything", antigravityPermissions: "skipPermissions", codexApprovals: "yolo", claudePermissionMode: "bypassPermissions" }));
+  writeFileSync(join(path, "..", "settings-from-mac.json"), sent);
+  const { asksNothing } = loadSettings(path);
+  const { copilot, antigravity, codex, claude, opencode } = asksNothing;
+  expect({ copilot, antigravity, codex, claude, opencode }).toEqual({ copilot: undefined, antigravity: undefined, codex: undefined, claude: undefined, opencode: undefined });
+});
+
+test("Codex and Claude keep to their own ways on a Mac, whatever GraphCode's setting for them is", () => {
+  const path = machine({ isHost: false });
+  writeFileSync(path, JSON.stringify({ codexApprovals: "yolo", claudePermissionMode: "bypassPermissions" }));
+  expect(Object.keys(loadSettings(path).asksNothing).sort()).toEqual(["antigravity", "copilot"]);
 });
