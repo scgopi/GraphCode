@@ -437,18 +437,63 @@ extension NodWindowSizeTests {
       $0.node.title = title
     }
     defer { bench.window.close() }
-    let toolbar = try #require(bench.window.toolbar, "the window has a title row")
-    let visible = Set((toolbar.visibleItems ?? []).map(\.itemIdentifier))
-    let hidden = toolbar.items.filter { !visible.contains($0.itemIdentifier) }
-    // Where each one is, so that a failure on a machine nobody sees says what is missing.
-    let places = toolbar.items.map { item in
-      let frame = item.view.map { $0.convert($0.bounds, to: nil) }
-      let place = frame.map { "x \(Int($0.minX)) to \(Int($0.maxX))" } ?? "no view"
-      let isHidden = !visible.contains(item.itemIdentifier)
-      return "\(item.itemIdentifier.rawValue.prefix(12)) \(place)\(isHidden ? " HIDDEN" : "")"
+    let atFirst = try titleRow(of: bench.window)
+    // Wider and back too: the bar has to take the new width, and give it back.
+    for wide in [width, width + 300, width] {
+      let size = CGSize(width: wide, height: 700)
+      bench.window.setFrame(NSRect(origin: .zero, size: size), display: false)
+      try await settleTitleRow(bench)
+      let row = try titleRow(of: bench.window)
+      let report = "at \(Int(wide)): \(row.report), before any layout: \(atFirst.report)"
+      #expect(row.hidden == 0, "in the » menu \(report)")
+      #expect(row.frames.count >= 3, "the bar, the middle and the buttons \(report)")
+      for (one, next) in zip(row.frames, row.frames.dropFirst()) {
+        #expect(one.maxX <= next.minX + 1, "one over the other \(report)")
+      }
+      #expect((row.frames.first?.minX ?? -1) >= 0, "cut on the left \(report)")
+      #expect((row.frames.last?.maxX ?? .infinity) <= wide, "cut on the right \(report)")
+      #expect(bench.window.frame.size == size)
     }
-    #expect(hidden.isEmpty, "at \(Int(width)): \(places.joined(separator: " | "))")
-    #expect(toolbar.items.count >= 3, "the bar, the middle and the buttons")
-    #expect(bench.window.frame.size == size)
+  }
+
+  /// `Bench.settle` lays out the content alone. The title row is in the view around it, which
+  /// AppKit lays out as it draws, and a machine whose display is off does not draw.
+  private func settleTitleRow(_ bench: Bench) async throws {
+    for _ in 0..<8 {
+      bench.view.layoutSubtreeIfNeeded()
+      bench.window.contentView?.superview?.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    bench.window.contentView?.superview?.layoutSubtreeIfNeeded()
+  }
+
+  private struct TitleRow {
+    var hidden = 0
+    /// From left to right.
+    var frames: [CGRect] = []
+    /// Where each item is, so that a failure on a machine nobody sees says what is wrong.
+    var report = ""
+  }
+
+  private func titleRow(of window: NSWindow) throws -> TitleRow {
+    let toolbar = try #require(window.toolbar, "the window has a title row")
+    let visible = Set((toolbar.visibleItems ?? []).map(\.itemIdentifier))
+    func place(_ view: NSView?) -> CGRect? { view.map { $0.convert($0.bounds, to: nil) } }
+    func words(_ frame: CGRect?) -> String {
+      frame.map { "\(Int($0.minX)) to \(Int($0.maxX))" } ?? "none"
+    }
+    var row = TitleRow()
+    var places: [String] = []
+    for item in toolbar.items {
+      let isHidden = !visible.contains(item.itemIdentifier)
+      if isHidden { row.hidden += 1 }
+      if let frame = place(item.view) { row.frames.append(frame) }
+      places.append(
+        "\(item.itemIdentifier.rawValue.prefix(8)) \(words(place(item.view)))"
+          + " in \(words(place(item.view?.superview)))\(isHidden ? " HIDDEN" : "")")
+    }
+    row.frames.sort { $0.minX < $1.minX }
+    row.report = places.joined(separator: " | ")
+    return row
   }
 }

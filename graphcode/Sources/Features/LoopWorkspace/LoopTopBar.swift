@@ -154,7 +154,7 @@ enum LoopTopBarRoom {
   /// The window's three buttons and the sidebar's two, when no sidebar is under them.
   private static let windowButtons: CGFloat = 216
   /// What one takes on macOS 26, its share of the glass around it with it.
-  private static let button: CGFloat = 44
+  private static let button: CGFloat = 46
   /// The ends of the row, the gaps between its parts, and the item in its middle when empty.
   private static let edges: CGFloat = 128
 
