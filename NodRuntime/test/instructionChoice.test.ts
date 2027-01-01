@@ -371,7 +371,7 @@ test.each(["in no repository", "in a repository"])("a helper of the real Copilot
   put(join(at.cwd, ".claude", "CLAUDE.md"), words.project);
   if (kind === "in a repository") mkdirSync(join(model.home, ".git"));
   const off = Object.fromEntries(all.map((source) => [source, false]));
-  const c = chat(model.make(), { permission: () => "allowOnce" }, { ...at, model: "fake", settings: { instructions: off, copilotAsksNothing: true, editsInWorktree: "auto" } });
+  const c = chat(model.make(), { permission: () => "allowOnce" }, { ...at, model: "fake", settings: { instructions: off, asksNothing: { copilot: "YOLO" }, editsInWorktree: "auto" } });
   closing.push(() => c.runtime.close());
   await c.runtime.start();
   await c.say("go");

@@ -17,7 +17,7 @@ const no = `echo '{"behavior":"deny","message":"MINE"}'`;
 const denied = "Permission denied by a PermissionRequest hook: MINE";
 const run = (bash: string, more: object = {}) => ({ type: "command", bash, ...more });
 const shell = (command: string): Call => ["bash", { command, description: "try" }];
-const auto = { editsInWorktree: "auto", copilotAsksNothing: false } as const;
+const auto = { editsInWorktree: "auto", asksNothing: {} } as const;
 const ask = { editsInWorktree: "reviewHunks" } as const;
 
 function copilot(steps: Call[], hooks: object, settings: typeof auto | typeof ask, person: Person = { permission: () => "allowOnce" }) {

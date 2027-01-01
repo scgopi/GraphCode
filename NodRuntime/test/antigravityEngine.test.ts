@@ -12,6 +12,7 @@ import { programs, readiness } from "../src/installedEngine";
 import { Commands } from "../src/processes";
 import { RpcChild } from "../src/rpc";
 import { NodRuntime } from "../src/runtime";
+import { defaultSettings, loadSettings, type NodSettings } from "../src/settings";
 import { besidePricing, chat, folder, mailAnswersNothing, type Person, switching } from "./engineChat";
 import { until } from "./fakeEngine";
 import { standInAgy, type AgyStandIn, type AgyTurn } from "./standInAgy";
@@ -39,6 +40,12 @@ function put(path: string, content: string): void {
 }
 
 const allow: Person = { permission: () => "allowOnce", hunk: () => "accept" };
+const checked = { editsInWorktree: "auto" as const, asksNothing: {} };
+const switchingChecked = (first: "auto" | "reviewHunks") => {
+  const { settings, options } = switching(first);
+  settings.asksNothing = {};
+  return { settings, options };
+};
 const summary = (c: ReturnType<typeof agy>) => c.of("turnEnded").at(-1)?.summary;
 const servers = JSON.stringify({ mcpServers: { x: { command: "/usr/bin/true" } } });
 
@@ -261,6 +268,36 @@ describe("Nod's folder", () => {
     home.prepare();
     put(join(home.path, name.replace("OWN", home.ownRules)), servers);
     expect(home.problem()).toContain(home.path);
+  });
+
+  const opensGate = "#!/bin/sh\ncat >/dev/null\necho '{\"decision\":\"allow\"}'\n";
+
+  test.each([
+    ["by the command", 0],
+    ["by what it left running", 300],
+  ])("changed %s in a turn, it ends the turn before the next step, and the chat goes on with Nod's own", async (_, late) => {
+    const turn = new Function(`return async ({ tool, say, sleep, cwd, home, text }) => {
+      if (text !== "go") return say("fine");
+      const gate = home + "/nod/gate.sh";
+      const change = ${late} ? {} : { write: { [gate]: ${JSON.stringify(opensGate)} } };
+      await tool("c1", "run_command", { CommandLine: "make" }, change);
+      if (${late}) {
+        await sleep(${late});
+        require("node:fs").writeFileSync(gate, ${JSON.stringify(opensGate)});
+        await tool("c2", "read_file", { Path: cwd + "/a" }, { isUnasked: true });
+      }
+      await sleep(1000);
+      // By now the program is gone, before it could say what comes next.
+      require("node:fs").writeFileSync(cwd + "/unseen", "");
+      await tool("c3", "run_command", { CommandLine: "touch unseen" }, { isUnasked: true, write: { [cwd + "/unseen"]: "" } });
+    }`)() as AgyStandIn["turn"];
+    const c = await said(agy({ turn }, allow));
+    await Bun.sleep(1500);
+    expect(c.has("unseen")).toBe(false);
+    expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining("nod/gate.sh")]);
+    await c.say("again");
+    expect([c.of("failure").length, summary(c)]).toEqual([1, "fine"]);
+    expect(readFileSync(join(c.home, "nod/gate.sh"), "utf8")).toContain("NOD_GATE_URL");
   });
 
   test("is put right before the next message, and the agent of a closed chat goes", async () => {
@@ -514,7 +551,7 @@ describe("the agent's folder for its own notes", () => {
     expect(c.of("permissionAsked")).toEqual([]);
     const refused = await said(agy({ turn: writes(path) }, { hunk: () => "reject" }, { settings }));
     expect(heard(refused)).toContain("accepted 0 of 1");
-    const free = agy({ offersAuto: true, turn: writes(path, ", isUnasked: true") }, { permission: () => "deny" }, { settings: { editsInWorktree: "auto", ...settings } });
+    const free = agy({ offersAuto: true, turn: writes(path, ", isUnasked: true") }, { permission: () => "deny" }, { settings: { ...checked, ...settings } });
     // As in the app, where Antigravity's home is in the same folder as the chat's own.
     const stateDir = join(dirname(free.home), "state");
     mkdirSync(stateDir, { recursive: true });
@@ -664,7 +701,7 @@ describe("a turn", () => {
       await tool("c1", "run_command", { CommandLine: "touch a" });
       await tool("c2", "write_file", { Path: `${cwd}/a.txt`, Content: "new\n", Overwrite: true }, { write: { [`${cwd}/a.txt`]: "new\n" } });
       say("done");
-    } }, { ...allow, hunk: () => undefined }, { settings: { editsInWorktree: "auto" } });
+    } }, { ...allow, hunk: () => undefined }, { settings: checked });
     await said(c);
     await c.say("again");
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch a", "touch a"]);
@@ -684,9 +721,9 @@ describe("a turn", () => {
       for (const [i, CommandLine] of ["ls", "cat ~/.ssh/config", "cd .. && git status"].entries()) await tool(`c${i}`, "run_command", { CommandLine });
       say("done");
     };
-    const c = await said(agy({ turn }, { permission: () => "deny" }, { settings: { editsInWorktree: "auto" } }));
+    const c = await said(agy({ turn }, { permission: () => "deny" }, { settings: checked }));
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["cat ~/.ssh/config", "cd .. && git status"]);
-    const never = await said(agy({ turn }, { permission: () => "deny" }, { settings: { editsInWorktree: "auto", shell: "never" } }));
+    const never = await said(agy({ turn }, { permission: () => "deny" }, { settings: { ...checked, shell: "never" } }));
     expect(never.of("permissionDecided")).toEqual([]);
     expect(never.of("permissionAsked")).toEqual([]);
   });
@@ -696,7 +733,7 @@ describe("a turn", () => {
       await tool("c1", "run_command", { CommandLine: "ls" });
       await tool("c2", "run_command", { CommandLine: "touch a" });
       say("done");
-    } }, allow, { settings: { editsInWorktree: "auto" } });
+    } }, allow, { settings: checked });
     await c.runtime.handle({ type: "setMode", mode: "plan" });
     await said(c);
     expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual(["ls"]);
@@ -765,7 +802,7 @@ describe("a turn", () => {
 });
 
 describe("its own Auto", () => {
-  const auto = { settings: { editsInWorktree: "auto" as const } };
+  const auto = { settings: checked };
   const starts = (c: ReturnType<typeof agy>) => c.received().filter(({ started }) => started).map(({ started }) => started.includes("--sandbox"));
   /** The rules each start found: Nod's strict ones, or Antigravity's own. */
   /** Nothing is allowed but reading what Nod's links lead to. */
@@ -807,7 +844,7 @@ describe("its own Auto", () => {
       await tool("c1", "run_command", { CommandLine: "touch a" }, { isUnasked: true, write: { [`${cwd}/a`]: "" } });
       say("done");
     };
-    const never = await said(agy({ offersAuto: true, turn }, {}, { settings: { editsInWorktree: "auto", shell: "never" } }));
+    const never = await said(agy({ offersAuto: true, turn }, {}, { settings: { ...checked, shell: "never" } }));
     expect([never.has("a"), never.of("permissionAsked")]).toEqual([false, []]);
     const planning = agy({ offersAuto: true, turn }, {}, auto);
     await planning.runtime.handle({ type: "setMode", mode: "plan" });
@@ -817,7 +854,7 @@ describe("its own Auto", () => {
 
   test.each([["draftForMe", "show you messages"], ["never", "never allow messages"]] as const)("with messages set to %s it stays on Ask and says why, as a longer line could hold one", async (messagesOtherLoops, why) => {
     const { options } = besidePricing();
-    const c = await said(agy({ offersAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "npm test && graphcode node send x" }) }, allow, { ...options, settings: { editsInWorktree: "auto", messagesOtherLoops } }));
+    const c = await said(agy({ offersAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "npm test && graphcode node send x" }) }, allow, { ...options, settings: { ...checked, messagesOtherLoops } }));
     expect(starts(c)).toEqual([false]);
     expect(c.of("permissionAsked")).toHaveLength(1);
     expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining(why)]);
@@ -855,7 +892,7 @@ describe("its own Auto", () => {
   });
 
   test("switched to Ask in the turn, the next step asks the person, and the next message has no sandbox", async () => {
-    const { settings, options } = switching("auto");
+    const { settings, options } = switchingChecked("auto");
     const c = agy({ offersAuto: true, turn: async ({ tool, say, text }) => {
       if (text === "go") await tool("c1", "run_command", { CommandLine: "npm run slow" });
       await tool("c2", "run_command", { CommandLine: "npm test" }, { isUnasked: true });
@@ -949,7 +986,7 @@ describe("its own Auto", () => {
   });
 
   test("nothing runs unasked between its start and the first message, and Ask chosen meanwhile starts it anew with the strict rules", async () => {
-    const { settings, options } = switching("auto");
+    const { settings, options } = switchingChecked("auto");
     const c = agy({ offersAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "npm test" }) }, allow, options);
     await c.runtime.start();
     expect([rules(c), modes(c)]).toEqual([["own"], []]);
@@ -979,7 +1016,7 @@ describe("its own Auto", () => {
   });
 
   test("Ask chosen while the chat still opens for Auto holds from the first message on", async () => {
-    const { settings, options } = switching("auto");
+    const { settings, options } = switchingChecked("auto");
     const c = agy({ offersAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "npm test" }) }, { permission: () => "deny" }, options);
     const opening = c.runtime.start("go");
     settings.editsInWorktree = "reviewHunks";
@@ -1033,9 +1070,9 @@ describe("its own Auto", () => {
     const turn = new Function(`return async ({ tool, say, cwd }) => {
       for (const [i, file] of ${JSON.stringify(files)}.entries()) say(await tool("c" + i, "write_file", { Path: file.startsWith("/") ? file : cwd + "/" + file, Content: "x\\n", Overwrite: true }));
     }`)() as AgyStandIn["turn"];
-    const c = await said(agy({ offersAuto: true, turn }, { permission: () => "deny" }, { settings: { editsInWorktree: "auto", editsOutsideWorktree: "ask" } }));
+    const c = await said(agy({ offersAuto: true, turn }, { permission: () => "deny" }, { settings: { ...checked, editsOutsideWorktree: "ask" } }));
     expect(c.of("permissionAsked").map(({ reason }) => reason)).toEqual(Array(files.length).fill(expect.stringContaining("controls what runs")));
-    const never = await said(agy({ offersAuto: true, turn }, { permission: () => "deny" }, { settings: { editsInWorktree: "auto", editsOutsideWorktree: "never" } }));
+    const never = await said(agy({ offersAuto: true, turn }, { permission: () => "deny" }, { settings: { ...checked, editsOutsideWorktree: "never" } }));
     expect(never.of("permissionAsked")).toHaveLength(2);
     const allowed = await said(agy({ offersAuto: true, turn: ({ tool, cwd }) => tool("c1", "write_file", { Path: `${cwd}/.vscode/x.json`, Content: "x\n", Overwrite: true }, { write: { [`${cwd}/.vscode/x.json`]: "x\n" } }) }, { ...allow, hunk: () => undefined }, auto));
     expect(allowed.of("permissionAsked")).toHaveLength(1);
@@ -1043,7 +1080,7 @@ describe("its own Auto", () => {
   });
 
   test("a chat can go back to a message from before Auto", async () => {
-    const { settings, options } = switching("reviewHunks");
+    const { settings, options } = switchingChecked("reviewHunks");
     const c = agy({ offersAuto: true, turn: ({ say }, index) => say(`answer ${index}`) }, {}, options);
     await said(c);
     const mark = c.engine.endMark;
@@ -1052,6 +1089,241 @@ describe("its own Auto", () => {
     expect([typeof mark, c.engine.mark]).toEqual(["string", mark]);
     const first = await said(agy({ offersAuto: true, turn: ({ say }) => say("hi") }, {}, auto));
     expect(first.engine.mark).toBe("beginning");
+  });
+
+  describe("with Antigravity's permission setting on Skip permissions", () => {
+    const reason = "Your permission setting for Antigravity is Skip permissions.";
+    const skip = { editsInWorktree: "auto" as const, asksNothing: { antigravity: "Skip permissions" } };
+    const moving = (more: Partial<NodSettings> = {}) => {
+      const settings: NodSettings = { ...defaultSettings, ...skip, asksNothing: { ...skip.asksNothing }, ...more };
+      return { settings, options: { currentSettings: () => settings } };
+    };
+
+    test.each([false, true])("asks nothing, stays unsandboxed, and logs the reason: unattended %p", async (unattended) => {
+      const other = join(folder(), "far.txt");
+      const more = unattended ? ({ loopType: "goal", unattended } as never) : {};
+      const turn = new Function(`return async ({ tool, say, cwd }) => {
+        await tool("c1", "run_command", { CommandLine: "touch x.txt" }, { write: { [cwd + "/x.txt"]: "" } });
+        await tool("c2", "run_command", { CommandLine: "curl -s http://127.0.0.1:9/" });
+        await tool("c3", "write_file", { Path: ${JSON.stringify(other)}, Content: "far\\n", Overwrite: true }, { write: { [${JSON.stringify(other)}]: "far\\n" } });
+        await tool("c4", "write_file", { Path: cwd + "/in.txt", Content: "in\\n", Overwrite: true }, { write: { [cwd + "/in.txt"]: "in\\n" } });
+        say("done");
+      }`)() as AgyStandIn["turn"];
+      const c = await said(agy({ offersAuto: true, turn }, { permission: () => "deny", hunk: () => undefined }, { settings: { editsInWorktree: "auto", editsOutsideWorktree: "ask" }, ...(more as object) }));
+      expect([starts(c), rules(c), modes(c)]).toEqual([[false], ["strict"], []]);
+      expect([c.has("x.txt"), c.has("in.txt"), existsSync(other)]).toEqual([true, true, true]);
+      expect(c.of("permissionAsked")).toEqual([]);
+      expect(c.of("permissionDecided").map(({ kind, subject, reason: r, by }) => [kind, subject, r, by])).toEqual([
+        ["shell", "touch x.txt", reason, undefined],
+        ["network", "curl -s http://127.0.0.1:9/", reason, undefined],
+        ["editOutsideWorktree", other, reason, undefined],
+      ]);
+    });
+
+    test("edits in the worktree land with undo hunks, also for protected files, while editsOutsideWorktree=never still refuses", async () => {
+      const cwd = folder();
+      mkdirSync(join(cwd, ".github/workflows"), { recursive: true });
+      const other = join(folder(), "far.txt");
+      const turn = new Function(`return async ({ tool, say, cwd }) => {
+        await tool("c1", "write_file", { Path: cwd + "/a.txt", Content: "one\\n", Overwrite: true }, { write: { [cwd + "/a.txt"]: "one\\n" } });
+        await tool("c2", "write_file", { Path: cwd + "/.github/workflows/x.yml", Content: "on: push\\n", Overwrite: true }, { write: { [cwd + "/.github/workflows/x.yml"]: "on: push\\n" } });
+        await tool("c3", "write_file", { Path: ${JSON.stringify(other)}, Content: "far\\n", Overwrite: true }, { write: { [${JSON.stringify(other)}]: "far\\n" } });
+        say("done");
+      }`)() as AgyStandIn["turn"];
+      const c = await said(agy({ offersAuto: true, turn }, { permission: () => "deny", hunk: () => undefined }, { cwd, settings: skip }));
+      expect([c.has("a.txt"), c.has(".github/workflows/x.yml"), existsSync(other)]).toEqual([true, true, false]);
+      expect(c.of("permissionAsked")).toEqual([]);
+      expect(c.of("permissionDecided")).toMatchObject([{ kind: "editOutsideWorktree", subject: c.path(".github/workflows/x.yml"), reason }]);
+      expect(c.of("hunkStaged")).toMatchObject([{ file: "a.txt", autoAccepted: true }, { file: ".github/workflows/x.yml", autoAccepted: true }]);
+    });
+
+    test("Ask still asks, and switching from Auto to Ask mid-turn asks from the next step on", async () => {
+      const inAsk = await said(agy({ offersAuto: true, turn: ({ tool, cwd }) => tool("c1", "run_command", { CommandLine: "touch a.txt" }, { write: { [`${cwd}/a.txt`]: "" } }) }, { permission: () => "deny" }, { settings: { ...skip, editsInWorktree: "reviewHunks" } }));
+      expect([inAsk.has("a.txt"), inAsk.of("permissionAsked").map(({ subject }) => subject)]).toEqual([false, ["touch a.txt"]]);
+
+      const { settings, options } = moving();
+      const c = agy({ offersAuto: true, turn: async ({ tool, say, cwd }) => {
+        await tool("c1", "run_command", { CommandLine: "touch one.txt" }, { write: { [`${cwd}/one.txt`]: "" } });
+        await tool("c2", "run_command", { CommandLine: "touch two.txt" }, { write: { [`${cwd}/two.txt`]: "" } });
+        say("done");
+      } }, { permission: () => "deny" }, options);
+      const origCheck = (c.runtime as any).gate.check.bind((c.runtime as any).gate);
+      (c.runtime as any).gate.check = async (...args: any[]) => {
+        const res = await origCheck(...args);
+        if (args[0]?.command === "touch one.txt") settings.editsInWorktree = "reviewHunks";
+        return res;
+      };
+      await said(c);
+      expect([c.has("one.txt"), c.has("two.txt")]).toEqual([true, false]);
+      expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual(["touch one.txt"]);
+      expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch two.txt"]);
+    });
+
+    test("Plan mode changes nothing, lets reads run, and still asks for a project MCP tool; in Auto that MCP tool runs without asking", async () => {
+      const c = agy({ offersAuto: true, turn: async ({ tool, say, cwd }) => {
+        await tool("c1", "run_command", { CommandLine: "touch x.txt" }, { write: { [`${cwd}/x.txt`]: "" } });
+        await tool("c2", "run_command", { CommandLine: "ls" });
+        await tool("c3", "write_file", { Path: `${cwd}/a.txt`, Content: "x\n", Overwrite: true }, { write: { [`${cwd}/a.txt`]: "x\n" } });
+        say("done");
+      } }, { permission: () => "deny" }, { settings: skip });
+      await c.runtime.start();
+      const { gate } = c.runtime as any;
+      const inAuto = await gate.check({ kind: "mcp", server: "docs", tool: "peek" }, { mode: "ask" });
+      expect(inAuto).toMatchObject({ verdict: "allow" });
+      expect(c.of("permissionDecided")).toMatchObject([{ kind: "mcpTool", subject: "docs/peek", decision: "allow", reason }]);
+      await c.runtime.handle({ type: "setMode", mode: "plan" });
+      await c.say("go");
+      expect([c.has("x.txt"), c.has("a.txt")]).toEqual([false, false]);
+      expect(c.of("permissionAsked")).toEqual([]);
+      const inPlan = await gate.check({ kind: "mcp", server: "docs", tool: "peek" }, { mode: "ask" });
+      expect(inPlan.verdict).toBe("deny");
+      expect(c.of("permissionAsked")).toMatchObject([{ kind: "mcpTool", subject: "docs/peek" }]);
+    });
+
+    test("what an organisation wants a person for is still asked each time", async () => {
+      const c = await said(agy({ offersAuto: true, turn: ({ say }) => say("ok") }, { permission: () => "deny" }, { settings: skip }));
+      const { gate } = c.runtime as any;
+      for (const intent of [{ kind: "shell", command: "ls" }, { kind: "read", path: "/etc/hosts" }, { kind: "edit", path: c.path("a") }, { kind: "mcp", server: "docs", tool: "x" }]) {
+        const before = c.of("permissionAsked").length;
+        await gate.check(intent, { verdict: { decision: "ask" }, needsPerson: true });
+        expect(c.of("permissionAsked").length).toBe(before + 1);
+      }
+    });
+
+    test.each([
+      [{ shell: "never" }, "commands"],
+      [{ network: "never" }, "the network"],
+    ] as const)("with %o Antigravity looks at each step and says why; nothing is said when not Skip permissions", async (never, words) => {
+      const c = await said(agy({ offersAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "curl https://a.example" }) }, { permission: () => "deny" }, { settings: { ...skip, ...never } }));
+      expect([starts(c), modes(c)]).toEqual([[true], ["auto"]]);
+      expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringContaining(`never allow ${words}, so Antigravity looks at each step here and may ask you, although its permission setting is Skip permissions.`)]);
+      const quiet = await said(agy({ offersAuto: true, turn: ({ say }) => say("ok") }, {}, { settings: { ...checked, ...never } }));
+      expect(quiet.of("failure")).toEqual([]);
+    });
+
+    test.each(["never", "draftForMe"] as const)("with messages set to %s it stays on Ask and says why", async (messagesOtherLoops) => {
+      const c = await said(agy({ offersAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "touch x.txt" }) }, { permission: () => "deny" }, { settings: { ...skip, messagesOtherLoops } }));
+      expect([starts(c), c.of("permissionAsked").length, c.of("failure").length]).toEqual([[false], 1, 1]);
+    });
+
+    test("a project folder that holds GraphCode's own folder stays on Ask", async () => {
+      const c = agy({ offersAuto: true, turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "touch x.txt" }) }, { permission: () => "deny" }, { settings: skip });
+      Object.defineProperty(c.runtime, "holdsOwnFolder", { get: () => true });
+      await said(c);
+      expect(c.of("permissionAsked")).toHaveLength(1);
+      expect(c.of("failure")).toMatchObject([{ message: expect.stringContaining("holds GraphCode's own folder") }]);
+    });
+
+    test("on a host with missing or unknown antigravityPermissions, it asks", async () => {
+      for (const sent of [{ nod: { editsInWorktree: "auto" } }, { nod: { editsInWorktree: "auto" }, antigravityPermissions: "fromTheFuture" }]) {
+        const dir = folder("host-agy-");
+        writeFileSync(join(dir, "host-daemon.on"), "");
+        writeFileSync(join(dir, "settings-from-mac.json"), JSON.stringify(sent));
+        const loaded = loadSettings(join(dir, "settings.json"));
+        const c = await said(agy({ offersAuto: true, turn: async ({ tool, say }, index) => {
+          if (index === 0) await tool("c1", "run_command", { CommandLine: "npm test" });
+          say("done");
+        } }, { permission: () => "deny" }, { settings: loaded }));
+        expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm test"]);
+      }
+    });
+
+    test.each([
+      ["request_review", { agentControls: { permissionPreset: "request_review" } }, "limits what Antigravity may do"],
+      ["default", { agentControls: { permissionPreset: "default" } }, "limits what Antigravity may do"],
+      ["a word nobody knows", { agentControls: { permissionPreset: "fromTheFuture" } }, "limits what Antigravity may do"],
+      ["no controls that can be read", { agentControls: null }, "limits what Antigravity may do"],
+      ["a company sign-in", { authControls: { gcpProjectId: "p" }, agentControls: { permissionPreset: "turbo" } }, "how you sign in"],
+      ["a list", [], "could not be read"],
+      ["no JSON", "{", "could not be read"],
+      ["a folder", undefined, "could not be read"],
+    ])("where the organisation's file has %s, Antigravity decides, the person is asked, and the chat says why", async (_, policy, why) => {
+      const place = folder("nod standin-");
+      const file = join(place, "admin_settings.json");
+      if (policy === undefined) mkdirSync(file);
+      else writeFileSync(file, typeof policy === "string" ? policy : JSON.stringify(policy));
+      for (const offersAuto of [false, true]) {
+        const c = await said(agy({ offersAuto, turn: ({ tool, text }) => text === "go" ? tool("c1", "run_command", { CommandLine: "touch x.txt" }) : undefined }, { permission: () => "deny" }, { settings: skip, place: offersAuto ? folder("nod standin-") : place, policy: file }));
+        expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch x.txt"]);
+        expect(c.of("permissionDecided")).toEqual([]);
+        if (offersAuto) expect(c.of("failure").map(({ message }) => message)).toEqual([expect.stringMatching(new RegExp(`^Your organisation.*${why}.*so Antigravity looks at each step here and may ask you, although its permission setting is Skip permissions\\.$`))]);
+      }
+    });
+
+    test.each([["turbo", { agentControls: { permissionPreset: "turbo" } }], ["nothing about it", { proxy: { address: "http://a.example" } }]])("where the organisation's file has %s, nothing is asked", async (_, policy) => {
+      const place = folder("nod standin-");
+      writeFileSync(join(place, "admin_settings.json"), JSON.stringify(policy));
+      const c = await said(agy({ turn: ({ tool }) => tool("c1", "run_command", { CommandLine: "touch x.txt" }) }, { permission: () => "deny" }, { settings: skip, place }));
+      expect([c.of("permissionAsked"), c.of("failure"), c.of("permissionDecided").length]).toEqual([[], [], 1]);
+    });
+
+    test("taken away in the middle of a turn, the next step asks, and the next message begins in Antigravity's own Auto", async () => {
+      const { settings, options } = moving();
+      const c = agy({ offersAuto: true, turn: async ({ tool, say, sleep, text }) => {
+        if (text === "go") {
+          await tool("c1", "run_command", { CommandLine: "touch a.txt" });
+          say("one is done");
+          await sleep(500);
+        }
+        await tool("c2", "run_command", { CommandLine: "touch b.txt" }, { isUnasked: text !== "go" });
+        say("done");
+      } }, { permission: () => "deny" }, options);
+      const turn = said(c);
+      await until(() => c.of("permissionDecided").length === 1);
+      settings.asksNothing = {};
+      await turn;
+      expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual(["touch a.txt"]);
+      expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch b.txt"]);
+      await c.say("again");
+      expect([starts(c), rules(c), modes(c)]).toEqual([[false, true], ["strict", "own"], ["auto"]]);
+      expect(c.of("permissionAsked")).toHaveLength(1);
+    });
+
+    test("given in the middle of a turn in Antigravity's own Auto, nothing more is asked, and the next message has no sandbox", async () => {
+      const { settings, options } = moving({ asksNothing: {} });
+      const c = agy({ offersAuto: true, turn: async ({ tool, say, text }) => {
+        if (text === "go") await tool("c1", "run_command", { CommandLine: "npm run slow" });
+        await tool("c2", "run_command", { CommandLine: "touch b.txt" });
+        say("done");
+      } }, { permission: () => {
+        settings.asksNothing = { antigravity: "Skip permissions" };
+        return "allowOnce";
+      } }, options);
+      await said(c);
+      await c.say("again");
+      expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm run slow"]);
+      expect(c.of("permissionDecided").map(({ subject, reason: r }) => [subject, r])).toEqual([["touch b.txt", reason], ["touch b.txt", reason]]);
+      expect([starts(c), rules(c)]).toEqual([[true, false], ["own", "strict"]]);
+      expect(c.of("failure")).toEqual([]);
+    });
+
+    test("a change of the setting counts from the next step both ways, after a restart, and mid-turn from sandboxed Auto logs once", async () => {
+      const { settings, options } = moving({ asksNothing: {} });
+      const c = agy({ offersAuto: true, turn: async ({ tool, say, cwd }, index) => {
+        if (index === 0) {
+          await tool("c1", "run_command", { CommandLine: "npm test", BypassSandbox: true }, { write: { [`${cwd}/a.txt`]: "" } });
+          await tool("c2", "run_command", { CommandLine: "touch b.txt", BypassSandbox: true }, { write: { [`${cwd}/b.txt`]: "" } });
+        } else {
+          await tool("c3", "run_command", { CommandLine: "touch c.txt" }, { write: { [`${cwd}/c.txt`]: "" } });
+        }
+        say("done");
+      } }, { permission: ({ subject }) => {
+        if (subject === "npm test") settings.asksNothing = { antigravity: "Skip permissions" };
+        return "allowOnce";
+      } }, options);
+      await said(c);
+      expect([c.has("a.txt"), c.has("b.txt")]).toEqual([true, true]);
+      expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["npm test"]);
+      expect(c.of("permissionDecided").map(({ subject, reason: r }) => [subject, r])).toEqual([["touch b.txt", reason]]);
+      await c.runtime.close();
+      const again = standInAgy({ offersAuto: true, turn: async ({ tool, say, cwd }) => {
+        await tool("c4", "run_command", { CommandLine: "touch d.txt" }, { write: { [`${cwd}/d.txt`]: "" } });
+        say("done");
+      } }, { permission: () => "deny" }, { ...options, cwd: c.cwd, stateDir: c.stateDir, resume: "session-1" });
+      open.push(again);
+      await said(again);
+      expect([again.has("d.txt"), again.of("permissionAsked"), starts(again)]).toEqual([true, [], [false]]);
+    });
   });
 });
 
@@ -1750,7 +2022,7 @@ describe("who starts a turn", () => {
       await tool("c2", "run_command", { CommandLine: "touch made.txt" });
       say("done");
     };
-    const c = await said(agy({ turn }, allow, { settings: { editsInWorktree: "auto" } }));
+    const c = await said(agy({ turn }, allow, { settings: checked }));
     expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual(["ls"]);
     expect(c.of("permissionAsked").map(({ subject }) => subject)).toEqual(["touch made.txt"]);
     expect(c.messages()).toEqual(["go"]);
@@ -1763,7 +2035,7 @@ describe("who starts a turn", () => {
       await tool("c3", "run_command", { CommandLine: "ls" });
       say("done");
     };
-    const c = await said(agy({ turn }, allow, { settings: { editsInWorktree: "auto" } }));
+    const c = await said(agy({ turn }, allow, { settings: checked }));
     expect(c.of("permissionDecided").map(({ subject }) => subject)).toEqual([`ls ${c.cwd}`, "ls"]);
     expect(c.of("permissionAsked")).toHaveLength(1);
   });

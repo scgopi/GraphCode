@@ -41,12 +41,47 @@ export interface NodSettings {
   disabledMCPServers: string[];
   /** Which instruction files go along with a chat. */
   instructions: InstructionChoice;
-  /** GraphCode's own setting for Copilot is YOLO, which counts here too: in Auto a Copilot chat asks nothing. */
-  copilotAsksNothing: boolean;
+  /** Per provider, the title of GraphCode's permission setting when it asks nothing in Auto. */
+  asksNothing: Partial<Record<NodEngineKind, string>>;
 }
 
-/** `GraphcodeSettings.CopilotPermissions`, whose default is YOLO. A word from a newer build may be stricter. */
-const isYOLO = (stored: unknown): boolean => stored === "allowEverything" || stored === "yoloAutopilot";
+export interface ProviderAskRule {
+  readonly key: string;
+  readonly provider: string;
+  readonly shortName: string;
+  readonly values: Readonly<Record<string, string>>;
+  readonly defaultValue?: string;
+}
+
+/** Provider settings in `settings.json` that ask nothing in Auto. An unknown word may be stricter. */
+export const providerAskRules: Partial<Record<NodEngineKind, ProviderAskRule>> = {
+  copilot: {
+    key: "copilotPermissions",
+    provider: "GitHub Copilot",
+    shortName: "Copilot",
+    values: { allowEverything: "YOLO", yoloAutopilot: "YOLO" },
+    defaultValue: "allowEverything",
+  },
+  antigravity: {
+    key: "antigravityPermissions",
+    provider: "Antigravity",
+    shortName: "Antigravity",
+    values: { skipPermissions: "Skip permissions" },
+    defaultValue: "skipPermissions",
+  },
+};
+
+function readAsksNothing(source: Record<string, unknown>, useDefaults: boolean): Partial<Record<NodEngineKind, string>> {
+  const result: Partial<Record<NodEngineKind, string>> = {};
+  for (const [engine, rule] of Object.entries(providerAskRules) as [NodEngineKind, ProviderAskRule][]) {
+    const stored = source[rule.key];
+    const title = stored == null
+      ? (useDefaults && rule.defaultValue ? rule.values[rule.defaultValue] : undefined)
+      : (typeof stored === "string" && Object.hasOwn(rule.values, stored) ? rule.values[stored] : undefined);
+    if (title) result[engine] = title;
+  }
+  return result;
+}
 
 export const defaultSettings: NodSettings = {
   engine: "claude",
@@ -63,7 +98,7 @@ export const defaultSettings: NodSettings = {
   tokenCap: 0,
   disabledMCPServers: [],
   instructions: {},
-  copilotAsksNothing: true,
+  asksNothing: readAsksNothing({}, true),
 };
 
 /** `~/.graphcode`, or `GRAPHCODE_SUPPORT_DIR` resolved against home, as `SupportDirectory` does. */
@@ -83,7 +118,7 @@ export function isHost(directory = supportDirectory()): boolean {
  * missing or unknown counts as the strictest that can still be answered, but a missing rule for
  * messages as the default. `HostNodSettings.applied` in GraphcodeKit does the same.
  */
-function hostNodSettings(own: NodSettings, sent: Record<string, unknown> = { messagesOtherLoops: "draftForMe" }, copilotPermissions?: unknown): NodSettings {
+function hostNodSettings(own: NodSettings, sent: Record<string, unknown> = { messagesOtherLoops: "draftForMe" }, sentFile: Record<string, unknown> = {}): NodSettings {
   const oneOf = <T extends string>(key: string, values: T[], strictest: T): T =>
     values.includes(sent[key] as T) ? (sent[key] as T) : strictest;
   const text = (key: string) => (typeof sent[key] === "string" ? (sent[key] as string) : undefined);
@@ -92,7 +127,7 @@ function hostNodSettings(own: NodSettings, sent: Record<string, unknown> = { mes
     ...own,
     engine: "copilot",
     loopEngine: "copilot",
-    copilotAsksNothing: isYOLO(copilotPermissions),
+    asksNothing: readAsksNothing(sentFile, false),
     choicesByEngine: undefined,
     modelsByLoopType: models && typeof models === "object" && !Array.isArray(models) ? (models as Record<string, string>) : {},
     compositeChildModel: text("compositeChildModel"),
@@ -158,8 +193,10 @@ export function loadSettings(
   const directory = dirname(path);
   if (isHost(directory)) {
     try {
-      const sent = JSON.parse(readFileSync(join(directory, "settings-from-mac.json"), "utf8")) as { nod?: Record<string, unknown>; copilotPermissions?: unknown };
-      return hostNodSettings(ownSettings(path, defaultSettings, projectPath), sent.nod, sent.copilotPermissions);
+      const sent = JSON.parse(readFileSync(join(directory, "settings-from-mac.json"), "utf8")) as Record<string, unknown>;
+      if (!sent || typeof sent !== "object" || Array.isArray(sent)) throw new Error();
+      const nod = sent.nod && typeof sent.nod === "object" && !Array.isArray(sent.nod) ? (sent.nod as Record<string, unknown>) : undefined;
+      return hostNodSettings(ownSettings(path, defaultSettings, projectPath), nod, sent);
     } catch {
       return unreadable === defaultSettings ? hostNodSettings(defaultSettings) : { ...unreadable };
     }
@@ -169,14 +206,15 @@ export function loadSettings(
 
 function ownSettings(path: string, unreadable: NodSettings, projectPath: string | undefined): NodSettings {
   if (!existsSync(path)) return { ...unreadable };
+  let parsed: Record<string, unknown> = {};
   let nod: Record<string, unknown> = {};
-  let copilotPermissions: unknown;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as { nod?: unknown; copilotPermissions?: unknown };
-    copilotPermissions = parsed.copilotPermissions;
+    const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error();
+    parsed = raw;
     if (parsed.nod && typeof parsed.nod === "object") nod = parsed.nod as Record<string, unknown>;
   } catch {
-    return unreadable === defaultSettings ? { ...unreadable, copilotAsksNothing: false } : { ...unreadable };
+    return unreadable === defaultSettings ? { ...unreadable, asksNothing: {} } : { ...unreadable };
   }
   const pick = <T>(key: keyof NodSettings, valid: (value: unknown) => boolean): T =>
     (valid(nod[key]) ? nod[key] : defaultSettings[key]) as T;
@@ -206,6 +244,6 @@ function ownSettings(path: string, unreadable: NodSettings, projectPath: string 
     tokenCap: pick("tokenCap", (v) => typeof v === "number" && Number.isFinite(v) && v >= 0),
     disabledMCPServers: pick("disabledMCPServers", isList),
     instructions: storedChoice(nod.modelsByLoopType),
-    copilotAsksNothing: copilotPermissions == null || isYOLO(copilotPermissions),
+    asksNothing: readAsksNothing(parsed, true),
   };
 }

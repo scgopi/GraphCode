@@ -157,19 +157,31 @@ struct NodChatGPTTests {
     #expect(words.contains("can cost a little extra on your key") == (engine == .claudeAgentSDK))
   }
 
-  @Test func autoSaysThatCopilotAsksNothingOnlyWhereThatIsSo() {
-    let words = NodChatMode.auto.detail(on: .copilotSDK, copilotAsksNothing: true)
-    #expect(words.hasPrefix("Runs everything without asking."))
-    #expect(words.contains("Settings › Agents › Copilot CLI"))
-    for engine in [NodEngine.codex, .antigravity, .claudeAgentSDK] {
+  @Test func autoSaysThatProviderAsksNothingOnlyWhereThatIsSo() {
+    for (engine, page) in [
+      (NodEngine.copilotSDK, "Copilot CLI"), (.antigravity, "Antigravity"),
+    ] {
+      let words = NodChatMode.auto.detail(on: engine, asksNothing: true)
+      #expect(words.hasPrefix("Runs everything without asking."))
+      #expect(words.contains("Settings › Agents › \(page)"))
+    }
+    for engine in [NodEngine.codex, .claudeAgentSDK] {
       #expect(
-        NodChatMode.auto.detail(on: engine, copilotAsksNothing: true)
+        NodChatMode.auto.detail(on: engine, asksNothing: true)
           == NodChatMode.auto.detail(on: engine))
     }
-    #expect(GraphcodeSettings().copilotAsksNothingInNod)
-    #expect(GraphcodeSettings(copilotPermissions: .yoloAutopilot).copilotAsksNothingInNod)
-    #expect(!GraphcodeSettings(copilotPermissions: .ask).copilotAsksNothingInNod)
-    #expect(!GraphcodeSettings(copilotPermissions: .allowTools).copilotAsksNothingInNod)
+    #expect(GraphcodeSettings().asksNothingInNod(on: .copilotSDK))
+    #expect(GraphcodeSettings(copilotPermissions: .yoloAutopilot).asksNothingInNod(on: .copilotSDK))
+    #expect(!GraphcodeSettings(copilotPermissions: .ask).asksNothingInNod(on: .copilotSDK))
+    #expect(!GraphcodeSettings(copilotPermissions: .allowTools).asksNothingInNod(on: .copilotSDK))
+    #expect(GraphcodeSettings().asksNothingInNod(on: .antigravity))
+    #expect(!GraphcodeSettings(antigravityPermissions: .ask).asksNothingInNod(on: .antigravity))
+    #expect(!GraphcodeSettings(antigravityPermissions: .auto).asksNothingInNod(on: .antigravity))
+    #expect(CLIAgentSettingsPane.nodNote(for: .copilotCLI) == CLIAgentSettingsPane.copilotInNod)
+    #expect(
+      CLIAgentSettingsPane.nodNote(for: .antigravity)
+        == "Nod follows this in Auto with Antigravity: with Skip permissions it asks nothing, "
+        + "otherwise Antigravity decides when to ask.")
     let limits: [(inout NodSettings) -> Void] = [
       { $0.shell = .never }, { $0.network = .never }, { $0.messagesOtherLoops = .never },
       { $0.messagesOtherLoops = .draftForMe },
@@ -177,7 +189,8 @@ struct NodChatGPTTests {
     for limit in limits {
       var settings = GraphcodeSettings()
       limit(&settings.nod)
-      #expect(!settings.copilotAsksNothingInNod)
+      #expect(!settings.asksNothingInNod(on: .copilotSDK))
+      #expect(!settings.asksNothingInNod(on: .antigravity))
     }
     #expect(NodSettings.EditPolicy.auto.explanation.contains("write outside the worktree"))
   }
@@ -185,7 +198,7 @@ struct NodChatGPTTests {
   @Test func autoSaysThatItAsksWhereGraphCodesOwnFolderIs() {
     for engine in [NodEngine.copilotSDK, .codex, .antigravity, .claudeAgentSDK] {
       let words = NodChatMode.auto.detail(
-        on: engine, copilotAsksNothing: true, holdsOwnFolder: true)
+        on: engine, asksNothing: true, holdsOwnFolder: true)
       #expect(words == "Asks you in this folder, because GraphCode's own settings are in it")
     }
   }

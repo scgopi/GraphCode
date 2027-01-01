@@ -231,7 +231,7 @@ describe("a command in Antigravity's sandbox", () => {
       ${between}
       await run("b" + Math.random());
     }`)();
-    const c = standInAgy({ offersAuto: true, turn }, { permission: () => "allowOnce" }, { cwd, place, settings: { editsInWorktree: approvals } });
+    const c = standInAgy({ offersAuto: true, turn }, { permission: () => "allowOnce" }, { cwd, place, settings: { editsInWorktree: approvals, asksNothing: {} } });
     open.push(c);
     const seen = () => c.of("assistantText").map(({ delta }) => delta).join("").trim().split("\n").map((line) => JSON.parse(line).seen as string[]);
     return { ...c, seen, go: async () => (await c.runtime.start("go"), await c.runtime.whenIdle(), c) };
@@ -273,7 +273,7 @@ describe("a command in Antigravity's sandbox", () => {
     const c = standInAgy(
       { offersAuto: true, turn: ({ tool, say }) => tool("a", "run_command", { CommandLine: "git status", WaitMsBeforeAsync: 100 }, { asksFor: { CommandLine: "git status", WaitMsBeforeAsync: 100 } }).then(() => say("done")) },
       { permission: () => (put(join(at.shared, "config"), "[http]\n\textraHeader = abc\n"), "allowOnce") },
-      { cwd: at.tree, settings: { editsInWorktree: "auto", shell: "ask" } },
+      { cwd: at.tree, settings: { editsInWorktree: "auto", shell: "ask", asksNothing: {} } },
     );
     open.push(c);
     await c.runtime.start("go");
@@ -287,7 +287,7 @@ describe("a command in Antigravity's sandbox", () => {
     const c = standInAgy(
       { offersAuto: true, turn: async ({ tool }) => void (await tool("a", "run_command", { CommandLine: "git status", WaitMsBeforeAsync: 100 })) },
       { permission: () => (put(join(at.shared, "objects", "odd"), ""), "allowOnce") },
-      { cwd: at.tree, settings: { editsInWorktree: "auto", shell: "ask" } },
+      { cwd: at.tree, settings: { editsInWorktree: "auto", shell: "ask", asksNothing: {} } },
     );
     open.push(c);
     await c.runtime.start("go");

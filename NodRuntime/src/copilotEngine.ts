@@ -702,6 +702,7 @@ export class CopilotEngine implements Engine {
     this.stopLimit.begin(isClosing);
     if (this.compacting) {
       // Copilot has not got the message that waits for this.
+      if (this.turn?.isUnsent) this.turn.callbacks.notTaken?.(this.turn.text, true);
       this.finishTurn();
       await this.session?.rpc.history.abortManualCompaction().catch(() => {});
       return;
@@ -1035,6 +1036,7 @@ export class CopilotEngine implements Engine {
     }
     turn.stopped.abort();
     turn.out.resolve();
+    if (!turn.isHeard && !turn.isUnsent && !isRefused(turn)) turn.callbacks.notTaken?.(turn.text, false);
     for (const prompt of turn.unheard.splice(0).reverse()) turn.callbacks.notTaken?.(prompt, failure === undefined && !turn.onTheWay.has(prompt));
     if (!turn.interrupted) for (const prompt of turn.heardIdle.reverse()) turn.callbacks.notTaken?.(prompt, false);
     turn.resolve({ lastMessage: turn.lastMessage, failure: failure ?? turn.failure, interrupted: turn.interrupted, ...(turn.goesOn ? { goesOn: turn.goesOn } : {}) });
