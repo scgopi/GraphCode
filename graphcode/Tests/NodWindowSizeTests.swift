@@ -451,6 +451,9 @@ extension NodWindowSizeTests {
         trace.append("\(push): \(row.report)")
         if problems.isEmpty { break }
       }
+      if wide == width {
+        try? saveFullWindow(bench.window, "before-\(Int(wide))")
+      }
       #expect(problems.isEmpty, "at \(Int(wide)): \(problems) \(trace.joined(separator: " || "))")
       #expect(bench.window.frame.size == size)
     }
@@ -535,16 +538,38 @@ extension NodWindowSizeTests {
     }
     var row = TitleRow()
     var places: [String] = []
+    let centered = toolbar.centeredItemIdentifiers
     for item in toolbar.items {
       let isHidden = !visible.contains(item.itemIdentifier)
       if isHidden { row.hidden += 1 }
       if let frame = place(item.view) { row.frames.append(frame) }
+      let flags = [
+        isHidden ? "HIDDEN" : nil,
+        centered.contains(item.itemIdentifier) ? "CENTERED" : nil,
+        item.isNavigational ? "NAV" : nil,
+      ].compactMap { $0 }.joined(separator: ",")
       places.append(
-        "\(item.itemIdentifier.rawValue.prefix(8)) \(words(place(item.view)))"
-          + " in \(words(place(item.view?.superview)))\(isHidden ? " HIDDEN" : "")")
+        "\(item.itemIdentifier.rawValue) [\(flags)] \(words(place(item.view)))"
+          + " in \(words(place(item.view?.superview)))")
     }
     row.frames.sort { $0.minX < $1.minX }
     row.report = places.joined(separator: " | ")
     return row
+  }
+
+  private func saveFullWindow(_ window: NSWindow, _ name: String) throws {
+    guard let dir = ProcessInfo.processInfo.environment["GRAPHCODE_BAR_PICTURES"], !dir.isEmpty
+    else { return }
+    let folder = URL(fileURLWithPath: dir, isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let target = window.contentView?.superview ?? window.contentView!
+    window.alphaValue = 1
+    window.orderFrontRegardless()
+    window.layoutIfNeeded()
+    window.display()
+    guard let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) else { return }
+    target.cacheDisplay(in: target.bounds, to: rep)
+    try rep.representation(using: .png, properties: [:])?
+      .write(to: folder.appendingPathComponent("\(name).png"))
   }
 }
