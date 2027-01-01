@@ -588,6 +588,96 @@ extension NodMessageListTests {
     }
   }
 
+  @Test
+  func openingAFoldInALongChatNeverOverlapsRowsAboveIt() async throws {
+    var current = input(longChatWithFold())
+    controller.makeRow = Self.variedHeights
+    controller.submit(current)
+    #expect(await eventually { shows(turns: 200) && abs(distanceToEnd) < 1 })
+
+    let promptIndex = try #require(controller.rows.firstIndex { $0.id == "195.prompt" })
+    scroll(to: controller.table.rect(ofRow: promptIndex).minY)
+    #expect(await eventually { !model.isAtBottom })
+    controller.table.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    let promptScreenTop = controller.table.rect(ofRow: promptIndex).minY - place
+
+    let activityID = try #require(controller.rows.first { $0.id.hasPrefix("195.act:") }?.id)
+    current.folds[activityID] = true
+    controller.submit(current)
+    #expect(await eventually { controller.rows.contains { $0.id == "195.thought:th195" } })
+    controller.table.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+
+    #expect(misalignedRowViews().isEmpty)
+    #expect(overlappingRowViews() == 0)
+    let promptNow = controller.table.rect(ofRow: promptIndex).minY - place
+    #expect(abs(promptNow - promptScreenTop) < 1)
+  }
+
+  private func longChatWithFold() -> NodLog {
+    var log = NodLog()
+    log.session()
+    for turn in 1...200 {
+      log.user("Question \(turn)", id: "u\(turn)")
+      log.turn(turn)
+      if turn == 195 {
+        log.add(
+          "thinking",
+          [
+            "turn": turn, "thinkingID": "th195",
+            "delta": "**Investigating**\n\nChecking the layout.", "final": true,
+            "durationMs": 5_000,
+          ])
+      }
+      let text =
+        turn % 3 == 0
+        ? "```swift\n" + String(repeating: "let line = 1\n", count: 25) + "```"
+        : "Short answer \(turn)."
+      log.say(text, turn: turn, id: "m\(turn)")
+      log.endTurn(turn)
+    }
+    return log
+  }
+
+  private static func variedHeights(_ row: NodRow) -> AnyView {
+    let height: CGFloat =
+      switch row.content {
+      case .prompt: 140
+      case .activity: 22
+      case .step: 34
+      case .code: 500
+      default: 30
+      }
+    return AnyView(Text(row.id).frame(height: height))
+  }
+
+  private func misalignedRowViews() -> [String] {
+    var misaligned: [String] = []
+    controller.table.enumerateAvailableRowViews { rowView, index in
+      let expected = controller.table.rect(ofRow: index)
+      let yDiff = abs(rowView.frame.minY - expected.minY)
+      let hDiff = abs(rowView.frame.height - expected.height)
+      if yDiff > 0.5 || hDiff > 0.5 {
+        misaligned.append("\(controller.rows[index].id): \(rowView.frame) vs \(expected)")
+      }
+    }
+    return misaligned
+  }
+
+  private func overlappingRowViews() -> Int {
+    let visible = controller.table.subviews.compactMap { $0 as? NSTableRowView }
+      .filter { !$0.isHidden }
+    var overlaps = 0
+    for first in 0..<visible.count {
+      for second in (first + 1)..<visible.count {
+        let overlap = visible[first].frame.intersection(visible[second].frame)
+        if !overlap.isNull && overlap.height > 0.5 { overlaps += 1 }
+      }
+    }
+    return overlaps
+  }
+
   private func save(_ shot: NSBitmapImageRep, _ name: String) throws {
     let folder = URL(filePath: "/tmp/nod-chat-renders")
     guard FileManager.default.fileExists(atPath: folder.path) else { return }
