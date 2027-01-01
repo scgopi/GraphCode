@@ -250,19 +250,14 @@ struct LoopWorkspaceView: View {
   /// `.navigation` rather than `.principal` so it sits left, next to the sidebar's own
   /// controls, instead of floating in the middle of the window.
   ///
-  /// macOS 26 gives every toolbar item a glass capsule behind it, which around words reads as
+  /// The system gives every toolbar item a glass capsule behind it, which around words reads as
   /// one large button. `sharedBackgroundVisibility(.hidden)` takes the capsule away and leaves
-  /// the words; it doesn't exist before macOS 26, and the deployment target is 15, hence the
-  /// branch. On 15 the item simply renders without a capsule anyway.
+  /// the words.
   @ToolbarContentBuilder
   private var barToolbar: some ToolbarContent {
-    if #available(macOS 26.0, *) {
-      ToolbarItem(placement: .navigation) { topBar }
-        .sharedBackgroundVisibility(.hidden)
-      ToolbarSpacer(.flexible, placement: .primaryAction)
-    } else {
-      ToolbarItem(placement: .navigation) { topBar }
-    }
+    ToolbarItem(placement: .navigation) { topBar }
+      .sharedBackgroundVisibility(.hidden)
+    ToolbarSpacer(.flexible, placement: .primaryAction)
     ToolbarItemGroup(placement: .primaryAction) {
       ForEach(barButtons) { barButton($0) }
     }

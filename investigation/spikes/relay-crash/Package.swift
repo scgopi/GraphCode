@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
   name: "relay-crash",
-  platforms: [.macOS(.v15)],
+  platforms: [.macOS("26.0")],
   dependencies: [
     .package(name: "graphcode", path: "../../..")
   ],

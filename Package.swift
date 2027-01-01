@@ -148,7 +148,7 @@ import PackageDescription
 
 let package = Package(
   name: "graphcode",
-  platforms: [.macOS(.v15)],
+  platforms: [.macOS("26.0")],
   products: [
     .library(name: "MailroomKit", targets: ["MailroomKit"]),
     .library(name: "GraphcodeKit", targets: ["GraphcodeKit"]),
