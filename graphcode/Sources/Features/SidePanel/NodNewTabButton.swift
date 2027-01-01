@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The tab strip's + in a Nod loop, where a new tab can be a chat or a shell.
+/// The bar's + in a Nod loop, where a new tab can be a chat or a shell.
 struct NodNewTabButton: View {
   /// Which of the two ⌘T opens now.
   let opensChat: Bool
@@ -10,17 +10,22 @@ struct NodNewTabButton: View {
   @State private var isMenuOpen = false
 
   var body: some View {
-    GlossyIconButton(systemImage: "plus", help: "New chat or terminal") { isMenuOpen = true }
-      .accessibilityLabel("New tab")
-      .popover(isPresented: $isMenuOpen, arrowEdge: .bottom) {
-        NodNewTabMenu(opensChat: opensChat) {
-          isMenuOpen = false
-          onChat()
-        } onTerminal: {
-          isMenuOpen = false
-          onTerminal()
-        }
+    Button {
+      isMenuOpen = true
+    } label: {
+      Image(systemName: "plus").foregroundStyle(.secondary)
+    }
+    .help("New chat or terminal")
+    .accessibilityLabel("New tab")
+    .popover(isPresented: $isMenuOpen, arrowEdge: .bottom) {
+      NodNewTabMenu(opensChat: opensChat) {
+        isMenuOpen = false
+        onChat()
+      } onTerminal: {
+        isMenuOpen = false
+        onTerminal()
       }
+    }
   }
 }
 

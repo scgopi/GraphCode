@@ -20,15 +20,26 @@ struct NodWindowSizeTests {
   /// every chat that grew in this one.
   private struct Root: View {
     let store: StoreOf<LoopWorkspaceFeature>
+    static let sidebar: CGFloat = 248
+    var host: HostStatus?
+    var hidesSidebar = false
+    var waiting = 0
 
     var body: some View {
-      NavigationSplitView {
-        List { Text("Notes") }.navigationSplitViewColumnWidth(248)
+      NavigationSplitView(columnVisibility: .constant(hidesSidebar ? .detailOnly : .all)) {
+        List { Text("Notes") }.navigationSplitViewColumnWidth(Self.sidebar)
+          .toolbar { ToolbarItem(placement: .primaryAction) { Button("Add") {} } }
       } detail: {
-        LoopWorkspaceView(store: store)
+        LoopWorkspaceView(store: store, host: host, waitingLoops: waiting)
       }
       .toolbar {
-        ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) }
+        ToolbarItem(placement: .principal) {
+          if waiting == 0 {
+            Color.clear.frame(width: 1, height: 1)
+          } else {
+            NeedsYouChip(count: waiting) {}
+          }
+        }
       }
       .environment(\.colorScheme, .dark)
     }
@@ -59,7 +70,7 @@ struct NodWindowSizeTests {
 
   private func open(
     _ log: NodLog, in root: URL, beside: Beside = .nothing, size: CGSize,
-    isAlone: Bool = false,
+    isAlone: Bool = false, host: HostStatus? = nil, hidesSidebar: Bool = false, waiting: Int = 0,
     change: (inout LoopWorkspaceFeature.State) -> Void = { _ in }
   ) async throws -> Bench {
     let node = LoopNode(title: "Notes", loopType: .turnBased, checkDescription: "", backend: .nod)
@@ -98,7 +109,8 @@ struct NodWindowSizeTests {
       isAlone
       ? NSHostingController(
         rootView: LoopWorkspaceView(store: store).environment(\.colorScheme, .dark))
-      : NSHostingController(rootView: Root(store: store))
+      : NSHostingController(
+        rootView: Root(store: store, host: host, hidesSidebar: hidesSidebar, waiting: waiting))
     let window = NodWindowSettlesTests.CountingWindow(contentViewController: controller)
     window.isReleasedWhenClosed = false
     if isAlone {
@@ -106,6 +118,8 @@ struct NodWindowSizeTests {
     } else {
       window.styleMask.insert(.fullSizeContentView)
       window.titlebarAppearsTransparent = true
+      // `.hiddenTitleBar` in the app. A title that is shown takes its room from the title row.
+      window.titleVisibility = .hidden
     }
     window.alphaValue = 0
     window.setFrame(NSRect(origin: .zero, size: size), display: false)
@@ -420,5 +434,178 @@ extension NodWindowSizeTests {
     try await bench.settle()
     try save(bench, "back-to-the-first-\(width)")
     #expect(bench.store.sideChats[id: first]?.transcript == asked.transcript)
+  }
+}
+
+// MARK: The bar in the title row
+
+extension NodWindowSizeTests {
+  enum Loop: CaseIterable { case nod, terminal }
+
+  /// What does not fit in the title row goes into the » menu, the loop's name first of all.
+  @Test(
+    arguments: [
+      (640.0, "Notes"), (820, "Notes"), (1100, "Move every invoice from the old billing service"),
+      (1500, "Move every invoice from the old billing service to the new one, and check each sum"),
+    ], Loop.allCases)
+  func theBarOverALoopStaysInTheTitleRow(_ window: (Double, String), _ loop: Loop) async throws {
+    for hidesSidebar in [false, true] {
+      for waiting in [0, 12] {
+        try await checkTheBar(
+          TitleRowCase(loop: loop, hidesSidebar: hidesSidebar, waiting: waiting),
+          width: window.0, title: window.1)
+      }
+    }
+  }
+
+  private struct TitleRowCase {
+    var loop: Loop
+    var hidesSidebar: Bool
+    var waiting: Int
+
+    var name: String {
+      "\(loop)-\(hidesSidebar ? "no-sidebar" : "sidebar")-\(waiting)-waiting"
+    }
+
+    func buttons(at width: CGFloat) -> Int {
+      LoopBarButton.shown(
+        in: .init(
+          hasSidePanel: loop == .nod, showsChat: loop == .nod, hasLoopPanel: loop == .terminal),
+        pane: width - (hidesSidebar ? 0 : Root.sidebar)
+      ).count
+    }
+  }
+
+  private func checkTheBar(_ row: TitleRowCase, width: Double, title: String) async throws {
+    let away = "ssh://dev@build-box/srv/app"
+    // A terminal of a machine that is away has the bar of any terminal, and starts nothing.
+    let host =
+      row.loop == .terminal
+      ? HostStatus(
+        host: "ssh://dev@build-box", state: .away(since: Date(), reason: "cannot be reached"),
+        projects: [.init(path: away, asOf: Date())]) : nil
+    let bench = try await open(
+      Self.answer("Done."), in: folder(), size: CGSize(width: width, height: 700), host: host,
+      hidesSidebar: row.hidesSidebar, waiting: row.waiting
+    ) {
+      $0.node.title = title
+      guard row.loop == .terminal else { return }
+      $0.node.backend = .claudeCode
+      $0.node.state = .running
+      $0.nodChat = nil
+      $0.projectPath = away
+      // Wired to another loop it has the panel's button too, the most a bar can have.
+      $0.graph.edges = [LoopEdge(from: $0.node.id, to: UUID(), kind: .handoff)]
+      $0.isRailVisible = false
+    }
+    defer { bench.window.close() }
+    // Wider and back too: the bar has to take the new width, and give it back.
+    for (step, wide) in [("opened", width), ("wider", width + 300), ("back", width)] {
+      let size = CGSize(width: wide, height: 700)
+      bench.window.setFrame(NSRect(origin: .zero, size: size), display: false)
+      var problems: [String] = []
+      var report = ""
+      for _ in 0..<8 {
+        try await bench.settle(200)
+        bench.window.layoutIfNeeded()
+        bench.window.display()
+        (problems, report) = try titleRow(of: bench.window, row)
+        if problems.isEmpty { break }
+      }
+      try saveWindow(bench.window, "\(row.name)-\(Int(width))-\(step)")
+      #expect(problems.isEmpty, "\(row.name) at \(Int(wide)), \(step): \(problems) \(report)")
+      #expect(bench.window.frame.size == size)
+    }
+  }
+
+  /// What is wrong with the title row, and where each of its items is.
+  private func titleRow(
+    of window: NSWindow, _ row: TitleRowCase
+  ) throws -> (problems: [String], report: String) {
+    let toolbar = try #require(window.toolbar, "the window has a title row")
+    let visible = Set((toolbar.visibleItems ?? []).map(\.itemIdentifier))
+    let width = window.frame.width
+    let start = row.hidesSidebar ? 0 : Root.sidebar
+    var problems: [String] = []
+    var report: [String] = []
+    var bars: [CGRect] = []
+    var middle = CGRect.null
+    var buttons: [CGRect] = []
+    // A space has no view, and the sidebar's own button stands before the bar.
+    for item in toolbar.items {
+      guard let view = item.view else { continue }
+      let isHidden = !visible.contains(item.itemIdentifier)
+      if isHidden { problems.append("in the » menu") }
+      let frame = view.convert(view.bounds, to: nil)
+      report.append("\(Int(frame.minX)) to \(Int(frame.maxX))\(isHidden ? " hidden" : "")")
+      if item.isNavigational {
+        bars.append(frame)
+      } else if toolbar.centeredItemIdentifiers.contains(item.itemIdentifier) {
+        middle = view.superview.map { $0.convert($0.bounds, to: nil) } ?? frame
+      } else if isHidden || frame.minX >= Root.sidebar {
+        buttons.append(frame)
+      }
+    }
+    buttons.sort { $0.minX < $1.minX }
+    guard let bar = bars.first, let first = buttons.first, let last = buttons.last else {
+      return (problems + ["not all are there"], report.joined(separator: " | "))
+    }
+    if buttons.count != row.buttons(at: width) { problems.append("not all buttons are there") }
+    let all = [bar] + (row.waiting > 0 ? [middle] : []) + buttons
+    if all.contains(where: { $0.width < 1 }) { problems.append("one has no width") }
+    if zip(all, all.dropFirst()).contains(where: { $0.maxX > $1.minX + 1 }) {
+      problems.append("one over the other")
+    }
+    if bar.minX < start { problems.append("cut on the left") }
+    if last.maxX > width { problems.append("cut on the right") }
+    // The bar takes what the rest leaves: one of an earlier width would fit as well. What
+    // `LoopTopBarRoom` keeps free is a little for each button, and the chip and the sidebar's
+    // buttons where there are any.
+    let kept =
+      130 + 8 * CGFloat(buttons.count) + (row.waiting > 0 ? 128 : 0) + (row.hidesSidebar ? 86 : 0)
+    if first.minX - bar.maxX > kept { problems.append("the bar leaves room unused") }
+    problems += try drawn(in: window, bar: bar, middle: middle, button: first)
+    return (problems, report.joined(separator: " | "))
+  }
+
+  /// An item's frame says nothing of words that are wider than it, so this looks at the pixels.
+  private func drawn(
+    in window: NSWindow, bar: CGRect, middle: CGRect, button: CGRect
+  ) throws -> [String] {
+    let picture = try picture(of: window)
+    let scale = CGFloat(picture.pixelsWide) / window.frame.width
+    let centre = window.frame.height - bar.midY
+    func hasWords(_ from: CGFloat, _ to: CGFloat) -> Bool {
+      guard from < to else { return false }
+      return stride(from: from, to: to, by: 0.5).contains { x in
+        stride(from: centre - 6, to: centre + 6, by: 0.5).contains { y in
+          let color = picture.colorAt(x: Int(x * scale), y: Int(y * scale))?
+            .usingColorSpace(.deviceRGB)
+          return (color?.brightnessComponent ?? 0) * (color?.alphaComponent ?? 0) > 0.45
+        }
+      }
+    }
+    var found: [String] = []
+    if !hasWords(bar.minX, bar.maxX) { found.append("the bar is empty") }
+    if hasWords(bar.maxX + 2, min(middle.minX, button.minX) - 2)
+      || hasWords(max(bar.maxX, middle.maxX) + 2, button.minX - 2)
+    {
+      found.append("words outside the bar")
+    }
+    return found
+  }
+
+  private func picture(of window: NSWindow) throws -> NSBitmapImageRep {
+    let all = try #require(window.contentView?.superview)
+    let picture = try #require(all.bitmapImageRepForCachingDisplay(in: all.bounds))
+    all.cacheDisplay(in: all.bounds, to: picture)
+    return picture
+  }
+
+  private func saveWindow(_ window: NSWindow, _ name: String) throws {
+    let folder = URL(fileURLWithPath: "/tmp/nod-chat-renders")
+    guard FileManager.default.fileExists(atPath: folder.path) else { return }
+    try picture(of: window).representation(using: .png, properties: [:])?
+      .write(to: folder.appendingPathComponent("title-row-\(name).png"))
   }
 }

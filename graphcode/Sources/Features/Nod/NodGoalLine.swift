@@ -10,6 +10,8 @@ struct NodGoalLine: View {
   let onOpenLoop: (UUID) -> Void
   let onRestart: () -> Void
   let onShowInGraph: () -> Void
+  /// The bar over the loop says the line already. Without one this is where it stands.
+  var showsLine = true
 
   @State private var width: CGFloat = 900
 
@@ -17,10 +19,13 @@ struct NodGoalLine: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      line
-      Rectangle().fill(NodStyle.hairline).frame(height: 1)
+      if showsLine {
+        line
+        Rectangle().fill(NodStyle.hairline).frame(height: 1)
+      }
       if chat.isGoalExpanded { details }
     }
+    .frame(maxWidth: .infinity)
     .background(NodStyle.paneBackground)
     .onGeometryChange(for: CGFloat.self) {
       $0.size.width
