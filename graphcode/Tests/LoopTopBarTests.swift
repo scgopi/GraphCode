@@ -79,7 +79,7 @@ struct LoopTopBarTests {
   func theDetailsHaveWhatTheBarLeavesOut() {
     let bar = content(node(.succeeded, usage: UsageSample(inputTokens: 1200)))
     #expect(fact("State", bar) == "Done")
-    #expect(fact("Started", bar) == "4d 4h ago")
+    #expect(fact("Started", bar)?.hasPrefix("4d 4h ago, ") == true)
     #expect(fact("Used", bar) == "1k tokens")
     #expect(fact("Folder", bar)?.hasSuffix("wd/graphcode") == true)
     #expect(Set(bar.facts.map(\.name)).count == bar.facts.count)

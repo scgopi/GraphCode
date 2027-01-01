@@ -1,48 +1,34 @@
 import GraphcodeKit
 import SwiftUI
 
-/// The workspace's 212pt right rail — where this loop sits in the graph, what it hands
-/// off to, and how its metric has moved. ⌥G hides it.
+/// The sidebar on the right of a loop: what it does, the loops around it, and the project's mail.
+/// ⌥G hides it. A part with nothing to show is not there.
 ///
-/// Inside a terminal the graph disappears: the one surface that says a loop has a
-/// downstream at all is the canvas, and getting back to it means leaving the work.
-/// This is the graph made reachable without going anywhere — deliberately read-only,
-/// because rewiring belongs on the canvas where you can see what you're rewiring.
+/// Read-only for the graph on purpose: wires are changed on the canvas, where they can be seen.
 struct LoopWorkspaceRail: View {
   let node: LoopNode
   let graph: LoopGraph
   let now: Date
-  /// What the rail is this window, after any drag. The section inside it is the reason
-  /// this is a variable at all — a beat is a sentence, and 188 points of content is where
-  /// a sentence starts wrapping to four lines.
   var width: CGFloat = LoopWorkspaceRail.defaultWidth
-  /// Whether the summary section is collapsed to its one truncated line. Per window and
-  /// persisted, beside the rail's own visibility.
   let isSummaryFolded: Bool
-  /// The newest beat this window had on screen when it was last left — see
-  /// `LoopWorkspaceFeature.seenBeatID`.
-  let seenBeatID: String?
-  /// Whether the board section is collapsed to its header. Per window and persisted,
-  /// beside the summary's own fold.
   let isBoardFolded: Bool
-  /// Whether this project's Mailroom is switched on, passed in as a plain value the
-  /// way `AppSidebarView` takes `offersCodespaces`: the settings model is `@Observable`
-  /// and the render path should not be reading a file.
+  /// Passed in as a plain value: the settings model is `@Observable` and the render path should
+  /// not be reading a file.
   let mailroomEnabled: Bool
-  /// Whether the board section is collapsed to its one line, beside the summary's and
-  /// the diagram's own folds.
-  let isMailroomFolded: Bool
   /// See `LoopWorkspaceFeature.seenMailroomPostID`.
   let seenMailroomPostID: Int?
+  let sidebar: SidebarState
+  /// See `LoopWorkspaceFeature.chatFocusRequests`.
+  var keyboardRequest = 0
   let onSummaryFoldToggled: () -> Void
   let onSummaryAnswerTapped: () -> Void
   let onBoardFoldToggled: () -> Void
   let onBoardExpanded: () -> Void
-  let onMailroomFoldToggled: () -> Void
-  /// Body and optional topic. Posts as "a human": a click in the app carries no loop
-  /// identity, which is exactly what a person addressing the whole graph is.
-  let onMailroomPost: (String, String?) -> Void
   let onTargetTapped: (UUID) -> Void
+  let onSidebar: (SidebarAction) -> Void
+
+  @State private var showsAllLoops = false
+  @State private var showsEarlier = false
 
   /// The handoff's number, and now the floor rather than the fixed size. Below this the
   /// receding rows stop being one line each.
@@ -92,16 +78,6 @@ struct LoopWorkspaceRail: View {
 
   static func saveSeenMailroomPost(_ id: Int, forProjectPath path: String) {
     UserDefaults.standard.set(id, forKey: seenMailroomPostDefaultsKey(forProjectPath: path))
-  }
-
-  static let mailroomFoldedDefaultsKey = "loopMailroomSectionFolded"
-
-  static func loadMailroomFolded() -> Bool {
-    UserDefaults.standard.bool(forKey: mailroomFoldedDefaultsKey)
-  }
-
-  static func saveMailroomFolded(_ folded: Bool) {
-    UserDefaults.standard.set(folded, forKey: mailroomFoldedDefaultsKey)
   }
 
   /// Whether the board's delivery-receipt rollup is open. Read through `@AppStorage`
@@ -194,272 +170,95 @@ struct LoopWorkspaceRail: View {
     graph.edges.count { $0.from == node.id }
   }
 
-  private var outbound: [(edge: LoopEdge, target: LoopNode)] {
-    graph.edges
-      .filter { $0.from == node.id }
-      .compactMap { edge in
-        guard let target = graph.nodes[id: edge.to] else { return nil }
-        return (edge, target)
-      }
-  }
-
-  private var inbound: [LoopNode] {
-    graph.edges.filter { $0.to == node.id }.compactMap { graph.nodes[id: $0.from] }
-  }
-
-  /// The most of the rail the board may take before it scrolls, as a share of the
-  /// rail's own height. The other flexible sections — the summary, the diagram — are
-  /// greedy and yield; the board hugs its posts with `fixedSize` and does not. On a
-  /// short window a fixed 600pt cap was enough, with THIS LOOP's 118 and the summary's
-  /// 120 floor, to overflow the stack and push the foot of the rail off the bottom.
-  /// A share cannot overflow on its own.
-  ///
-  /// Half, not the original 40%: the room now carries a graph's correspondence as well
-  /// as its notices, and four visible posts on a laptop rail made a section you had to
-  /// scroll to learn anything from. The invariant is unchanged and still pinned by
-  /// `MailroomRailShareTests` — the share plus everything rigid above it fits the
-  /// shortest rail a 1280×800 window produces.
-  static let railShare: CGFloat = 0.5
-  /// Two posts, so a very short rail shows a conversation and not a sliver.
-  static let minMailroomHeight: CGFloat = 200
-
-  static func mailroomHeightCap(railHeight: CGFloat) -> CGFloat {
-    min(MailroomSection.maxScrollHeight, max(minMailroomHeight, railHeight * railShare))
-  }
+  /// Room that the mail keeps before the parts over it begin to scroll.
+  private static let leastMail: CGFloat = 130
 
   var body: some View {
-    // Measured at the outside, where a `GeometryReader` is the container and not a
-    // guess from within a scroll view — the rail's height is what the board's share
-    // is a share *of*.
     GeometryReader { proxy in
-      stack(mailroomCap: Self.mailroomHeightCap(railHeight: proxy.size.height))
+      VStack(alignment: .leading, spacing: 0) {
+        // In full while it fits, and a scrolling box of its own when it does not.
+        ViewThatFits(in: .vertical) {
+          parts
+          ScrollView { parts }.scrollBounceBehavior(.basedOnSize)
+        }
+        .layoutPriority(1)
+        if hasMail {
+          mail
+          SidebarNoteBox(
+            note: sidebar.note, projectName: graph.project.name, most: proxy.size.height / 2,
+            send: onSidebar
+          )
+          .layoutPriority(2)
+        } else {
+          Spacer(minLength: 0)
+        }
+      }
+      .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
     }
     .frame(width: width)
     .frame(maxHeight: .infinity)
-    .background(Theme.workspaceRail)
+    .background(NodTokens.Sidebar.ground)
+    .background(SidebarKeyboardReturn(request: keyboardRequest))
     .overlay(alignment: .leading) {
-      Rectangle().fill(.white.opacity(0.07)).frame(width: 1)
+      Rectangle().fill(NodTokens.Sidebar.divider).frame(width: 1)
     }
+    .onChange(of: node.id) { _, _ in
+      showsAllLoops = false
+      showsEarlier = false
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("Sidebar")
   }
 
-  private func stack(mailroomCap: CGFloat) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      // Above `THIS LOOP` rather than below it: what the loop is doing this second
-      // outranks where it sits in the graph, and a section you have to scroll to is a
-      // section that answers nothing at a glance.
-      if LoopSummaryPresentation.hasContent(node: node) {
-        LoopSummarySection(
-          node: node, now: now, isFolded: isSummaryFolded, seenBeatID: seenBeatID,
-          onToggleFold: onSummaryFoldToggled, onAnswer: onSummaryAnswerTapped)
+  private var hasMail: Bool {
+    MailroomPresentation.hasContent(graph: graph, enabled: mailroomEnabled)
+  }
+
+  private var mail: some View {
+    SidebarMailView(
+      messages: SidebarMessage.all(in: graph),
+      context: SidebarMailContext(
+        loop: node.id, graph: graph,
+        isNew: { sidebar.isNew($0, seen: seenMailroomPostID) },
+        onTap: { onSidebar(.messageTapped($0)) }, onOpenLoop: onTargetTapped),
+      state: sidebar, now: now, isNarrow: width < SidebarStyle.narrowBelow, send: onSidebar
+    )
+    .frame(minHeight: Self.leastMail, maxHeight: .infinity)
+  }
+
+  /// Everything over the mail, each with the line under it that parts it from the next.
+  @ViewBuilder
+  private var parts: some View {
+    let loops = SidebarLoops(node: node, graph: graph)
+    let passes = SidebarPasses(node: node)
+    let hasSummary = LoopSummaryPresentation.hasContent(node: node)
+    let hasBoard = SummaryBoardPresentation.hasContent(node: node)
+    VStack(alignment: .leading, spacing: 0) {
+      if hasSummary {
+        SidebarDoingNow(
+          summary: LoopSummaryPresentation(node: node, now: now), now: now,
+          isFolded: isSummaryFolded, showsEarlier: $showsEarlier, onFold: onSummaryFoldToggled,
+          onAnswer: onSummaryAnswerTapped)
+        if hasBoard || passes != nil || !loops.rows.isEmpty || hasMail { SidebarDivider() }
       }
-      // Under the sentence and above the graph. The order is the order of the questions:
-      // what is it doing, what shape did that have, where does it sit. A diagram above the
-      // beat would put the account of a finished pass over the thing happening now.
-      if SummaryBoardPresentation.hasContent(node: node) {
+      if hasBoard {
         SummaryBoardSection(
           node: node, isFolded: isBoardFolded, onToggleFold: onBoardFoldToggled,
           onExpand: onBoardExpanded)
+        if passes != nil || !loops.rows.isEmpty || hasMail { SidebarDivider() }
       }
-      section("THIS LOOP") {
-        RailMinimap(node: node, upstream: inbound, downstream: outbound.map(\.target))
+      if let passes {
+        SidebarPassesView(passes: passes)
+        if !loops.rows.isEmpty || hasMail { SidebarDivider() }
       }
-      if !outbound.isEmpty {
-        section("HANDS OFF TO") {
-          VStack(alignment: .leading, spacing: 4) {
-            ForEach(outbound, id: \.edge.id) { handoff in
-              handoffRow(handoff.edge, handoff.target)
-            }
-          }
-        }
-      }
-      if node.metricHistory.count >= 2 {
-        section("RECENT PASSES") { RailSparkline(node: node) }
-      }
-      Spacer(minLength: 0)
-      // The board sits at the foot, under the spacer, so the rail's slack collects
-      // *above* it rather than inside it. It went in above `THIS LOOP` first, on the
-      // reasoning that what other loops said to you outranks where you sit in the
-      // graph — but the sections above it are fixed-height and the board is not, so a
-      // quiet rail left it stranded at the top with everything it says a long way from
-      // the button that answers it. Low and against the footer is also where a message
-      // board belongs: newest at the bottom, composer under it, the way every other
-      // thing you read messages in is arranged.
-      if MailroomPresentation.hasContent(graph: graph, enabled: mailroomEnabled) {
-        MailroomSection(
-          graph: graph, seenPostID: seenMailroomPostID, isFolded: isMailroomFolded,
-          maxHeight: mailroomCap,
-          onToggleFold: onMailroomFoldToggled, onPost: onMailroomPost)
-      }
-      footer
-    }
-    .padding(12)
-    .frame(width: width, alignment: .leading)
-    .frame(maxHeight: .infinity)
-  }
-
-  private func section<Content: View>(
-    _ title: String, @ViewBuilder content: () -> Content
-  ) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(title)
-        .font(.system(size: 10.5, weight: .bold))
-        .tracking(0.6)
-        .foregroundStyle(.white.opacity(0.4))
-      content()
-    }
-  }
-
-  private func handoffRow(_ edge: LoopEdge, _ target: LoopNode) -> some View {
-    HStack(spacing: 7) {
-      RoundedRectangle(cornerRadius: 1.5)
-        .fill(target.loopType.accent)
-        .frame(width: 3, height: 20)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(target.title).font(.system(size: 12)).lineLimit(1)
-        Text(condition(edge))
-          .font(.system(size: 10))
-          .foregroundStyle(.white.opacity(0.45))
-          .lineLimit(1)
-      }
-      Spacer(minLength: 0)
-      StateIndicator(state: target.state, diameter: 5)
-    }
-    .padding(.vertical, 3)
-    .padding(.horizontal, 5)
-    .background(
-      target.state.wantsHuman ? Color.orange.opacity(0.1) : .clear,
-      in: RoundedRectangle(cornerRadius: 5)
-    )
-    .contentShape(Rectangle())
-    .onTapGesture { onTargetTapped(target.id) }
-  }
-
-  /// What has to be true for the handoff to happen, plus whether it already has — a row
-  /// that only said "On success" would leave you wondering every time whether it went.
-  private func condition(_ edge: LoopEdge) -> String {
-    if edge.spawnRefusal != nil {
-      return "\(edge.condition.displayName.lowercased()) · not started"
-    }
-    return edge.fired
-      ? "\(edge.condition.displayName.lowercased()) · fired" : edge.condition.displayName
-  }
-
-  private var footer: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      if let branch = node.worktreeBinding?.branch {
-        Text(branch).lineLimit(1).truncationMode(.middle)
-      }
-      Text(started)
-    }
-    .font(.system(size: 9.5, design: .monospaced))
-    .foregroundStyle(.white.opacity(0.4))
-  }
-
-  private var started: String {
-    var parts = ["started \(node.createdAt.formatted(date: .omitted, time: .shortened))"]
-    if let tokens = node.usage?.totalTokens { parts.append(LoopCardPresentation.tokens(tokens)) }
-    return parts.joined(separator: " · ")
-  }
-}
-
-/// The loop's own one-hop neighbourhood — what feeds it, itself, what it feeds. One hop
-/// and no further: a rail that drew the whole graph would be a second canvas, badly, in
-/// 212 points.
-private struct RailMinimap: View {
-  let node: LoopNode
-  let upstream: [LoopNode]
-  let downstream: [LoopNode]
-
-  var body: some View {
-    VStack(spacing: 10) {
-      row(upstream)
-      chip(node, width: 36, height: 16, isSelf: true)
-      row(downstream)
-    }
-    .frame(maxWidth: .infinity)
-    .frame(height: 118)
-    .background(Self.surface, in: RoundedRectangle(cornerRadius: 8))
-    .overlay {
-      RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.06), lineWidth: 1)
-    }
-  }
-
-  @ViewBuilder
-  private func row(_ nodes: [LoopNode]) -> some View {
-    if nodes.isEmpty {
-      Text("—").font(.system(size: 10)).foregroundStyle(.white.opacity(0.25))
-    } else {
-      HStack(spacing: 5) {
-        ForEach(nodes.prefix(4)) { chip($0, width: 26, height: 12, isSelf: false) }
+      if !loops.rows.isEmpty {
+        SidebarLoopsView(
+          loops: loops, isFolded: sidebar.areLoopsFolded,
+          onFold: { onSidebar(.loopsFoldToggled) }, onOpen: onTargetTapped,
+          onShowInGraph: { onSidebar(.loopShownInGraph($0)) }, showsAll: $showsAllLoops)
+        if hasMail { SidebarDivider() }
       }
     }
-  }
-
-  private func chip(
-    _ node: LoopNode, width: CGFloat, height: CGFloat, isSelf: Bool
-  ) -> some View {
-    RoundedRectangle(cornerRadius: 3)
-      .fill(node.loopType.accent.opacity(isSelf ? 0.9 : 0.5))
-      .frame(width: width, height: height)
-      .overlay {
-        if isSelf {
-          RoundedRectangle(cornerRadius: 3)
-            .stroke(Theme.paneFocusTint.opacity(0.7), lineWidth: 1.5)
-        }
-      }
-      .overlay(alignment: .topTrailing) {
-        if node.state.wantsHuman {
-          Circle().fill(.orange).frame(width: 3, height: 3).offset(x: 1, y: -1)
-        }
-      }
-      .help(node.title)
-  }
-
-  private static let surface = Color(red: 0.086, green: 0.086, blue: 0.102)  // #16161a
-}
-
-/// The metric's last few passes as bars, newest at full strength.
-private struct RailSparkline: View {
-  let node: LoopNode
-
-  private var samples: [MetricSample] { Array(node.metricHistory.suffix(7)) }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      HStack(alignment: .bottom, spacing: 3) {
-        ForEach(Array(samples.enumerated()), id: \.offset) { index, sample in
-          RoundedRectangle(cornerRadius: 1)
-            .fill(node.loopType.accent.opacity(index == samples.count - 1 ? 1 : 0.45))
-            .frame(height: max(3, 34 * height(of: sample.value)))
-        }
-      }
-      .frame(height: 34)
-      Text(caption)
-        .font(.system(size: 9.5, design: .monospaced))
-        .foregroundStyle(.white.opacity(0.45))
-        .lineLimit(1)
-    }
-  }
-
-  /// Scaled across the window shown, not from zero: seven readings of 0.71, 0.72, 0.70
-  /// drawn from a zero baseline are seven identical bars, which is the one thing this is
-  /// meant to tell apart.
-  private func height(of value: Double) -> Double {
-    let values = samples.map(\.value)
-    guard let low = values.min(), let high = values.max(), high > low else { return 0.5 }
-    let fraction = (value - low) / (high - low)
-    // Direction-aware: with a metric being minimised, lower is a taller bar, so "the bars
-    // are growing" means the same thing either way.
-    return node.goal?.metricDirection == .minimize ? 1 - fraction : fraction
-  }
-
-  private var caption: String {
-    guard let last = samples.last?.value else { return "" }
-    guard samples.count >= 2 else { return LoopCardPresentation.number(last) }
-    let previous = samples[samples.count - 2].value
-    let delta = last - previous
-    let sign = delta > 0 ? "+" : (delta < 0 ? "−" : "±")
-    return
-      "\(LoopCardPresentation.number(last)) · \(sign)\(LoopCardPresentation.number(abs(delta))) this pass"
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }

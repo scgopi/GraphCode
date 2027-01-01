@@ -317,7 +317,5 @@ enum BoardPalette {
   static let affirm = Color(red: 0.188, green: 0.820, blue: 0.345)  // #30d158
   static let deny = Color(red: 1.0, green: 0.271, blue: 0.227)  // #ff453a
 
-  /// The same #16161a `RailMinimap` sits on, so the two panels in one rail read as one
-  /// surface rather than two.
   static let surface = Color(red: 0.086, green: 0.086, blue: 0.102)
 }

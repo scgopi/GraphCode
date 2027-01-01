@@ -13,14 +13,13 @@ struct MailroomSinceYouLookedTests {
   private let projectPath = "/tmp/since-you-looked-\(UUID().uuidString)"
 
   private func makeStore(
-    graph: LoopGraph, railVisible: Bool, folded: Bool = false
+    graph: LoopGraph, railVisible: Bool
   ) -> TestStoreOf<LoopWorkspaceFeature> {
     let node = graph.nodes.first!
     var state = LoopWorkspaceFeature.State(
       node: node, graph: graph, layout: .defaultLayout(forNode: node.id),
       projectPath: projectPath, projectName: "p")
     state.isRailVisible = railVisible
-    state.isMailroomFolded = folded
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("graphcode-tests-\(UUID().uuidString)", isDirectory: true)
     let store = TestStore(initialState: state) {
@@ -38,7 +37,7 @@ struct MailroomSinceYouLookedTests {
     for id in noteIDs {
       graph.mailroom.append(
         MailroomPost(
-          id: id, at: Date(), authorID: nil, author: "a human", topic: nil, body: "n\(id)"))
+          id: id, at: Date(), authorID: nil, author: "Peer", topic: nil, body: "n\(id)"))
     }
     return graph
   }
@@ -74,17 +73,6 @@ struct MailroomSinceYouLookedTests {
 
     #expect(store.state.seenMailroomPostID == nil)
     #expect(LoopWorkspaceRail.loadSeenMailroomPost(forProjectPath: projectPath) == nil)
-  }
-
-  @Test
-  @MainActor
-  func leavingWithTheSectionFoldedDoesNotMarkItLooked() async {
-    let store = makeStore(
-      graph: makeGraph(noteIDs: [1, 2], loopCursor: nil), railVisible: true, folded: true)
-
-    await store.send(.workspaceLeft)
-
-    #expect(store.state.seenMailroomPostID == nil)
   }
 
   /// A delivery receipt is folded away, so it must not be what "looked" advances to, or

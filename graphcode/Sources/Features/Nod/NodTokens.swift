@@ -48,6 +48,19 @@ enum NodTokens {
     static let surfaceQuietHover = Color(nodHex: 0x5A5A5A)
   }
 
+  /// The sidebar on the right of a loop, and the quick search over the window.
+  enum Sidebar {
+    static let ground = Color(nodHex: 0x141414)
+    static let field = Color(nodHex: 0x232323)
+    static let fieldLine = Color(nodHex: 0x333333)
+    static let divider = Color(nodHex: 0x2A2A2A)
+    static let attentionRow = Color(nodHex: 0x2B2213)
+    static let button = Color(nodHex: 0x373737)
+    static let textRead = Color(nodHex: 0xB0B0B0)
+    static let bar = Color(nodHex: 0x5C5C5C)
+    static let emptyDot = Color(nodHex: 0x8A8A8A)
+  }
+
   struct TextStyle: Equatable {
     var size: CGFloat
     var lineHeight: CGFloat
