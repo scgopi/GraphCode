@@ -76,6 +76,10 @@ where Base.State == AppFeature.State, Base.Action == AppFeature.Action {
       }
       return .none
 
+    case .openLoop(.sidebar(.search(.everywhereAsked))):
+      guard let text = state.openLoop?.sidebar.search.query.text else { return .none }
+      return .concatenate(.send(.jumpPaletteRequested), .send(.jumpQueryChanged(text)))
+
     case .openLoop(.sidebar(.loopShownInGraph(let id))):
       guard let path = state.openLoop?.projectPath else { return .none }
       return .concatenate(

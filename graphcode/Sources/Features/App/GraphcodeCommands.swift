@@ -89,6 +89,9 @@ struct GraphcodeCommands: Commands {
       Button(railTitle) { store.send(.openLoop(.railToggled)) }
         .keyboardShortcut("g", modifiers: .option)
         .disabled(!hasRail)
+      Button("Search Loops and Mail") { store.send(.openLoop(.sidebar(.search(.asked)))) }
+        .keyboardShortcut("f", modifiers: [.command, .option])
+        .disabled(!hasRail)
       Button("Show in Graph") { store.send(.openLoop(.showInGraphTapped)) }
         .disabled(!hasWorkspace)
       Button("Stop Loop") { store.send(.openLoop(.stopLoopTapped)) }

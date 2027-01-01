@@ -176,22 +176,10 @@ struct LoopWorkspaceRail: View {
   var body: some View {
     GeometryReader { proxy in
       VStack(alignment: .leading, spacing: 0) {
-        // In full while it fits, and a scrolling box of its own when it does not.
-        ViewThatFits(in: .vertical) {
-          parts
-          ScrollView { parts }.scrollBounceBehavior(.basedOnSize)
+        SidebarSearchField(search: sidebar.search, isNarrow: isNarrow) {
+          onSidebar(.search($0))
         }
-        .layoutPriority(1)
-        if hasMail {
-          mail
-          SidebarNoteBox(
-            note: sidebar.note, projectName: graph.project.name, most: proxy.size.height / 2,
-            send: onSidebar
-          )
-          .layoutPriority(2)
-        } else {
-          Spacer(minLength: 0)
-        }
+        if sidebar.search.query.isEmpty { lists(most: proxy.size.height / 2) } else { found }
       }
       .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
     }
@@ -210,6 +198,43 @@ struct LoopWorkspaceRail: View {
     .accessibilityLabel("Sidebar")
   }
 
+  @ViewBuilder
+  private func lists(most: CGFloat) -> some View {
+    // In full while it fits, and a scrolling box of its own when it does not.
+    ViewThatFits(in: .vertical) {
+      parts
+      ScrollView { parts }.scrollBounceBehavior(.basedOnSize)
+    }
+    .layoutPriority(1)
+    if hasMail {
+      mail
+      SidebarNoteBox(
+        note: sidebar.note, projectName: graph.project.name, most: most, send: onSidebar
+      )
+      .layoutPriority(2)
+    } else {
+      Spacer(minLength: 0)
+    }
+  }
+
+  private var found: some View {
+    SidebarFoundView(
+      found: SidebarFound(
+        sidebar.search.query, graph: graph, loop: node.id, filter: sidebar.filter,
+        hasMail: mailroomEnabled),
+      query: sidebar.search.query, context: context, state: sidebar,
+      projectName: graph.project.name, hasMail: hasMail, send: onSidebar)
+  }
+
+  private var isNarrow: Bool { width < SidebarStyle.narrowBelow }
+
+  private var context: SidebarMailContext {
+    SidebarMailContext(
+      loop: node.id, graph: graph,
+      isNew: { sidebar.isNew($0, seen: seenMailroomPostID) },
+      onTap: { onSidebar(.messageTapped($0)) }, onOpenLoop: onTargetTapped)
+  }
+
   private var hasMail: Bool {
     MailroomPresentation.hasContent(graph: graph, enabled: mailroomEnabled)
   }
@@ -217,11 +242,7 @@ struct LoopWorkspaceRail: View {
   private var mail: some View {
     SidebarMailView(
       messages: SidebarMessage.all(in: graph),
-      context: SidebarMailContext(
-        loop: node.id, graph: graph,
-        isNew: { sidebar.isNew($0, seen: seenMailroomPostID) },
-        onTap: { onSidebar(.messageTapped($0)) }, onOpenLoop: onTargetTapped),
-      state: sidebar, now: now, isNarrow: width < SidebarStyle.narrowBelow, send: onSidebar
+      context: context, state: sidebar, now: now, isNarrow: isNarrow, send: onSidebar
     )
     .frame(minHeight: Self.leastMail, maxHeight: .infinity)
   }

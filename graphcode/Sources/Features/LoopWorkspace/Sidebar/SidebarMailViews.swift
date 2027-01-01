@@ -172,6 +172,7 @@ struct SidebarMessageRow: View {
   let context: SidebarMailContext
   let isNew: Bool
   let isOpen: Bool
+  var query = SidebarQuery("")
   var isChosen = false
 
   @State private var isHovering = false
@@ -222,13 +223,23 @@ struct SidebarMessageRow: View {
   }
 
   private var title: AttributedString {
-    SidebarMessageWords.title(message, seenFrom: context.loop)
+    query.marked(
+      SidebarMessageWords.title(message, seenFrom: query.isEmpty ? context.loop : nil),
+      isChosen: isChosen)
+  }
+
+  /// A few letters found deep in a long message are shown, not only said to be there.
+  private var shownText: AttributedString {
+    let text =
+      isOpen
+      ? message.text : SidebarMessageWords.flat(query.excerpt(of: message.text))
+    return query.marked(text, isChosen: isChosen)
   }
 
   @ViewBuilder
   private var words: some View {
     let style = isOpen ? SidebarStyle.text : SidebarStyle.twoLines
-    let text = Text(verbatim: isOpen ? message.text : SidebarMessageWords.flat(message.text))
+    let text = Text(shownText)
       .font(style.font)
       .lineSpacing(style.lineSpacing)
       .foregroundStyle(isNew || isOpen ? NodStyle.body : NodTokens.Sidebar.textRead)

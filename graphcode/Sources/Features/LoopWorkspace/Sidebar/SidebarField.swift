@@ -103,6 +103,7 @@ struct SidebarField: NSViewRepresentable {
     }
 
     func focusIfAsked(_ field: NSTextField) {
+      if parent.focusRequest == 0 { answered = 0 }
       guard answered != parent.focusRequest, let window = field.window else { return }
       answered = parent.focusRequest
       DispatchQueue.main.async { [weak field] in

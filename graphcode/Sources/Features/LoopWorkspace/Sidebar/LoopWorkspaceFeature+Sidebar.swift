@@ -14,6 +14,7 @@ struct SidebarState: Equatable {
   /// Goes up when the list should show `openMessage`, wherever it is.
   var jumps = 0
   var note = SidebarNote()
+  var search = SidebarSearchState()
 
   init() {}
 
@@ -36,6 +37,7 @@ enum SidebarAction: Equatable {
   /// From quick search: the sidebar comes on screen with this message open.
   case messageShown(Int)
   case allMarkedRead
+  case search(SidebarSearchAction)
   case loopShownInGraph(UUID)
   case noteOpened
   case noteClosed
@@ -141,6 +143,9 @@ extension LoopWorkspaceFeature {
     case .filterChosen(let filter):
       state.sidebar.filter = filter
       SidebarStore.save(filter)
+      if let choice = state.sidebar.search.choice, !state.sidebarFound.hits.contains(choice) {
+        state.sidebar.search.choice = state.sidebarFound.hits.first
+      }
 
     case .loopsFoldToggled:
       state.sidebar.areLoopsFolded.toggle()
@@ -159,6 +164,9 @@ extension LoopWorkspaceFeature {
     case .allMarkedRead:
       state.markMailRead()
 
+    case .search(let action):
+      return sidebarSearch(&state, action)
+
     case .noteOpened, .noteClosed, .noteChanged, .noteTopicChanged, .notePosted:
       return note(&state, action)
 
@@ -174,6 +182,7 @@ extension LoopWorkspaceFeature {
 
   private func show(_ id: Int, _ state: inout State) -> Effect<Action> {
     state.openMessage(id)
+    state.sidebar.search = SidebarSearchState()
     state.sidebar.jumps += 1
     let messages = SidebarMessage.all(in: state.graph)
     if let message = messages.first(where: { $0.id == id }),
