@@ -19,7 +19,7 @@
     "graphcode/Sources/Features/LoopWorkspace/LoopWorkspaceView.swift",
     "graphcode/Sources/Features/LoopWorkspace/LoopWorkspacePanes.swift",
     "graphcode/Sources/Features/LoopWorkspace/LoopWorkspaceRail.swift",
-    "graphcode/Sources/Features/App/ProjectHeader.swift",
+    "graphcode/Sources/Features/LoopWorkspace/LoopTopBar.swift",
     "investigation/ui-parity-matrix.md"
   ],
   "currentThemeContract": {
@@ -28,9 +28,9 @@
     "supersedes": "tokenContracts",
     "comparedAgainstBaseCommit": "ece55b6",
     "roundingRule": "round-half-up per channel: floor(channel * 255 + 0.5), clamped to [0, 255]",
-    "recordedAtCommit": "a65bd3e31fac8e5f224e478fbce0b29db5fd2032",
+    "recordedAtCommit": "86f982580c301694bec79f0e2dddb6adf875ce04",
     "themeSwiftPath": "graphcode/Sources/Features/App/Theme.swift",
-    "themeSwiftBlobSha256": "fd7f8d3140239019a9c0eaec614347eb64ec3db9ef496e4eb31882c821d29e06",
+    "themeSwiftBlobSha256": "5870ff975f7e2cdd76b41175346e3c0a8f4a89b6ec8ba2ed6e89ffd34abd0bab",
     "themeSwiftBlobHashRule": "SHA-256 over the file's current text with CRLF normalized to LF before hashing.",
     "tokens": [
       {
@@ -256,7 +256,7 @@
     "remoteIndicator": {
       "glyph": "network",
       "label": "remote",
-      "source": "graphcode/Sources/Features/App/ProjectHeader.swift"
+      "source": "graphcode/Sources/Features/LoopWorkspace/LoopTopBar.swift"
     }
   },
   "canvas": {
@@ -378,7 +378,7 @@
       "id": "remote-indicator",
       "owner": "GraphCode",
       "kind": "deterministic",
-      "source": "graphcode/Sources/Features/App/ProjectHeader.swift"
+      "source": "graphcode/Sources/Features/LoopWorkspace/LoopTopBar.swift"
     },
     {
       "id": "terminal-workspace-chrome",
