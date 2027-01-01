@@ -232,27 +232,6 @@ struct NodWindowSizeTests {
     try save(bench, "card-\(card)-\(Int(size.width))-end")
   }
 
-  // MARK: The bar in the title row
-
-  /// What does not fit in the title row goes into the » menu, the loop's name first of all.
-  @Test(arguments: [
-    (640.0, "Notes"), (820, "Notes"), (1100, "Move every invoice from the old billing service"),
-    (1500, "Move every invoice from the old billing service to the new one, and check each sum"),
-  ])
-  func theBarOverALoopStaysInTheTitleRow(_ width: Double, _ title: String) async throws {
-    let size = CGSize(width: width, height: 700)
-    let bench = try await open(Self.answer("Done."), in: folder(), size: size) {
-      $0.node.title = title
-    }
-    defer { bench.window.close() }
-    let toolbar = try #require(bench.window.toolbar, "the window has a title row")
-    let visible = Set((toolbar.visibleItems ?? []).map(\.itemIdentifier))
-    let hidden = toolbar.items.map(\.itemIdentifier).filter { !visible.contains($0) }
-    #expect(hidden.isEmpty, "\(hidden.map(\.rawValue)) of \(toolbar.items.count) at \(width)")
-    #expect(toolbar.items.count >= 3, "the bar, the middle and the buttons")
-    #expect(bench.window.frame.size == size)
-  }
-
   // MARK: Links
 
   private static func answer(_ text: String) -> NodLog {
@@ -441,5 +420,35 @@ extension NodWindowSizeTests {
     try await bench.settle()
     try save(bench, "back-to-the-first-\(width)")
     #expect(bench.store.sideChats[id: first]?.transcript == asked.transcript)
+  }
+}
+
+// MARK: The bar in the title row
+
+extension NodWindowSizeTests {
+  /// What does not fit in the title row goes into the » menu, the loop's name first of all.
+  @Test(arguments: [
+    (640.0, "Notes"), (820, "Notes"), (1100, "Move every invoice from the old billing service"),
+    (1500, "Move every invoice from the old billing service to the new one, and check each sum"),
+  ])
+  func theBarOverALoopStaysInTheTitleRow(_ width: Double, _ title: String) async throws {
+    let size = CGSize(width: width, height: 700)
+    let bench = try await open(Self.answer("Done."), in: folder(), size: size) {
+      $0.node.title = title
+    }
+    defer { bench.window.close() }
+    let toolbar = try #require(bench.window.toolbar, "the window has a title row")
+    let visible = Set((toolbar.visibleItems ?? []).map(\.itemIdentifier))
+    let hidden = toolbar.items.filter { !visible.contains($0.itemIdentifier) }
+    // Where each one is, so that a failure on a machine nobody sees says what is missing.
+    let places = toolbar.items.map { item in
+      let frame = item.view.map { $0.convert($0.bounds, to: nil) }
+      let place = frame.map { "x \(Int($0.minX)) to \(Int($0.maxX))" } ?? "no view"
+      let isHidden = !visible.contains(item.itemIdentifier)
+      return "\(item.itemIdentifier.rawValue.prefix(12)) \(place)\(isHidden ? " HIDDEN" : "")"
+    }
+    #expect(hidden.isEmpty, "at \(Int(width)): \(places.joined(separator: " | "))")
+    #expect(toolbar.items.count >= 3, "the bar, the middle and the buttons")
+    #expect(bench.window.frame.size == size)
   }
 }

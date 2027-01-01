@@ -153,12 +153,14 @@ enum LoopTopBarRoom {
   static let least: CGFloat = 110
   /// The window's three buttons and the sidebar's two, when no sidebar is under them.
   private static let windowButtons: CGFloat = 216
-  private static let button: CGFloat = 38
-  private static let edges: CGFloat = 68
+  /// What one takes on macOS 26, its share of the glass around it with it.
+  private static let button: CGFloat = 44
+  /// The ends of the row, the gaps between its parts, and the item in its middle when empty.
+  private static let edges: CGFloat = 128
 
   static func width(pane: CGFloat, leading: CGFloat, buttons: Int, waiting: Int) -> CGFloat {
     var taken = edges + CGFloat(buttons) * button + max(windowButtons - leading, 0)
-    if waiting > 0 { taken += 104 + CGFloat(String(waiting).count) * 8 }
+    if waiting > 0 { taken += 112 + CGFloat(String(waiting).count) * 8 }
     return max(pane - taken, least)
   }
 }
