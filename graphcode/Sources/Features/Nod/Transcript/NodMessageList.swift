@@ -291,7 +291,9 @@ final class NodMessageListController: NSObject, NSTableViewDataSource, NSTableVi
       goToEnd()
     } else if let anchor, let index = rows.firstIndex(where: { $0.id == anchor.id }) {
       scroll(to: table.rect(ofRow: index).minY + anchor.offset)
+      table.layoutSubtreeIfNeeded()
     }
+    table.alignRowViews()
     updatePlace()
   }
 
@@ -742,6 +744,26 @@ final class NodListTableView: NSTableView {
   override func cancelOperation(_ sender: Any?) {
     selection?.clear()
     window?.makeFirstResponder(nil)
+  }
+
+  /// In a long table AppKit estimates unmeasured rows from a running average; inserting a row
+  /// updates that average and shifts `rect(ofRow:)` for rows above the insertion without moving
+  /// their already-materialized row views.
+  override func layout() {
+    super.layout()
+    alignRowViews()
+  }
+
+  func alignRowViews() {
+    enumerateAvailableRowViews { rowView, index in
+      let expected = rect(ofRow: index)
+      if !Self.matches(rowView.frame, expected) { rowView.frame = expected }
+    }
+  }
+
+  private static func matches(_ frame: NSRect, _ expected: NSRect) -> Bool {
+    abs(frame.minX - expected.minX) <= 0.01 && abs(frame.minY - expected.minY) <= 0.01
+      && abs(frame.width - expected.width) <= 0.01 && abs(frame.height - expected.height) <= 0.01
   }
 }
 
