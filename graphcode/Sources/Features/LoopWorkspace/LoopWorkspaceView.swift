@@ -11,6 +11,8 @@ struct LoopWorkspaceView: View {
   var host: HostStatus?
   var strictReason: String?
   var heldRequests = 0
+  /// How many loops the chip in the middle of the title row names. The bar leaves room for it.
+  var waitingLoops = 0
 
   /// What the loop bar's elapsed label is measured against — the window's one 30s tick,
   /// the same one the canvases' cards use. See `CanvasClock`.
@@ -50,6 +52,11 @@ struct LoopWorkspaceView: View {
     }
     .paneFloor(width: NodTokens.Width.minimumPane, height: 320)
     .onGeometryChange(for: CGFloat.self, of: \.size.width) { totalWidth = $0 }
+    .onGeometryChange(for: CGFloat.self) {
+      $0.frame(in: .global).minX
+    } action: {
+      leadingEdge = $0
+    }
     .overlay { expandedBoard }
     .onReceive(CanvasClock.tick) { now = $0 }
     .onChange(of: mailroomHasContent, initial: true) { _, hasContent in
@@ -62,14 +69,13 @@ struct LoopWorkspaceView: View {
       if store.nodChat != nil { store.send(.chatSurfaceAppeared) }
     }
     .onDisappear { store.send(.workspaceLeft) }
-    // The folder header goes in the toolbar, not in the `VStack` above, and the pane
+    // The bar over the loop goes in the toolbar, not in the `VStack` above, and the pane
     // does *not* claim the titlebar inset. Both were tried: `.ignoresSafeArea(.top)`
     // does slide content up into the band, but whatever lands there is drawn under the
     // window's titlebar layer and is simply never seen — a plain red rectangle put
     // there is as invisible as this header was. A toolbar item is the supported way
-    // into that band, and it puts the folder name level with the window controls while
-    // the tab strip keeps the row below to itself.
-    .toolbar { folderToolbar }
+    // into that band, and it puts the loop's name level with the window controls.
+    .toolbar { barToolbar }
   }
 
   private func rail(width: CGFloat) -> some View {
@@ -170,6 +176,9 @@ struct LoopWorkspaceView: View {
   }
 
   @State private var totalWidth: CGFloat = 0
+  /// Where the workspace begins in the window: past the sidebar, or at its edge.
+  @State private var leadingEdge: CGFloat = 0
+  @State private var showsDetails = false
   @State private var sideDragWidth: CGFloat?
 
   @State private var sideDragStart: CGFloat?
@@ -209,18 +218,8 @@ struct LoopWorkspaceView: View {
 
   private var workspace: some View {
     VStack(spacing: 0) {
-      // The loop itself, over its terminals — see `LoopWorkspaceLoopBar` for why a band
-      // that was once removed from here is back.
-      if !isChat {
-        LoopWorkspaceLoopBar(
-          node: store.node,
-          now: now,
-          onRestart: { store.send(.restartLoopTapped) },
-          onShowInGraph: { store.send(.showInGraphTapped) })
-      }
-      // No divider under the strip: its own shadow line is that edge now, and stacking a
-      // system `Divider` on top of it draws the seam twice.
-      tabBar
+      // One tab is no choice. Its name is in the details of the bar.
+      if store.layout.tabs.count > 1 { tabStrip }
       HostNotice(
         status: host, path: store.projectPath, heldRequests: heldRequests,
         hasOpenTerminal: hasOpenTerminal)
@@ -243,103 +242,181 @@ struct LoopWorkspaceView: View {
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(workspaceKeyboardShortcuts)
   }
 
-  /// The folder name, at the leading edge of the titlebar band.
+  /// The loop's bar, in the titlebar band.
   ///
   /// `.navigation` rather than `.principal` so it sits left, next to the sidebar's own
   /// controls, instead of floating in the middle of the window.
   ///
-  /// macOS 26 gives every toolbar item a glass capsule behind it, which around a plain
-  /// icon-and-name reads as a button you can press — it isn't one. `sharedBackground
-  /// Visibility(.hidden)` takes the capsule away and leaves the label; it doesn't exist
-  /// before macOS 26, and the deployment target is 15, hence the branch. On 15 the item
-  /// simply renders without a capsule anyway.
+  /// macOS 26 gives every toolbar item a glass capsule behind it, which around words reads as
+  /// one large button. `sharedBackgroundVisibility(.hidden)` takes the capsule away and leaves
+  /// the words; it doesn't exist before macOS 26, and the deployment target is 15, hence the
+  /// branch. On 15 the item simply renders without a capsule anyway.
   @ToolbarContentBuilder
-  private var folderToolbar: some ToolbarContent {
+  private var barToolbar: some ToolbarContent {
     if #available(macOS 26.0, *) {
-      ToolbarItem(placement: .navigation) {
-        ProjectHeader(
-          name: store.projectName,
-          isRemote: RemoteProjectLocation.parse(projectPath: store.projectPath) != nil)
-      }
-      .sharedBackgroundVisibility(.hidden)
+      ToolbarItem(placement: .navigation) { topBar }
+        .sharedBackgroundVisibility(.hidden)
+      ToolbarSpacer(.flexible, placement: .primaryAction)
     } else {
-      ToolbarItem(placement: .navigation) {
-        ProjectHeader(
-          name: store.projectName,
-          isRemote: RemoteProjectLocation.parse(projectPath: store.projectPath) != nil)
-      }
+      ToolbarItem(placement: .navigation) { topBar }
+    }
+    ToolbarItemGroup(placement: .primaryAction) {
+      ForEach(barButtons) { barButton($0) }
     }
   }
 }
 
 extension LoopWorkspaceView {
-  /// The tab strip is the workspace's only chrome. There used to be a header row above
-  /// it carrying the loop's title and a state badge, and neither survived: the title is
-  /// already the selected row in the sidebar, and the state is already the colored dot
-  /// beside it. On a screen whose entire job is showing terminals, a full-width strip
-  /// repeating what the sidebar says was the most expensive thing on it.
-  private var tabBar: some View {
-    HStack(spacing: 6) {
-      HStack(spacing: 4) {
-        ForEach(Array(store.layout.tabs.enumerated()), id: \.element.id) { index, tab in
-          TabPillView(
-            title: tab.chat.map(store.state.chatTabTitle)
-              ?? Self.agentTabTitle(
-                loopType: store.node.loopType,
-                backend: store.node.backend,
-                launchesAgent: tab.primary.launchesClaudeCode),
-            // Only a tab with an agent has a state to report — a plain shell is a shell.
-            // This is the fix for "a background tab asked a question and nothing said so".
-            state: tab.chat.map(store.state.chatTabState)
-              ?? (tab.surfaces.contains(where: \.launchesClaudeCode) ? store.node.tabState : nil),
-            isSelected: tab.id == store.layout.selectedTabID,
-            shortcutHint: index < 9 ? "⌘\(index + 1)" : nil,
-            onSelect: { store.send(.tabSelected(tab.id)) },
-            onClose: { store.send(.tabClosed(tab.id)) }
-          )
+  private var topBar: some View {
+    LoopTopBar(
+      content: LoopTopBarContent(
+        node: store.node, projectName: store.projectName, projectPath: store.projectPath,
+        now: now, chat: store.nodRefusal == nil ? store.nodChat : nil),
+      width: LoopTopBarRoom.width(
+        pane: totalWidth, leading: leadingEdge, buttons: barButtons.count,
+        waiting: waitingLoops),
+      isOpen: opensGoal ? store.nodChat?.isGoalExpanded == true : showsDetails
+    ) {
+      if opensGoal { store.send(.nodChat(.goalHeaderToggled)) } else { showsDetails.toggle() }
+    }
+    .popover(
+      isPresented: $showsDetails, attachmentAnchor: .rect(.rect(detailsAnchor)),
+      arrowEdge: .bottom
+    ) { details }
+  }
+
+  /// Under the name, which comes after the folder's icon.
+  private var detailsAnchor: CGRect { CGRect(x: 60, y: 0, width: 120, height: 28) }
+
+  /// The main chat says it in its own pane, with each part of its goal.
+  private var opensGoal: Bool {
+    store.nodRefusal == nil && store.nodChat != nil && store.isChatTabSelected
+  }
+
+  private var details: some View {
+    LoopTopBarDetails(
+      facts: LoopTopBarContent(
+        node: store.node, projectName: store.projectName, projectPath: store.projectPath,
+        now: now, chat: store.nodRefusal == nil ? store.nodChat : nil
+      ).facts,
+      onRestart: store.node.isResolved
+        ? nil
+        : {
+          showsDetails = false
+          store.send(.restartLoopTapped)
+        },
+      onShowInGraph: {
+        showsDetails = false
+        store.send(.showInGraphTapped)
+      },
+      onClose: store.layout.tabs.count > 1
+        ? nil
+        : {
+          showsDetails = false
+          store.send(.tabClosed(store.layout.selectedTabID))
+        })
+  }
+
+  private var barButtons: [LoopBarButton] {
+    LoopBarButton.shown(
+      in: .init(
+        isResolved: store.node.isResolved, hasSidePanel: store.hasSidePanel,
+        showsChat: store.isChatTabSelected || store.selectedChatTab != nil,
+        hasLoopPanel: railHasContent),
+      pane: totalWidth)
+  }
+
+  @ViewBuilder
+  private func barButton(_ button: LoopBarButton) -> some View {
+    switch button {
+    case .restart:
+      barIcon("arrow.clockwise", help: "Restart session") { store.send(.restartLoopTapped) }
+    case .graph:
+      barIcon("point.3.connected.trianglepath.dotted", help: "Show in graph") {
+        store.send(.showInGraphTapped)
+      }
+    case .sideChat:
+      barIcon(
+        "rectangle.split.2x1",
+        help: store.splitChat == nil ? "Open a side chat (⌘D)" : "Close the side chat (⌘W)",
+        isOn: store.splitChat != nil
+      ) {
+        if let chat = store.splitChat {
+          store.send(.side(.tabClosed(chat.id)))
+        } else {
+          store.send(.side(.latestChatOpened))
         }
       }
-      Spacer(minLength: 8)
-      HStack(spacing: 2) {
-        if store.hasSidePanel, store.isChatTabSelected || store.selectedChatTab != nil {
-          tabBarToggle(
-            "rectangle.split.2x1", isOn: store.splitChat != nil,
-            help: store.splitChat == nil ? "Open a side chat (⌘D)" : "Close the side chat (⌘W)"
-          ) {
-            if let chat = store.splitChat {
-              store.send(.side(.tabClosed(chat.id)))
-            } else {
-              store.send(.side(.latestChatOpened))
-            }
-          }
-        } else {
-          tabBarIconButton("rectangle.split.2x1", help: "Split right") {
-            store.send(.splitButtonTapped(direction: .horizontal))
-          }
-          tabBarIconButton("rectangle.split.1x2", help: "Split down") {
-            store.send(.splitButtonTapped(direction: .vertical))
-          }
-        }
-        if store.hasSidePanel {
-          NodNewTabButton(
-            opensChat: store.newTabIsChat,
-            onChat: { store.send(.newChatTabTapped) },
-            onTerminal: { store.send(.newTerminalTabTapped) })
-        } else {
-          tabBarIconButton("plus", help: "New tab (plain shell)") {
-            store.send(.newTabButtonTapped)
-          }
-        }
-        if store.hasSidePanel {
-          tabBarToggle(
-            "sidebar.right", isOn: store.layout.side.isVisible,
-            help: "Browser, terminal, diff and side chat (⌥⌘B)"
-          ) {
-            store.send(.side(.toggled))
-          }
-        }
+    case .splitRight:
+      barIcon("rectangle.split.2x1", help: "Split right") {
+        store.send(.splitButtonTapped(direction: .horizontal))
+      }
+    case .splitDown:
+      barIcon("rectangle.split.1x2", help: "Split down") {
+        store.send(.splitButtonTapped(direction: .vertical))
+      }
+    case .newTab:
+      if store.hasSidePanel {
+        NodNewTabButton(
+          opensChat: store.newTabIsChat,
+          onChat: { store.send(.newChatTabTapped) },
+          onTerminal: { store.send(.newTerminalTabTapped) })
+      } else {
+        barIcon("plus", help: "New tab (plain shell)") { store.send(.newTabButtonTapped) }
+      }
+    case .loopPanel:
+      barIcon("sidebar.trailing", help: panelHelp, isOn: store.showsLoopPanel) {
+        store.send(.railToggled)
+      }
+    case .sidePanel:
+      barIcon(
+        "sidebar.trailing", help: "Browser, terminal, diff and side chat (⌥⌘B)",
+        isOn: store.layout.side.isVisible
+      ) { store.send(.side(.toggled)) }
+    }
+  }
+
+  private func barIcon(
+    _ symbol: String, help: String, isOn: Bool = false, action: @escaping () -> Void
+  ) -> some View {
+    Button(action: action) {
+      Image(systemName: symbol)
+        .foregroundStyle(isOn ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+    }
+    .help(help)
+    .accessibilityLabel(help)
+    .accessibilityAddTraits(isOn ? .isSelected : [])
+  }
+
+  private var panelHelp: String {
+    let count = LoopWorkspaceRail.downstreamCount(node: store.node, graph: store.graph)
+    return store.showsLoopPanel
+      ? "Hide this loop's panel (⌥G)"
+      : "Show what this loop feeds — \(count == 1 ? "1 hand-off" : "\(count) hand-offs") (⌥G)"
+  }
+
+  /// Only the tabs, and only when there are several: what acts on them is in the bar.
+  private var tabStrip: some View {
+    HStack(spacing: 4) {
+      ForEach(Array(store.layout.tabs.enumerated()), id: \.element.id) { index, tab in
+        TabPillView(
+          title: tab.chat.map(store.state.chatTabTitle)
+            ?? Self.agentTabTitle(
+              loopType: store.node.loopType,
+              backend: store.node.backend,
+              launchesAgent: tab.primary.launchesClaudeCode),
+          // Only a tab with an agent has a state to report — a plain shell is a shell.
+          // This is the fix for "a background tab asked a question and nothing said so".
+          state: tab.chat.map(store.state.chatTabState)
+            ?? (tab.surfaces.contains(where: \.launchesClaudeCode) ? store.node.tabState : nil),
+          isSelected: tab.id == store.layout.selectedTabID,
+          shortcutHint: index < 9 ? "⌘\(index + 1)" : nil,
+          onSelect: { store.send(.tabSelected(tab.id)) },
+          onClose: { store.send(.tabClosed(tab.id)) }
+        )
       }
     }
     .padding(.horizontal, 8)
@@ -347,7 +424,6 @@ extension LoopWorkspaceView {
     .background(Theme.tabBarGloss)
     .overlay(alignment: .top) { Rectangle().fill(Theme.tabBarHighlight).frame(height: 1) }
     .overlay(alignment: .bottom) { Rectangle().fill(Theme.tabBarShadowLine).frame(height: 1) }
-    .background(workspaceKeyboardShortcuts)
   }
 
   /// ⌘1…⌘9, the one set of shortcuts a static menu can't express: which tab each number
@@ -386,22 +462,6 @@ extension LoopWorkspaceView {
       .opacity(0)
   }
 
-  private func tabBarToggle(
-    _ systemImage: String, isOn: Bool, help: String, action: @escaping () -> Void
-  ) -> some View {
-    GlossyIconButton(systemImage: systemImage, help: help, action: action)
-      .background(
-        RoundedRectangle(cornerRadius: 6).fill(isOn ? NodTokens.Palette.surfaceMenu : .clear)
-      )
-      .accessibilityAddTraits(isOn ? .isSelected : [])
-  }
-
-  private func tabBarIconButton(
-    _ systemImage: String, help: String, action: @escaping () -> Void
-  ) -> some View {
-    GlossyIconButton(systemImage: systemImage, help: help, action: action)
-  }
-
   /// An open terminal has a connection of its own, which often outlives the one between the
   /// daemons. Only a pane that would have to dial gives way.
   static func showsHostAwayPane(isHostAway: Bool, isRetained: Bool) -> Bool {
@@ -435,14 +495,12 @@ extension LoopWorkspaceView {
   private func surfaceView(tab: TabLayout, ref: SurfaceRef) -> some View {
     let isFocused = ref.id == tab.focusedSurface.id
     VStack(spacing: 0) {
-      // 22pt of "which pane is this and does it have the keyboard". The veil below says
-      // only the second half, and two identical black rectangles said neither.
-      if !(isChat && ref.launchesClaudeCode && !tab.isSplit) {
+      // Which pane is this, and does it have the keyboard. A lone one is named in the bar.
+      if tab.isSplit {
         PaneHeaderView(
-          title: ref.launchesClaudeCode ? (isChat ? "chat" : "agent") : "shell",
+          title: ref.launchesClaudeCode
+            ? (isChat ? "Nod" : store.node.backend.displayName) : "Shell",
           isFocused: isFocused && tab.id == store.layout.selectedTabID && !store.isSideFocused,
-          detail: ref.launchesClaudeCode ? store.node.backend.displayName.lowercased() : "zsh",
-          canClose: tab.isSplit,
           onClose: { store.send(.paneClosed(tabID: tab.id, surfaceID: ref.id)) })
       }
       if ref.launchesClaudeCode, let refusal = store.nodRefusal {
@@ -653,7 +711,7 @@ extension LoopWorkspaceView {
     .overlay {
       if isDimmable && isFocusedInSplit {
         Rectangle()
-          .stroke(Theme.paneFocusTint.opacity(0.28), lineWidth: 1)
+          .stroke(NodTokens.Palette.lineBoxTyping, lineWidth: 1)
           .allowsHitTesting(false)
       }
     }

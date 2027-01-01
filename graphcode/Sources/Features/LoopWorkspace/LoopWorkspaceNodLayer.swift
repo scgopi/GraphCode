@@ -22,7 +22,7 @@ extension NodGraphSlots {
           NodGoalLine(
             chat: chat, context: NodGraphContext(nodeID: node.id, in: graph), onOpenLoop: open,
             onRestart: { store.send(.restartLoopTapped) },
-            onShowInGraph: { store.send(.showInGraphTapped) }))
+            onShowInGraph: { store.send(.showInGraphTapped) }, showsLine: false))
       },
       mailDraft: { draft in
         if let inReplyTo = draft.inReplyTo, inbound[inReplyTo] != nil {

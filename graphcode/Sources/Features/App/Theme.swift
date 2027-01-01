@@ -110,32 +110,9 @@ enum Theme {
   /// buys the glass without costing legibility.
   static let terminalBackgroundOpacity = 0.80
 
-  /// The folder glyph in a loop workspace's header — the Finder blue, so a folder on a
-  /// dark chrome strip reads as a folder before you've read the name next to it.
+  /// The folder glyph of a canvas lane: the Finder blue, so a folder on dark chrome reads as
+  /// a folder before you've read the name next to it.
   static let folderGlyph = Color(red: 0.365, green: 0.647, blue: 0.937)
-
-  /// A small control sitting on the tab strip — the split and new-tab buttons. Lit the
-  /// same way as `tabBarGloss` but a step brighter, so the buttons read as raised off
-  /// the strip rather than as glyphs printed on it.
-  static let controlGloss = LinearGradient(
-    colors: [
-      Color(red: 0.243, green: 0.255, blue: 0.278),
-      Color(red: 0.192, green: 0.200, blue: 0.220),
-    ],
-    startPoint: .top,
-    endPoint: .bottom)
-
-  /// Same, brightened for hover — the only feedback these buttons have.
-  static let controlGlossHovered = LinearGradient(
-    colors: [
-      Color(red: 0.310, green: 0.322, blue: 0.349),
-      Color(red: 0.243, green: 0.255, blue: 0.278),
-    ],
-    startPoint: .top,
-    endPoint: .bottom)
-
-  /// The lit top edge of a control, matching `tabBarHighlight`'s role on the strip.
-  static let controlBorder = Color.white.opacity(0.10)
 
   /// The selected tab's pill — lighter than `tabBarGloss` so it stands off the
   /// strip the way a real terminal app's active tab does, without reaching for the
@@ -167,18 +144,7 @@ enum Theme {
     startPoint: .top,
     endPoint: .bottom)
 
-  /// The workspace's loop bar — the band carrying the loop itself over its terminals.
-  /// Lit like `tabBarGloss` and a step lighter, so the two strips read as one piece of
-  /// chrome with the loop above the tabs rather than as two competing headers.
-  static let loopBar = LinearGradient(
-    colors: [
-      Color(red: 0.141, green: 0.141, blue: 0.165),  // #24242a
-      Color(red: 0.118, green: 0.118, blue: 0.133),  // #1e1e22
-    ],
-    startPoint: .top,
-    endPoint: .bottom)
-
-  /// The workspace's right rail and a pane header's focused tint.
+  /// The workspace's right rail.
   static let workspaceRail = Color(red: 0.114, green: 0.114, blue: 0.129)  // #1d1d21
   static let paneFocusTint = Color(red: 0.039, green: 0.518, blue: 1.0)  // #0a84ff
 

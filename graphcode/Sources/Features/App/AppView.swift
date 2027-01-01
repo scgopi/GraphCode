@@ -111,18 +111,6 @@ struct AppView: View {
           }
         }
       }
-      if #available(macOS 26.0, *) {
-        ToolbarSpacer(.flexible, placement: .primaryAction)
-      }
-      // Only when the open loop has a panel worth opening. It was shown greyed before,
-      // on the argument that a visibly-unavailable control answers "where did the panel
-      // go" — but a permanently dim button whose reason lives in a tooltip nobody hovers
-      // is just a question mark in the toolbar, and it was read as broken rather than as
-      // unavailable. ⌥G still works; the panel only matters once a loop is wired to
-      // something, and that is exactly when the button comes back.
-      if railHasContent {
-        ToolbarItem(placement: .primaryAction) { railToggle }
-      }
     }
     // The toolbar deliberately keeps its own system material rather than being painted
     // black to match: `.toolbarBackground(_:for: .windowToolbar)` does darken the
@@ -253,39 +241,6 @@ struct AppView: View {
     .modifier(LaunchFailureDialog(store: store))
   }
 
-  /// The open loop's trailing panel, toggled from where macOS puts an inspector toggle.
-  ///
-  /// The tint follows what is actually on screen rather than the stored preference. It
-  /// used to follow the preference, so a loop with nothing to show rendered the button
-  /// bright accent-blue *and* disabled — it looked switched on and did nothing when
-  /// clicked, which is the worst of both.
-  /// Whether the open loop has a panel worth a button.
-  private var railHasContent: Bool {
-    guard let open = store.openLoop else { return false }
-    return LoopWorkspaceRail.hasContent(node: open.node, graph: open.graph)
-  }
-
-  @ViewBuilder
-  private var railToggle: some View {
-    let showing = store.openLoop?.showsLoopPanel ?? false
-    Button {
-      store.send(.openLoop(.railToggled))
-    } label: {
-      Image(systemName: "sidebar.trailing")
-        .foregroundStyle(showing ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
-    }
-    .help(railHelp(showing: showing))
-  }
-
-  private func railHelp(showing: Bool) -> String {
-    guard let open = store.openLoop else { return "" }
-    let count = LoopWorkspaceRail.downstreamCount(node: open.node, graph: open.graph)
-    let what = count == 1 ? "1 hand-off" : "\(count) hand-offs"
-    return showing
-      ? "Hide this loop's panel (⌥G)"
-      : "Show what this loop feeds — \(what) (⌥G)"
-  }
-
   /// The chat rename field's draft, straight through to the reducer — the prompt is
   /// raised from two different surfaces, so the text it holds can't live in either.
   private var chatTitleBinding: Binding<String> {
@@ -336,7 +291,7 @@ struct AppView: View {
       LoopWorkspaceView(
         store: workspaceStore, host: project?.host,
         strictReason: project?.strictReason(for: workspaceStore.node),
-        heldRequests: project?.heldRequests ?? 0)
+        heldRequests: project?.heldRequests ?? 0, waitingLoops: store.attentionItems.count)
     } else if store.detailSelection == .quickChats {
       QuickChatsCanvasView(store: store)
     } else if store.projects.isEmpty {
