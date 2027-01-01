@@ -55,10 +55,11 @@ struct LoopTopBarTests {
     #expect(fact("Used", content(node(.succeeded))) == nil)
   }
 
-  @Test(arguments: [
-    (LoopState.awaitingInput, "Needs you", LoopTopBarContent.Tone.attention),
-    (.blocked, "Blocked", .attention), (.failed, "Failed", .bad), (.stopped, "Stopped", .quiet),
-  ] as [(LoopState, String, LoopTopBarContent.Tone)])
+  @Test(
+    arguments: [
+      (LoopState.awaitingInput, "Needs you", LoopTopBarContent.Tone.attention),
+      (.blocked, "Blocked", .attention), (.failed, "Failed", .bad), (.stopped, "Stopped", .quiet),
+    ] as [(LoopState, String, LoopTopBarContent.Tone)])
   func everyStateHasAWordAndATone(
     _ state: LoopState, _ word: String, _ tone: LoopTopBarContent.Tone
   ) {
