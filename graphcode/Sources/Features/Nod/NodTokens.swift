@@ -61,6 +61,10 @@ enum NodTokens {
     static let emptyDot = Color(nodHex: 0x8A8A8A)
     static let mark = Color(nodHex: 0x424242)
     static let markChosen = Color(nodHex: 0x666666)
+    static let over = Color(nodHex: 0x2C2C2C)
+    static let overLine = Color(nodHex: 0x3E3E3E)
+    static let overSecondary = Color(nodHex: 0xB0B0B0)
+    static let overText = Color(nodHex: 0xC0C0C0)
   }
 
   struct TextStyle: Equatable {

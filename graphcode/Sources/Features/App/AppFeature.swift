@@ -117,6 +117,7 @@ struct AppFeature {
     var isJumpPresented = false
     var jumpQuery = ""
     var jumpSelection = 0
+    var jumpShowsAllMail = false
 
     /// Check for Updates — see `AppFeature+Updates.swift`. `availableUpdate` is the
     /// offer alert's presentation; `offeredUpdate` is the same update kept past the
@@ -222,6 +223,10 @@ struct AppFeature {
     case jumpQueryChanged(String)
     case jumpSelectionMoved(Int)
     case jumpItemSelected(JumpPalette.Result)
+    case jumpMailSelected(JumpPalette.Mail)
+    /// Once a loop of the message's project is open.
+    case jumpMailShown(projectPath: String, id: Int)
+    case jumpAllMailShown
     /// Whether a note from the sidebar is on the board. See `SidebarApp`.
     case sidebarNoteAnswered(projectPath: String, text: String, arrived: Bool)
     /// ⇧⌘] / ⇧⌘[ — step the open workspace to the next/previous loop in sidebar order,
@@ -528,7 +533,8 @@ struct AppFeature {
       // Every ⌘K action is handled by `jumpPaletteReducer`, in
       // `AppFeature+JumpPalette.swift` — listed here only so this switch stays exhaustive.
       case .jumpPaletteRequested, .jumpPaletteDismissed, .jumpQueryChanged,
-        .jumpSelectionMoved, .jumpItemSelected:
+        .jumpSelectionMoved, .jumpItemSelected, .jumpMailSelected, .jumpMailShown,
+        .jumpAllMailShown:
         return .none
 
       case .selectNextLoop:

@@ -30,6 +30,72 @@ enum JumpPalette {
     }
   }
 
+  struct Mail: Identifiable, Equatable {
+    let message: SidebarMessage
+    let projectPath: String
+    let projectName: String
+
+    var id: String { "\(projectPath)#\(message.id)" }
+
+    func when(now: Date, calendar: Calendar = .current) -> String {
+      let day = calendar.startOfDay(for: message.at)
+      let isToday = day >= calendar.startOfDay(for: now)
+      let when =
+        isToday
+        ? SidebarMailRow.time(of: message.at, calendar: calendar)
+        : SidebarMailRow.name(of: day, now: now, calendar: calendar)
+      return "\(projectName), \(when)"
+    }
+  }
+
+  /// Everything the arrows stop at, in the order it is drawn.
+  enum Row: Identifiable, Equatable {
+    case loop(Result)
+    case mail(Mail)
+    case allMail(Int)
+
+    var id: String {
+      switch self {
+      case .loop(let result): "loop-\(result.projectPath)#\(result.nodeID)"
+      case .mail(let mail): mail.id
+      case .allMail: "all-mail"
+      }
+    }
+  }
+
+  static let mailShownAtFirst = 4
+
+  static func rows(loops: [Result], mail: [Mail], showsAllMail: Bool) -> [Row] {
+    let cuts = !showsAllMail && mail.count > mailShownAtFirst
+    return loops.map(Row.loop)
+      + (cuts ? Array(mail.prefix(mailShownAtFirst)) : mail).map(Row.mail)
+      + (cuts ? [.allMail(mail.count)] : [])
+  }
+
+  /// Newest first over all projects, by the rule of the sidebar's own search.
+  static func mail(query: String, graphs: [(graph: LoopGraph, path: String)]) -> [Mail] {
+    let query = SidebarQuery(query)
+    guard !query.isEmpty else { return [] }
+    return graphs.flatMap { entry in
+      SidebarMessage.all(in: entry.graph)
+        .filter { !$0.isReceipt && query.matches($0) }
+        .map {
+          Mail(
+            message: $0, projectPath: entry.path, projectName: entry.graph.project.name)
+        }
+    }
+    .sorted { $0.message.at > $1.message.at }
+  }
+
+  /// The loop beside which a message of a project with no loop open is shown: who wrote it, who
+  /// got it, or any that opens.
+  static func host(of message: SidebarMessage, in graph: LoopGraph) -> LoopNode? {
+    var ids = [message.senderID]
+    if case .loop(_, let id) = message.receiver { ids.append(id) }
+    let near = ids.compactMap { $0 }.compactMap { graph.nodes[id: $0] }
+    return (near + graph.nodes).first(where: \.opensOnHumanTap)
+  }
+
   /// How well a loop answers what was typed. Lower is better; the order of the cases is
   /// the ranking, so reading it top to bottom is reading the rule.
   private enum Rank: Int, Comparable {

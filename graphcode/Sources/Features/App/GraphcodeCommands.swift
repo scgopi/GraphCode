@@ -60,7 +60,7 @@ struct GraphcodeCommands: Commands {
     }
 
     CommandMenu("Loop") {
-      Button("Jump to Loop…") { store.send(.jumpPaletteRequested) }
+      Button("Search Everywhere…") { store.send(.jumpPaletteRequested) }
         .keyboardShortcut("k", modifiers: .command)
       Button("Review What Needs You") { store.send(.reviewAttentionTapped) }
         .keyboardShortcut("r", modifiers: [.command, .shift])
