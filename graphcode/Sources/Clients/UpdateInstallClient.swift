@@ -23,6 +23,7 @@ enum UpdateInstallFailure: Error, LocalizedError {
   case nothingToInstall
   case signatureRejected
   case swapFailed(String)
+  case systemTooOld(needs: String, has: String)
 
   var errorDescription: String? {
     switch self {
@@ -36,6 +37,8 @@ enum UpdateInstallFailure: Error, LocalizedError {
       return "The downloaded app isn't signed by GraphCode's developer."
     case .swapFailed(let reason):
       return "Couldn't replace the installed app: \(reason)"
+    case .systemTooOld(let needs, let has):
+      return "The update needs macOS \(needs) or later. This Mac has macOS \(has)."
     }
   }
 }
@@ -55,7 +58,7 @@ extension UpdateInstallClient: DependencyKey {
         let app = try await UpdateLog.step("locate app") { try appInside(mountPoint) }
         try await UpdateLog.step("verify signature") { try await verifySignature(of: app) }
         try await UpdateLog.step("swap into /Applications") {
-          try await swapIntoApplications(app)
+          try await swap(app, into: installedApp.deletingLastPathComponent())
         }
       } catch {
         try? await UpdateLog.step("detach after failure") {
@@ -242,10 +245,22 @@ extension UpdateInstallClient: DependencyKey {
   /// to the side and the moment of truth is two renames, so a failure part-way leaves
   /// either the old app or the new one — never half of each. The running app's own
   /// bundle moving aside is fine; its files stay open.
-  private static func swapIntoApplications(_ app: URL) async throws {
+  ///
+  /// The one place that replaces the app is also the one that asks whether the new app opens
+  /// on this Mac: after the swap the old one is gone.
+  static func swap(
+    _ app: URL, into applications: URL, system: String = UpdateClient.currentSystem
+  ) async throws {
+    let info = NSDictionary(
+      contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+    let minimum = info?["LSMinimumSystemVersion"] as? String
+    if let minimum, !SystemRequirement.isMet(minimum, by: system) {
+      throw UpdateInstallFailure.systemTooOld(needs: minimum, has: system)
+    }
     let fm = FileManager.default
-    let staged = URL(fileURLWithPath: "/Applications/.graphcode-update.app")
-    let aside = URL(fileURLWithPath: "/Applications/.graphcode-previous.app")
+    let installedApp = applications.appendingPathComponent(installedApp.lastPathComponent)
+    let staged = applications.appendingPathComponent(".graphcode-update.app")
+    let aside = applications.appendingPathComponent(".graphcode-previous.app")
     try? fm.removeItem(at: staged)
     try? fm.removeItem(at: aside)
     do {
