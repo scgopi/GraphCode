@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 
 interface Row {
   pid: number;
@@ -172,6 +172,19 @@ function signal(pids: number[], name: NodeJS.Signals): void {
   }
 }
 
+/** Holds a program until the function it returns is called, or until this process is gone, however it ends. */
+function hold(pid: number): () => void {
+  const guard = spawn("/bin/sh", ["-c", `read -r _; kill -CONT ${pid}`], { stdio: ["pipe", "ignore", "ignore"], detached: true });
+  guard.on("error", () => {});
+  guard.stdin.on("error", () => {});
+  guard.unref();
+  if (guard.pid) signal([pid], "SIGSTOP");
+  return () => {
+    signal([pid], "SIGCONT");
+    guard.stdin.end();
+  };
+}
+
 /**
  * Ends the command that began at `since`. No SDK can end one command and keep the turn, but
  * the command is a child of this process, and nothing older than it is touched.
@@ -203,11 +216,13 @@ export class Commands {
   /** Commands may run that no `ps` has shown yet. */
   private isBlind = false;
   private newest: Promise<void> = Promise.resolve();
+  private wasWatched = false;
 
   constructor(private readonly root: number, private readonly everyMs = 1000) {}
 
   watch(): void {
     if (this.timer) return;
+    this.wasWatched = true;
     this.isBlind = true;
     this.newest = this.look();
     this.timer = setInterval(() => (this.newest = this.look()), this.everyMs);
@@ -220,6 +235,23 @@ export class Commands {
     clearInterval(this.timer);
     this.timer = undefined;
     this.newest = this.look();
+  }
+
+  /** Before the program is ended: a look that comes back after that finds none of its commands. Held meanwhile, it starts nothing more. */
+  async lastLook(): Promise<void> {
+    if (!this.wasWatched) return;
+    const release = hold(this.root);
+    const { newest } = this;
+    this.newest = (async () => {
+      await newest;
+      if (!this.timer && !this.isBlind) return;
+      this.isBlind = true;
+      await this.look();
+    })();
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.newest, new Promise((resolve) => (limit = setTimeout(resolve, 2000)))]);
+    clearTimeout(limit);
+    release();
   }
 
   private async look(): Promise<void> {
