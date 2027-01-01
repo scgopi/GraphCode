@@ -123,6 +123,8 @@ struct NodWindowSizeTests {
       // `.hiddenTitleBar` in the app. A title that is shown takes its room from the title row.
       window.titleVisibility = .hidden
     }
+    // The app is always dark. A Mac set to light draws a white title row, and no word shows on it.
+    window.appearance = NSAppearance(named: .darkAqua)
     window.alphaValue = 0
     window.setFrame(NSRect(origin: .zero, size: size), display: false)
     window.orderBack(nil)
@@ -542,6 +544,11 @@ extension NodWindowSizeTests {
         if problems.isEmpty { break }
       }
       try saveWindow(bench.window, "\(row.name)-\(Int(width))-\(step)")
+      if !problems.isEmpty,
+        let png = try picture(of: bench.window).representation(using: .png, properties: [:])
+      {
+        Attachment.record(png, named: "title-row-\(row.name)-\(Int(width))-\(step).png")
+      }
       #expect(problems.isEmpty, "\(row.name) at \(Int(wide)), \(step): \(problems) \(report)")
       #expect(bench.window.frame.size == size)
     }
@@ -582,7 +589,11 @@ extension NodWindowSizeTests {
     if buttons.count != row.buttons(at: width) { problems.append("not all buttons are there") }
     let all = [bar] + (row.waiting > 0 ? [middle] : []) + buttons
     if all.contains(where: { $0.width < 1 }) { problems.append("one has no width") }
-    if zip(all, all.dropFirst()).contains(where: { $0.maxX > $1.minX + 1 }) {
+    // Buttons side by side share one glass, and on macOS 26 their frames reach 2 points into
+    // each other. What they show stands in the middle of 36.
+    if zip(all, all.dropFirst()).contains(where: {
+      $0.maxX > $1.minX + (buttons.contains($0) ? 3 : 1)
+    }) {
       problems.append("one over the other")
     }
     if bar.minX < start { problems.append("cut on the left") }
