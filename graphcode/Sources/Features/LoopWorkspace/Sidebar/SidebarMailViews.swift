@@ -281,7 +281,7 @@ struct SidebarMessageRow: View {
   private var spoken: String {
     let start = isNew ? "New. " : ""
     let who = String(SidebarMessageWords.title(message, seenFrom: context.loop).characters)
-    return "\(start)\(who), \(SidebarMailRow.time(of: message.at)). \(message.text)"
+    return "\(start)\(who), \(when). \(message.text)"
   }
 
   private var ground: Color {
