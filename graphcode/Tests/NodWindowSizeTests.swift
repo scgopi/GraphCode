@@ -34,13 +34,7 @@ struct NodWindowSizeTests {
         LoopWorkspaceView(store: store, host: host, waitingLoops: waiting)
       }
       .toolbar {
-        ToolbarItem(placement: .principal) {
-          if waiting == 0 {
-            Color.clear.frame(width: 1, height: 1)
-          } else {
-            NeedsYouChip(count: waiting) {}
-          }
-        }
+        TitleRowMiddle(waiting: 0) {}
       }
       .environment(\.colorScheme, .dark)
     }
@@ -565,7 +559,7 @@ extension NodWindowSizeTests {
     var problems: [String] = []
     var report: [String] = []
     var bars: [CGRect] = []
-    var middle = CGRect.null
+    var chip = CGRect.null
     var buttons: [CGRect] = []
     // A space has no view, and the sidebar's own button stands before the bar.
     for item in toolbar.items {
@@ -577,17 +571,18 @@ extension NodWindowSizeTests {
       if item.isNavigational {
         bars.append(frame)
       } else if toolbar.centeredItemIdentifiers.contains(item.itemIdentifier) {
-        middle = view.superview.map { $0.convert($0.bounds, to: nil) } ?? frame
+        continue
       } else if isHidden || frame.minX >= Root.sidebar {
         buttons.append(frame)
       }
     }
     buttons.sort { $0.minX < $1.minX }
+    if row.waiting > 0, !buttons.isEmpty { chip = buttons.removeFirst() }
     guard let bar = bars.first, let first = buttons.first, let last = buttons.last else {
       return (problems + ["not all are there"], report.joined(separator: " | "))
     }
     if buttons.count != row.buttons(at: width) { problems.append("not all buttons are there") }
-    let all = [bar] + (row.waiting > 0 ? [middle] : []) + buttons
+    let all = [bar] + (row.waiting > 0 ? [chip] : []) + buttons
     if all.contains(where: { $0.width < 1 }) { problems.append("one has no width") }
     // Buttons side by side share one glass, and on macOS 26 their frames reach 2 points into
     // each other. What they show stands in the middle of 36.
@@ -596,21 +591,25 @@ extension NodWindowSizeTests {
     }) {
       problems.append("one over the other")
     }
+    if row.waiting > 0, !(4...28).contains(first.minX - chip.maxX) {
+      problems.append("the chip is not beside the buttons")
+    }
     if bar.minX < start { problems.append("cut on the left") }
     if last.maxX > width { problems.append("cut on the right") }
     // The bar takes what the rest leaves: one of an earlier width would fit as well. What
-    // `LoopTopBarRoom` keeps free is a little for each button, and the chip and the sidebar's
-    // buttons where there are any.
-    let kept =
-      130 + 8 * CGFloat(buttons.count) + (row.waiting > 0 ? 128 : 0) + (row.hidesSidebar ? 86 : 0)
-    if first.minX - bar.maxX > kept { problems.append("the bar leaves room unused") }
-    problems += try drawn(in: window, bar: bar, middle: middle, button: first)
+    // `LoopTopBarRoom` keeps free is the gap macOS needs, and the sidebar's buttons where
+    // there are any.
+    let next = row.waiting > 0 ? chip : first
+    if next.minX - bar.maxX > 90 + (row.hidesSidebar ? 86 : 0) {
+      problems.append("the bar leaves room unused")
+    }
+    problems += try drawn(in: window, bar: bar, chip: chip, button: first)
     return (problems, report.joined(separator: " | "))
   }
 
   /// An item's frame says nothing of words that are wider than it, so this looks at the pixels.
   private func drawn(
-    in window: NSWindow, bar: CGRect, middle: CGRect, button: CGRect
+    in window: NSWindow, bar: CGRect, chip: CGRect, button: CGRect
   ) throws -> [String] {
     let picture = try picture(of: window)
     let scale = CGFloat(picture.pixelsWide) / window.frame.width
@@ -627,8 +626,8 @@ extension NodWindowSizeTests {
     }
     var found: [String] = []
     if !hasWords(bar.minX, bar.maxX) { found.append("the bar is empty") }
-    if hasWords(bar.maxX + 2, min(middle.minX, button.minX) - 2)
-      || hasWords(max(bar.maxX, middle.maxX) + 2, button.minX - 2)
+    if hasWords(bar.maxX + 2, min(chip.minX, button.minX) - 2)
+      || hasWords(max(bar.maxX, chip.maxX) + 2, button.minX - 2)
     {
       found.append("words outside the bar")
     }

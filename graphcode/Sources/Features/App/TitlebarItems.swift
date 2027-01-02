@@ -20,8 +20,8 @@ struct NeedsYouChip: View {
   let action: () -> Void
 
   var body: some View {
-    // Bare chip: the toolbar's own glass capsule is the container — a second rounded
-    // rect around it doubled the chrome.
+    // Its own tint is the container. Every item that holds it hides the glass the system
+    // puts behind a toolbar item, or the tint is a band across a gray capsule.
     Button(action: action) {
       HStack(spacing: 5) {
         StateIndicator(state: .awaitingInput, diameter: 6)
@@ -29,9 +29,10 @@ struct NeedsYouChip: View {
           .font(.system(size: 11, weight: .semibold))
           .foregroundStyle(Self.ink)
       }
-      .padding(.vertical, 2)
-      .padding(.horizontal, 8)
-      .background(Self.tint, in: RoundedRectangle(cornerRadius: 5))
+      .padding(.horizontal, 10)
+      .frame(height: 24)
+      .background(Self.tint, in: Capsule())
+      .contentShape(Capsule())
     }
     .buttonStyle(.plain)
     .help("Review what needs you (⇧⌘R)")
@@ -39,6 +40,38 @@ struct NeedsYouChip: View {
 
   private static let tint = Color(red: 1.0, green: 0.624, blue: 0.039).opacity(0.16)
   private static let ink = Color(red: 1.0, green: 0.745, blue: 0.361)  // #ffbe5c
+}
+
+/// The middle of the window's title row: the chip while no loop is open. An open loop has it
+/// beside its buttons, and then this is empty.
+///
+/// The *item* is unconditional; its content is not. Dropping the whole item is what put the
+/// trailing controls on the left: a principal item is what makes macOS lay the titlebar out as
+/// leading / centre / trailing runs at all, and without one every item flows left-to-right from
+/// the sidebar toggles. `ToolbarSpacer(.flexible)` was tried in that arrangement and contributed
+/// no width — the trailing group has to be measured against something.
+struct TitleRowMiddle: ToolbarContent {
+  /// How many loops wait, and zero while a loop is open.
+  let waiting: Int
+  let onReview: () -> Void
+
+  var body: some ToolbarContent {
+    if #available(macOS 26.0, *) {
+      // Without this the empty item draws a thin line of glass.
+      ToolbarItem(placement: .principal) { content }.sharedBackgroundVisibility(.hidden)
+    } else {
+      ToolbarItem(placement: .principal) { content }
+    }
+  }
+
+  @ViewBuilder
+  private var content: some View {
+    if waiting > 0 {
+      NeedsYouChip(count: waiting, action: onReview)
+    } else {
+      Color.clear.frame(width: 1, height: 1)
+    }
+  }
 }
 
 /// The sidebar's bottom-left update banner — quiet standing news that a newer build is
