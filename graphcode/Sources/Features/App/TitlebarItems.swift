@@ -137,7 +137,7 @@ private struct SidebarToggleButton: View {
         .contentShape(Circle())
     }
     .buttonStyle(.plain)
-    .overlay { TitleRowPress(action: action).accessibilityHidden(true) }
+    .overlay { if !TitleRowPress.isOff { TitleRowPress(action: action).accessibilityHidden(true) } }
     .focusable(false)
     .modifier(TitleRowGlass())
     .onHover { isHovering = $0 }

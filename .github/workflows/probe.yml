@@ -1,0 +1,43 @@
+name: Probe
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      MISE_EXEC_AUTO_INSTALL: "false"
+      GRAPHCODE_COMPILATION_CACHE: ${{ github.workspace }}/.build/compilation-cache
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: |
+          brew install mise
+          mise install tuist xcbeautify
+      - uses: ./.github/actions/macos-swift-cache
+      - uses: ./.github/actions/macos-third-party
+      - name: Build
+        run: |
+          mise exec -- tuist install
+          mise exec -- make test-ci-build -o build-ghostty
+      - name: Measure
+        run: |
+          sw_vers
+          run() {
+            perl -e 'alarm 900; exec @ARGV' xcodebuild test-without-building \
+              -xctestrun .build/xcode/Build/Products/*.xctestrun \
+              -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO "$@" > probe.log 2>&1 || true
+            grep -aE "PROBE|Test run with|issues?\\.$|recorded an issue|in the » menu|passed after|failed after|title row, width" probe.log
+          }
+          for kind in off on; do
+            echo "PROBE3 == repair $kind"
+            export TEST_RUNNER_TITLE_ROW_PRESS=$kind
+            run -only-testing:graphcodeTests/LeftSidebarWindowTests -only-testing:graphcodeTests/TitleRowPressTests
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: probe
+          path: /tmp/probe
+          if-no-files-found: ignore

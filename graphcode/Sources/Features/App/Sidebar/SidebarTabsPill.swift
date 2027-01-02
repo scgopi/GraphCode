@@ -64,7 +64,7 @@ private struct SidebarTabIcon: View {
         .contentShape(Capsule())
     }
     .buttonStyle(.plain)
-    .overlay { TitleRowPress(action: action).accessibilityHidden(true) }
+    .overlay { if !TitleRowPress.isOff { TitleRowPress(action: action).accessibilityHidden(true) } }
     .focusable(false)
     .onHover { isHovering = $0 }
     .help(tab.title)

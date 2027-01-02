@@ -258,6 +258,75 @@ extension LeftSidebarWindowTests {
     return loop
   }
 
+  @Test(arguments: [false, true])
+  func probeTheWholeTitleRow(_ isChat: Bool) async throws {
+    var state = Bench.state()
+    state.openLoop = openLoop(isChat)
+    var actions: [String] = []
+    let store: StoreOf<AppFeature> = Store(initialState: state) {
+      Reduce<AppFeature.State, AppFeature.Action> { _, action in
+        let text = String(describing: action)
+        if text.contains("Tapped") || text.contains("toggled") || text.contains("Opened") {
+          actions.append(String(text.prefix(70)))
+        }
+        return .none
+      }
+    }
+    let window = try await open(store, CGSize(width: 1000, height: 700))
+    defer { window.close() }
+    let other = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    other.isReleasedWhenClosed = false
+    other.orderBack(nil)
+    defer { other.close() }
+    func frames() -> [(NSToolbarItem, NSView, NSRect)] {
+      (window.toolbar?.items ?? []).compactMap { item in
+        item.view.map { (item, $0, $0.convert($0.bounds, to: nil)) }
+      }
+    }
+    func hit(_ point: CGPoint) -> String {
+      guard let all = window.contentView?.superview, let view = all.hitTest(point) else {
+        return "nothing"
+      }
+      return "\(type(of: view)) moves \(view.mouseDownCanMoveWindow) "
+        + "first \(view.acceptsFirstMouse(for: nil))"
+    }
+    other.makeKey()
+    try await settle(window)
+    let before = frames()
+    window.makeKey()
+    try await settle(window)
+    let after = frames()
+    let gone = before.filter { old in !after.contains { $0.0 === old.0 } }.map { "\($0.2)" }
+    let views = before.filter { old in !after.contains { $0.1 === old.1 } }.map { "\($0.2)" }
+    print("PROBE3 \(isChat) active \(NSApp.isActive) items anew \(gone), views anew \(views)")
+    let sidebar = try sidebarItem(in: window).convert(sidebarItem(in: window).bounds, to: nil)
+    let y = sidebar.midY
+    for (name, x) in [
+      ("chats", sidebar.minX + sidebar.width * Self.chats),
+      ("toggle", sidebar.minX + sidebar.width * Self.toggle),
+      ("between", sidebar.minX + SidebarTabsPill.size.width + SidebarTabsPill.gap / 2),
+      ("left of it", sidebar.minX - 6), ("middle of the row", 600),
+    ] { print("PROBE3 \(isChat) under the mouse, \(name): \(hit(CGPoint(x: x, y: y)))") }
+    for index in after.indices where after[index].2.width > 20 {
+      for isKeyBefore in [true, false] {
+        (isKeyBefore ? window : other).makeKey()
+        try await settle(window)
+        let now = frames()
+        guard index < now.count else { continue }
+        actions = []
+        let windows = NSApp.windows.count
+        try click(now[index].1)
+        try await settle(window)
+        print(
+          "PROBE3 \(isChat) item \(index) \(now[index].2) key before \(isKeyBefore): "
+            + "\(actions), new windows \(NSApp.windows.count - windows)")
+        for child in window.childWindows ?? [] { child.close() }
+      }
+    }
+  }
+
   @Test(.needsUnlockedScreen)
   func voiceOverPressesTheIconsAndTheButton() async throws {
     var state = Bench.state()

@@ -7,6 +7,8 @@ import SwiftUI
 struct TitleRowPress: NSViewRepresentable {
   let action: () -> Void
 
+  static let isOff = ProcessInfo.processInfo.environment["TITLE_ROW_PRESS"] == "off"
+
   func makeNSView(context: Context) -> PressView { PressView() }
 
   func updateNSView(_ view: PressView, context: Context) { view.action = action }
