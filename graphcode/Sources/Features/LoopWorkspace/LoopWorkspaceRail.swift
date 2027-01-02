@@ -211,7 +211,7 @@ struct LoopWorkspaceRail: View {
     if hasMail {
       mail
       SidebarNoteBox(
-        note: sidebar.note, projectName: graph.project.shownName, most: most, send: onSidebar
+        note: sidebar.note, projectName: graph.project.name, most: most, send: onSidebar
       )
       .layoutPriority(2)
     } else {
@@ -225,7 +225,7 @@ struct LoopWorkspaceRail: View {
         sidebar.search.query, graph: graph, loop: node.id, filter: sidebar.filter,
         hasMail: mailroomEnabled),
       query: sidebar.search.query, context: context, state: sidebar,
-      projectName: graph.project.shownName, hasMail: hasMail, send: onSidebar)
+      projectName: graph.project.name, hasMail: hasMail, send: onSidebar)
   }
 
   private var isNarrow: Bool { width < SidebarStyle.narrowBelow }
