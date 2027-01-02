@@ -81,8 +81,14 @@ struct SidebarLongMailTests {
     return CGFloat(best) * 500 / CGFloat(old.count)
   }
 
-  @Test
-  func mailThatArrivesDoesNotMoveWhatIsRead() async throws {
+  enum Arrival: String, CaseIterable {
+    case oneByOne, tenAtOnce
+    /// As macOS 26 does by itself. Receipts are not in the list, so nothing moves for them.
+    case withAJumpOfTheSystem
+  }
+
+  @Test(arguments: Arrival.allCases)
+  func mailThatArrivesDoesNotMoveWhatIsRead(_ arrival: Arrival) async throws {
     let (state, arrivals, graph) = bench()
     let store = SidebarBench.store(state)
     let window = SidebarBench.window(
@@ -102,20 +108,74 @@ struct SidebarLongMailTests {
     #expect(abs(try shift(earlier, before) + 50) <= 1, "a list that moves is noticed")
 
     let place = list.contentView.bounds.minY
-    for id in 601...605 {
+    var moves: [String] = []
+    var last = before
+    let steps = arrival == .tenAtOnce ? [601...610] : (601...605).map { $0...$0 }
+    for ids in steps {
+      arrivals.posts += posts(graph, ids)
+      if arrival == .withAJumpOfTheSystem, ids.lowerBound % 3 != 1 {
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(5))
+        list.contentView.scroll(to: CGPoint(x: 0, y: list.contentView.bounds.minY + 74))
+        list.reflectScrolledClipView(list.contentView)
+      }
+      try await settle(window)
+      try await settle(window)
+      let now = try picture(window)
+      let moved = try shift(last, now)
+      if abs(moved) > 1 {
+        moves.append("\(ids.lowerBound): \(moved)")
+        Attachment.record(now, named: "after-\(ids.lowerBound).tiff")
+      }
+      last = now
+    }
+    if !moves.isEmpty { Attachment.record(before, named: "before.tiff") }
+    #expect(moves.isEmpty, "by points, after each message: \(moves)")
+    #expect(list.contentView.bounds.minY > place + 100, "the new messages are over what is read")
+    #expect(window.frame.size == Self.size)
+  }
+
+  /// A wheel does not turn in a window that is not on screen, so this asks the hold itself.
+  @Test(arguments: [true, false])
+  func mailIsMadeUpForOnceWhileThePersonScrolls(isScrolling: Bool) {
+    let list = NSScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 500))
+    let document = NSView(frame: CGRect(x: 0, y: 0, width: 400, height: 5000))
+    list.documentView = document
+    list.contentView.scroll(to: CGPoint(x: 0, y: 2000))
+    let reading = SidebarReading()
+    reading.anchor = document
+    reading.followsNew = false
+    func row(_ top: CGFloat, _ newest: Int) {
+      reading.row("read", isAt: SidebarReading.Place(top: top, newest: newest))
+    }
+    row(10, 1)
+    reading.isScrolling = isScrolling
+    row(84, 2)
+    #expect(list.contentView.bounds.minY == 2074, "the new message is made up for")
+    row(-2, 2)
+    #expect(list.contentView.bounds.minY == (isScrolling ? 2074 : 2062))
+  }
+
+  @Test
+  func anOpenMessageStaysWhereItIsAtTheVeryTop() async throws {
+    var (state, arrivals, graph) = bench()
+    state.sidebar.openMessage = 600
+    state.sidebar.opened = [600]
+    let store = SidebarBench.store(state)
+    let window = SidebarBench.window(
+      SidebarBenchView(store: store, width: 420, arrived: arrivals), Self.size)
+    defer { window.close() }
+    try await settle(window)
+    let before = try picture(window)
+    for id in [602, 603] {
       arrivals.posts += posts(graph, id...id)
+      try await settle(window)
       try await settle(window)
       let now = try picture(window)
       let moved = try shift(before, now)
-      #expect(abs(moved) <= 1, "message \(id) moved the text by \(moved) points")
-      if abs(moved) > 1 {
-        Attachment.record(before, named: "before.tiff")
-        Attachment.record(now, named: "after-\(id).tiff")
-        break
-      }
+      #expect(abs(moved) <= 1, "message \(id) moved the open one by \(moved) points")
+      if abs(moved) > 1 { Attachment.record(now, named: "open-\(id).tiff") }
     }
-    #expect(list.contentView.bounds.minY > place + 100, "the new messages are over what is read")
-    #expect(window.frame.size == Self.size)
   }
 
   @Test
