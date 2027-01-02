@@ -68,6 +68,25 @@ extension SidebarQuery {
     marked(AttributedString(plain), isChosen: isChosen)
   }
 
+  static func marked(_ plain: String, at marks: [Range<String.Index>], isChosen: Bool = false)
+    -> some View
+  {
+    var pieces: [(text: AttributedString, isMatch: Bool)] = []
+    var from = plain.startIndex
+    for mark in marks {
+      if from < mark.lowerBound {
+        pieces.append((AttributedString(plain[from..<mark.lowerBound]), false))
+      }
+      pieces.append((AttributedString(plain[mark]), true))
+      from = mark.upperBound
+    }
+    if from < plain.endIndex { pieces.append((AttributedString(plain[from...]), false)) }
+    return joined(pieces[...])
+      .textRenderer(
+        SidebarMarkRenderer(color: isChosen ? NodTokens.Sidebar.markChosen : NodTokens.Sidebar.mark)
+      )
+  }
+
   /// By halves: one letter can be found a thousand times, and texts joined one after another lie
   /// that deep in each other.
   private static func joined(_ pieces: ArraySlice<(text: AttributedString, isMatch: Bool)>)
