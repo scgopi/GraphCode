@@ -43,12 +43,6 @@ struct LeftSidebarWindowTests {
     window.setFrame(NSRect(origin: .zero, size: size), display: false)
     window.orderBack(nil)
     try await settle(window)
-    // Beside an open loop macOS 26 keeps the click that makes the window the key one, from a plain
-    // toolbar button as well. Only a click after it is a test of these buttons.
-    if NSApp.isActive {
-      window.makeKey()
-      try await settle(window)
-    }
     return window
   }
 
@@ -239,10 +233,12 @@ struct LeftSidebarWindowTests {
     #expect((-9...9).contains(more), "\(more): 300 shows that it is read")
     _ = try sidebarItem(in: window)
   }
+}
 
-  /// Beside what takes the keyboard for itself, slowly and with quick clicks.
-  @Test(arguments: [false, true])
-  func theSidebarHidesOnEveryClickBesideAnOpenLoop(_ isChat: Bool) async throws {
+// MARK: Beside an open loop
+
+extension LeftSidebarWindowTests {
+  private func openLoop(_ isChat: Bool) -> LoopWorkspaceFeature.State {
     let path = "/tmp/left/graphcode"
     var node = Bench.loop("SearchContents", .running, hours: 1)
     if isChat {
@@ -259,6 +255,66 @@ struct LeftSidebarWindowTests {
       chat.transcript = NodLog.monetization.transcript
       loop.nodChat = chat
     }
+    return loop
+  }
+
+  enum Press: String, CaseIterable { case chats, graphs, toggle }
+
+  /// macOS 26 builds the sidebar's item anew when the window becomes the key one, in the middle of
+  /// this click. Proof only where the tests are the active program, as on GitHub's Mac.
+  @Test(arguments: [false, true], Press.allCases)
+  func theClickThatBringsTheWindowToTheFrontArrivesOnce(
+    _ isChat: Bool, _ press: Press
+  ) async throws {
+    let loop = openLoop(isChat)
+    let surfaces = isChat ? [] : loop.layout.tabs.flatMap(\.surfaces).map(\.id)
+    for surface in surfaces {
+      _ = TerminalSurfaceStore.shared.surface(for: surface) {
+        GhosttyTerminalNSView(
+          command: ["/bin/sh", "-c", "exec cat"], workingDirectory: nil, environment: [:])
+      }
+    }
+    defer { TerminalSurfaceStore.shared.retire(surfaces) }
+    var state = Bench.state()
+    state.openLoop = loop
+    state.sidebar.tab = press == .chats ? .code : .chats
+    var chosen: [SidebarTab] = []
+    let store: StoreOf<AppFeature> = Store(initialState: state) {
+      Reduce<AppFeature.State, AppFeature.Action> { _, action in
+        if case .sidebar(.tabTapped(let tab)) = action { chosen.append(tab) }
+        return .none
+      }
+    }
+    let window = try await open(store, CGSize(width: 1000, height: 700))
+    defer { window.close() }
+    let split = try #require(splitView(in: window.contentView))
+    let pane = try #require((split.delegate as? NSSplitViewController)?.splitViewItems.first)
+    let other = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    other.isReleasedWhenClosed = false
+    other.orderBack(nil)
+    defer { other.close() }
+    for round in 1...4 {
+      other.makeKey()
+      try await settle(window)
+      let part = [Press.chats: Self.chats, .graphs: Self.graphs][press] ?? Self.toggle
+      try click(try sidebarItem(in: window), at: part)
+      try await settle(window)
+      switch press {
+      case .chats: #expect(chosen == Array(repeating: .chats, count: round))
+      case .graphs: #expect(chosen == Array(repeating: .code, count: round))
+      case .toggle:
+        #expect(chosen.isEmpty)
+        #expect(pane.isCollapsed == !round.isMultiple(of: 2), "click \(round)")
+      }
+    }
+  }
+
+  /// Beside what takes the keyboard for itself, slowly and with quick clicks.
+  @Test(arguments: [false, true])
+  func theSidebarHidesOnEveryClickBesideAnOpenLoop(_ isChat: Bool) async throws {
+    let loop = openLoop(isChat)
     let surfaces = loop.layout.tabs.flatMap(\.surfaces).map(\.id)
     for surface in surfaces where !isChat {
       _ = TerminalSurfaceStore.shared.surface(for: surface) {
