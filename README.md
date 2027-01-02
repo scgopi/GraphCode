@@ -103,6 +103,14 @@ default workspace or for whichever one you are in.
 Not to be confused with a loop's **terminal workspace**, which is the tabs and splits inside one
 loop. A workspace holds projects; a terminal workspace holds panes.
 
+## Usage counts
+
+GraphCode for macOS can send one anonymous report a day: version, macOS version, update channel, two
+first-this-week and first-this-month answers, and how many loops were created with each agent. No
+content, no names, no paths, no ID. A notice comes before the first one, and Settings turns it off.
+It is not switched on in any release yet.
+[Every field, and what is kept](https://graphcode.app/usage-counts.html).
+
 ## Building from source
 
 Windows contributors should start with the

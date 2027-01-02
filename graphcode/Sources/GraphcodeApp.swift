@@ -35,6 +35,7 @@ struct GraphcodeApp: App {
       if NodRuntimeLocator.binaryURL() != nil { NodLoginVariables.shared.renew() }
       NodRuntimeLocator.loadModelLists()
       NodModelDiscovery.refresh()
+      UsageCountsModel.shared.startReporting()
     }
     let nodCards = NodLiveCardState()
     NodCardWiring.provider = nodCards

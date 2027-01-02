@@ -239,6 +239,10 @@ struct SettingsView: View {
         .foregroundStyle(.secondary)
       }
 
+      if UsageCountsModel.shared.isOffered {
+        UsageCountsSettingsSection(model: .shared)
+      }
+
       if RemoteDaemons.isRampedOn {
         Section {
           Toggle("Keep Linux hosts up to date", isOn: $model.settings.keepsLinuxHostsUpToDate)

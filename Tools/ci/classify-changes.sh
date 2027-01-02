@@ -247,6 +247,9 @@ for path in "${paths[@]}"; do
       .github/workflows/macos-shared-regression.yml | \
       .github/workflows/macos-cache-warmer.yml)
       macos=true; matched=1 ;;
+    # UsageReportTests.swift compares these with what the app sends.
+    Tools/usage-worker/src/report.js | Tools/usage-worker/test/report.json)
+      macos=true; matched=1 ;;
   esac
 
   # Linux: everything `swift format` lints and `swift build` compiles, plus the CLI
@@ -273,6 +276,7 @@ for path in "${paths[@]}"; do
       investigation/macos-parity-evidence/evidence/* | \
       LICENSE | DCO | .env.example | .github/PULL_REQUEST_TEMPLATE.md | \
       .github/ISSUE_TEMPLATE/* | .github/workflows/dco.yml | \
+      Tools/usage-worker/* | .github/workflows/usage-worker.yml | \
       .github/workflows/tdd-evidence.yml | .github/workflows/macos-runner-retry.yml)
       continue ;;
   esac
