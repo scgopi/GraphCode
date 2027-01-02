@@ -11,7 +11,7 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct NodWindowSettlesTests {
-  final class CountingWindow: NSWindow {
+  final class CountingWindow: ReleasingWindow {
     static let most = 40
     var passes = 0
     var resizes = 0
@@ -188,6 +188,22 @@ struct NodWindowSettlesTests {
     }
     try await Task.sleep(for: .seconds(1))
     #expect(try Self.animations() <= before)
+  }
+
+  @Test
+  func aClosedWindowLetsGoOfWhatItShows() async throws {
+    let (root, _) = try folder()
+    let choice = Choice()
+    weak var shown: NSView?
+    do {
+      let window = try await open(CGSize(width: 900, height: 480), choice)
+      try await take("the loop", in: window) { choice.loop = loop(root, .answered) }
+      shown = window.contentView
+      #expect(shown != nil)
+      window.close()
+    }
+    for _ in 0..<50 where shown != nil { try await Task.sleep(for: .milliseconds(100)) }
+    #expect(shown == nil)
   }
 
   /// The threads of this process that wait for an AppKit animation.

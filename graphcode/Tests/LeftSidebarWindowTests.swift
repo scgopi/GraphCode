@@ -363,7 +363,7 @@ struct LeftSidebarWindowTests {
 
 /// The app's window style keeps the title hidden. In a window made here macOS 26 shows it again, and
 /// then it takes its room from the title row.
-private final class WindowWithoutATitle: NSWindow {
+private final class WindowWithoutATitle: ReleasingWindow {
   override var titleVisibility: NSWindow.TitleVisibility {
     get { super.titleVisibility }
     set { super.titleVisibility = .hidden }
