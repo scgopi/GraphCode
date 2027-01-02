@@ -1,50 +1,6 @@
 import ComposableArchitecture
 import GraphcodeKit
 import SwiftUI
-import UniformTypeIdentifiers
-
-/// The brief field, plus the pictures attached to it.
-///
-/// Every loop type has exactly one field that says what the loop is for — the starting
-/// note, the goal, the task, the first instruction — and it is the one an image belongs
-/// to. Wrapping it once is what keeps the drop target, the chips and the placeholder
-/// numbering from being written four times and drifting three ways.
-struct DraftBriefField: View {
-  @Bindable var store: StoreOf<ProjectFeature>
-  let placeholder: String
-  @Binding var text: String
-  var takesFocusRequest: Binding<Bool>?
-  var onTokenJump: (() -> Bool)?
-
-  @State private var isTargeted = false
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      DraftProseField(
-        placeholder: placeholder, text: $text, takesFocusRequest: takesFocusRequest,
-        onTokenJump: onTokenJump
-      )
-      .overlay {
-        if isTargeted {
-          RoundedRectangle(cornerRadius: 8)
-            .stroke(Theme.paneFocusTint, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
-        }
-      }
-      .onDrop(of: [.fileURL, .image], isTargeted: $isTargeted) { providers in
-        Task { @MainActor in
-          guard let payload = await DraftImageImport.payload(from: providers) else {
-            store.send(
-              .draftAttachment(.rejected("That isn't an image GraphCode can attach.")))
-            return
-          }
-          store.send(.draftAttachment(.imageArrived(payload)))
-        }
-        return true
-      }
-      DraftAttachmentStrip(store: store)
-    }
-  }
-}
 
 /// What is attached, under the field it is attached to: one chip per image, each
 /// carrying the placeholder that stands for it in the text so the two can be read

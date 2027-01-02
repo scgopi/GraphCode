@@ -23,16 +23,3 @@ extension EnvironmentValues {
     set { self[HandoverAccessKey.self] = newValue }
   }
 }
-
-/// The new-loop form is a sheet, over which only its own content can show another one.
-struct HandoverSheetInForm: ViewModifier {
-  @Environment(\.handoverAccess) private var handover
-
-  func body(content: Content) -> some View {
-    if let store = handover.store {
-      content.modifier(HandoverSheetHost(store: store, isInForm: true))
-    } else {
-      content
-    }
-  }
-}

@@ -132,7 +132,13 @@ extension ProjectFeature {
     _ state: inout State, backend: CLISessionBackendKind?, parentNodeID: UUID?,
     custodial: Bool = false, declaresEntry: Bool = false
   ) -> Effect<Action> {
+    if state.showingNewNodeForm, !state.draftAttachments.items.isEmpty {
+      DraftImageImport.discardAll(
+        projectPath: state.graph.project.path, nodeID: state.draftID)
+    }
     state.draftID = UUID()
+    state.isFormAside = false
+    state.draftDoneWhen = ""
     state.draftDeclaresEntry = declaresEntry
     state.draftLoopType = Self.rememberedLoopType
     state.draftTitle = ""

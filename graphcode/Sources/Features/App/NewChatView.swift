@@ -179,21 +179,9 @@ struct NewChatAgentMenu: View {
         Section("In a terminal") { ForEach(terminals, id: \.self) { item($0) } }
       }
     } label: {
-      HStack(spacing: 7) {
-        Image(systemName: Self.symbol(agent)).font(.nod(size: 12))
-        Text(agent.displayName).font(.nod(size: 13, weight: .semibold)).lineLimit(1)
-        Image(systemName: "chevron.down").font(.nod(size: 8, weight: .medium))
-          .foregroundStyle(NodStyle.muted)
-      }
-      .foregroundStyle(NodStyle.ink)
-      .padding(.horizontal, 10)
-      .frame(height: 28)
-      .contentShape(Rectangle())
+      AgentPill(agent: agent)
     }
-    .menuStyle(.button)
-    .menuIndicator(.hidden)
-    .buttonStyle(NodPickerFill(normal: NodTokens.Palette.surfaceControl, radius: 6))
-    .fixedSize()
+    .agentPillMenu()
     .accessibilityLabel("Who answers: \(agent.displayName)")
   }
 
@@ -201,12 +189,39 @@ struct NewChatAgentMenu: View {
     Toggle(
       isOn: Binding(get: { agent == self.agent }, set: { _ in onPick(agent) })
     ) {
-      Label(agent.displayName, systemImage: Self.symbol(agent))
+      Label(agent.displayName, systemImage: AgentPill.symbol(agent))
     }
+  }
+}
+
+/// Who answers, under a message box.
+struct AgentPill: View {
+  let agent: CLISessionBackendKind
+
+  var body: some View {
+    HStack(spacing: 7) {
+      Image(systemName: Self.symbol(agent)).font(.nod(size: 12))
+      Text(agent.displayName).font(.nod(size: 13, weight: .semibold)).lineLimit(1)
+      Image(systemName: "chevron.down").font(.nod(size: 8, weight: .medium))
+        .foregroundStyle(NodStyle.muted)
+    }
+    .foregroundStyle(NodStyle.ink)
+    .padding(.horizontal, 10)
+    .frame(height: 28)
+    .contentShape(Rectangle())
   }
 
   static func symbol(_ agent: CLISessionBackendKind) -> String {
     agent == .nod ? "bubble.left.and.bubble.right" : "apple.terminal"
+  }
+}
+
+extension View {
+  func agentPillMenu() -> some View {
+    menuStyle(.button)
+      .menuIndicator(.hidden)
+      .buttonStyle(NodPickerFill(normal: NodTokens.Palette.surfaceControl, radius: 6))
+      .fixedSize()
   }
 }
 

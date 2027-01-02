@@ -87,7 +87,8 @@ extension ProjectFeature {
   /// back as tokens, not baked in: the filled text is matched against the brief
   /// the template carried, and only a clean match rewinds to `{token}`.
   func templateDraftContext(_ state: inout State) -> TemplateSaveContext? {
-    let text = state.currentBriefText
+    let text =
+      state.draftLoopType == .goalBased ? state.goalSummary : state.currentBriefText
     guard
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         || state.draftLoopType == .composite

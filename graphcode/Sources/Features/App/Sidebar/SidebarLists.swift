@@ -72,7 +72,8 @@ struct CodeListView: View {
   @FocusState private var hasKeyboard: Bool
 
   private var opened: SidebarItem? {
-    switch AppSidebar.Place(store.state) {
+    if store.newLoopPath != nil { return .new }
+    return switch AppSidebar.Place(store.state) {
     case .folder(let path): .folder(path)
     case .loop(let id, let path): .loop(id, in: path)
     case .chat, .chats, nil: nil
@@ -88,7 +89,7 @@ struct CodeListView: View {
       ScrollView {
         LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
           SidebarCommandRow(
-            symbol: "plus", title: "New loop", keys: "⇧⌘N", look: look(.new, nil)
+            symbol: "plus", title: "New loop", keys: "⇧⌘N", look: look(.new, opened)
           ) { store.send(.sidebar(.newTapped)) }
           .id(SidebarItem.new)
           SidebarCommandRow(

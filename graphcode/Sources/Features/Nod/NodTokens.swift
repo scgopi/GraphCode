@@ -74,6 +74,8 @@ enum NodTokens {
     static let timed = Color(nodHex: 0xD9930F)
     static let turn = Color(nodHex: 0xE0608F)
     static let composite = Color(nodHex: 0x9F95F0)
+    static let chip = Color(nodHex: 0x1A1A1A)
+    static let chipChosen = Color(nodHex: 0x3A3A3A)
   }
 
   /// The sidebar on the left of the window.

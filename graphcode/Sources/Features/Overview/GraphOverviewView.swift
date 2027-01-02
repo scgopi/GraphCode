@@ -112,38 +112,14 @@ struct GraphOverviewView: View {
         .padding(.trailing, 20)
         .padding(.top, 18)
       }
-      .background { nodeFormHosts }
+      .background { templateSheetHosts }
   }
 
-  /// One host per open folder, all of them mounted for the life of this view.
-  ///
-  /// Two forms can be opened from here now — the global graph's, from the New Node
-  /// button, and any folder's, from a card's `+` handle — and which folder the second
-  /// one belongs to isn't known until the click. Mounting a host per folder rather than
-  /// inserting one when a form opens is what makes the sheet actually present: a
-  /// `.sheet` whose host arrives in the same update that flips its binding misses the
-  /// transition and shows nothing. Only one can be open at a time, so the rest are
-  /// `Color.clear` with a `false` binding.
-  private var nodeFormHosts: some View {
+  /// A card's menu can save a template, and the sheet for it needs a host that is there before
+  /// it opens, for each folder.
+  private var templateSheetHosts: some View {
     ForEach(store.scope(state: \.projects, action: \.projects), id: \.state.id) { projectStore in
-      NodeFormHost(store: projectStore)
-    }
-  }
-
-  /// Hosts one folder's node form. A separate view because the sheet binds to the
-  /// *project-scoped* store's `showingNewNodeForm`, and `@Bindable` needs a concrete
-  /// store to hold — the overview's own store is the whole app's.
-  private struct NodeFormHost: View {
-    @Bindable var store: StoreOf<ProjectFeature>
-
-    var body: some View {
-      Color.clear
-        .sheet(isPresented: $store.showingNewNodeForm) {
-          NodeDraftForm(store: store)
-        }
-        // Same host as the canvas has: the overview's card menus offer Save as
-        // Template too, and a sheet needs somewhere mounted to present from.
-        .modifier(TemplateSaveSheetHost(store: store))
+      Color.clear.modifier(TemplateSaveSheetHost(store: projectStore))
     }
   }
 

@@ -51,6 +51,8 @@ struct AppSidebar: Equatable {
     /// "New loop" or "New chat", as the tab says.
     case newTapped
     case newLoopTapped(in: String)
+    /// What was typed for a new loop goes to another folder.
+    case newLoopMoved(from: String, to: String)
     case folderToggled(String)
     case groupToggled(CodeList.Group)
     case loopToggled(UUID)
@@ -68,6 +70,10 @@ struct AppSidebar: Equatable {
 extension AppFeature.State {
   /// The tab of the sidebar on the left.
   var sidebarTab: SidebarTab { sidebar.tab }
+
+  /// The folder whose New loop page fills the window.
+  var newLoopPath: String? { projects.first(where: \.isFormOnScreen)?.id }
+  fileprivate var newLoopPaths: [String] { projects.filter(\.isFormOnScreen).map(\.id) }
 
   var waitingTabs: Set<SidebarTab> {
     Set(attentionItems.map { $0.projectPath == QuickChat.place ? .chats : .code })
@@ -89,6 +95,7 @@ where Base.State == AppFeature.State, Base.Action == AppFeature.Action {
     let before = AppSidebar.Place(state)
     let (tab, folds) = (state.sidebar.tab, state.sidebar.folds)
     let edges = edgesBefore(action, state)
+    let pages = state.newLoopPaths
 
     let own = ownShare(&state, action)
     let effect = base.reduce(into: &state, action: action)
@@ -96,6 +103,12 @@ where Base.State == AppFeature.State, Base.Action == AppFeature.Action {
     if let place = AppSidebar.Place(state), place != before {
       state.sidebar.tab = place.tab
       state.sidebar.last[place.tab] = place
+    }
+    let opened = state.newLoopPaths.first { !pages.contains($0) }
+    if opened != nil || leavesPage(action) || AppSidebar.Place(state) != before {
+      for path in state.newLoopPaths where path != opened {
+        state.projects[id: path]?.isFormAside = true
+      }
     }
     if let edges, let graph = state.projects[id: edges.path]?.graph {
       // Opens the parents of a loop that was just put under one. A loop and its edge arrive one
@@ -107,6 +120,16 @@ where Base.State == AppFeature.State, Base.Action == AppFeature.Action {
       memory.save(state.sidebar.tab, state.sidebar.folds)
     }
     return .merge(effect, own)
+  }
+
+  /// Opening what is already behind the page changes no place, and still leaves the page.
+  private func leavesPage(_ action: AppFeature.Action) -> Bool {
+    switch action {
+    case .projectHeaderTapped, .quickChatsTapped, .quickChatTapped, .newQuickChatTapped,
+      .projects(.element(_, .nodeTapped)):
+      true
+    default: false
+    }
   }
 
   private func restore(_ state: inout AppFeature.State) {
@@ -153,6 +176,15 @@ where Base.State == AppFeature.State, Base.Action == AppFeature.Action {
       return .concatenate(
         .send(.projectHeaderTapped(path)),
         .send(.projects(.element(id: path, action: .addNodeButtonTapped(parentBackend: nil)))))
+
+    case .newLoopMoved(let from, let to):
+      guard let draft = state.projects[id: from], draft.draftStaysReason == nil,
+        state.projects[id: to]?.isHostAway == false
+      else { return .none }
+      return .concatenate(
+        .send(.projects(.element(id: from, action: .cancelNewNodeForm))),
+        .send(.projectHeaderTapped(to)),
+        .send(.projects(.element(id: to, action: .draftArrived(draft)))))
 
     case .folderToggled(let path): state.sidebar.folds.folders.formSymmetricDifference([path])
     case .groupToggled(let group): state.sidebar.folds.groups.formSymmetricDifference([group])

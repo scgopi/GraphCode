@@ -2,15 +2,13 @@ import ComposableArchitecture
 import GraphcodeKit
 import SwiftUI
 
-/// The template chrome the New Node dialog grew: the applied-template strip at the
-/// top and the two-row footer at the bottom. In its own file because `NodeDraftForm`
-/// sits at swiftlint's type-body limit, the same reason `ProjectFeature`'s template
-/// verbs live beside it rather than inside it.
-extension NodeDraftForm {
-  /// The applied template, stated — the chip, the plain-words shape sentence, the
-  /// tokens still to fill. The dialog must never gain a shape silently.
+/// The applied template, stated: its name, the shape in plain words, and the tokens still to
+/// fill. The page must never gain a shape silently.
+struct AppliedTemplateStrip: View {
+  let store: StoreOf<ProjectFeature>
+
   @ViewBuilder
-  var appliedState: some View {
+  var body: some View {
     if let applied = store.templates.applied {
       VStack(alignment: .leading, spacing: 8) {
         HStack(spacing: 8) {
@@ -138,44 +136,17 @@ extension NodeDraftForm {
     guard parts.count > 1 else { return last }
     return parts.dropLast().joined(separator: ", ") + " and " + last
   }
+}
 
-  /// only things that fit.
-  var footer: some View {
-    VStack(alignment: .leading, spacing: 9) {
-      if let notice = store.templates.saveNotice { saveNoticeRow(notice) }
-      HStack(spacing: 12) {
-        Button("Cancel") { store.send(.cancelNewNodeForm) }
-          .buttonStyle(.plain)
-          .font(.system(size: 12.5))
-          .foregroundStyle(.white.opacity(0.7))
-        if hasBriefToSave {
-          Button("Save as template…") { store.send(.saveTemplateTapped) }
-            .buttonStyle(.plain)
-            .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(Color(red: 0.549, green: 0.773, blue: 1.0).opacity(0.9))
-            .help("Save this brief as a template you can start from next time")
-        }
-        Spacer(minLength: 8)
-        // `draft.isValid` already knows why the button is off. Saying it beats a
-        // disabled control with no explanation, which is the version people file bugs
-        // about — but it yields width to the button rather than squeezing it.
-        if let reason = disabledReason {
-          Text(reason)
-            .font(.system(size: 11.5))
-            .foregroundStyle(.white.opacity(0.62))
-            .lineLimit(1)
-            .truncationMode(.tail)
-        }
-        createButton
-      }
-    }
-  }
+/// The quiet line after a save: where the file went, the offer of the other location, and a
+/// dismiss.
+struct TemplateSavedLine: View {
+  let store: StoreOf<ProjectFeature>
+  let notice: ProjectFeature.TemplateSaveNotice
 
-  /// The quiet line after a save: where the file went, the offer of the other
-  /// location, and a dismiss. Full width, so nothing here has to truncate.
-  func saveNoticeRow(_ notice: ProjectFeature.TemplateSaveNotice) -> some View {
+  var body: some View {
     HStack(spacing: 6) {
-      Text(noticePath(notice))
+      Text("Saved to " + TemplateSavePath.display(of: notice.template))
         .font(.system(size: 10.5, design: .monospaced))
         .foregroundStyle(.white.opacity(0.55))
         .lineLimit(1)
@@ -202,18 +173,5 @@ extension NodeDraftForm {
     .padding(.vertical, 5)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
-  }
-
-  /// A prompt written is a template waiting to happen — the design's second save
-  /// entry point (the first being a loop's context menu, the third a composite's).
-  var hasBriefToSave: Bool {
-    !store.currentBriefText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      || store.draftLoopType == .composite
-  }
-
-  /// "~/.graphcode/templates/review-diff.md" or the project's own — the quiet
-  /// line states the path so the human knows where the file went.
-  func noticePath(_ notice: ProjectFeature.TemplateSaveNotice) -> String {
-    "Saved to " + TemplateSavePath.display(of: notice.template)
   }
 }

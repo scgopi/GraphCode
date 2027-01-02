@@ -6,18 +6,9 @@ import Testing
 
 @testable import graphcode
 
-private var isScreenLocked: Bool {
-  let session = CGSessionCopyCurrentDictionary() as? [String: Any]
-  return session?["CGSSessionScreenIsLocked"] as? Bool == true
-}
-
 /// What VoiceOver gets from the real sidebar, and what a drag over an open message does.
 @MainActor
-@Suite(
-  .serialized,
-  .enabled(
-    if: NSUserName() == "runner" || !isScreenLocked,
-    "The screen is locked: macOS then tells no program about its windows, so nothing is spoken."))
+@Suite(.serialized, .needsUnlockedScreen)
 struct SidebarSpokenTests {
   private struct Element {
     let label: String

@@ -275,7 +275,13 @@ struct AppView: View {
     // An open workspace comes first, and Quick Chats before the welcome fallback: both
     // are the app's own surfaces and neither needs a folder to exist, so "no projects
     // open yet" must not draw over something the human explicitly opened.
-    if let workspaceStore = store.scope(state: \.openLoop, action: \.openLoop) {
+    if let path = store.newLoopPath, let project = selectedProjectStore(path) {
+      NodeDraftForm(
+        store: project, folders: newLoopFolders,
+        move: { store.send(.sidebar(.newLoopMoved(from: path, to: $0))) }
+      )
+      .id(path)
+    } else if let workspaceStore = store.scope(state: \.openLoop, action: \.openLoop) {
       let project = store.projects[id: workspaceStore.projectPath]
       LoopWorkspaceView(
         store: workspaceStore, host: project?.host,
@@ -296,6 +302,13 @@ struct AppView: View {
     } else {
       ContentUnavailableView(
         "Select a folder", systemImage: "point.3.connected.trianglepath.dotted")
+    }
+  }
+
+  private var newLoopFolders: [NodeDraftForm.Folder] {
+    store.projects.filter { !$0.graph.isGlobal }.map {
+      NodeDraftForm.Folder(
+        path: $0.id, name: $0.graph.project.name, awayReason: $0.hostAwayReason)
     }
   }
 
