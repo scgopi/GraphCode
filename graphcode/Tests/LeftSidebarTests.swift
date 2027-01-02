@@ -25,7 +25,7 @@ struct LeftSidebarListTests {
 
   @Test func loopsStandUnderTheirParentsInTheOrderOfTheFolder() {
     let list = Bench.list(Bench.state())
-    #expect(list.graph?.name == "Graph")
+    #expect(list.graph?.name == "Overview")
     #expect(list.projects.map(\.name) == ["graphcode", "looping", "supacode"])
     #expect(
       list.projects[0].loops.suffix(5).map { "\($0.depth) \($0.title)" } == [
@@ -370,6 +370,14 @@ struct LeftSidebarTabTests {
     await empty.send(.sidebar(.tabTapped(.code)))
     #expect(empty.state.detailSelection == nil)
     #expect(empty.state.sidebarTab == .code)
+  }
+
+  @Test func theNewNamesKeepWhatIsSaved() {
+    #expect(SidebarTab.allCases.map(\.title) == ["Chats", "Graphs"])
+    #expect(SidebarTab.allCases.map(\.rawValue) == ["chats", "code"])
+    #expect(LoopGraph(scope: .global).project.name == "Graph")
+    #expect(LoopGraph(scope: .global).project.shownName == "Overview")
+    #expect(ProjectRef(path: "/tmp/Graph", name: "Graph").shownName == "Graph")
   }
 
   @Test func aStartOpensTheTabOfLastTime() async {

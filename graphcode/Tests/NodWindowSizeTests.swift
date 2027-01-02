@@ -30,7 +30,11 @@ struct NodWindowSizeTests {
     var body: some View {
       NavigationSplitView(columnVisibility: $columns) {
         List { Text("Notes") }
-          .modifier(SidebarToggle(columns: $columns))
+          .modifier(
+            SidebarTitleRow(columns: $columns) {
+              SidebarTabsPill(tab: .code, waiting: [.chats]) { _ in }
+            }
+          )
           .navigationSplitViewColumnWidth(sidebar)
       } detail: {
         LoopWorkspaceView(store: store, host: host, waitingLoops: waiting)
@@ -113,20 +117,23 @@ struct NodWindowSizeTests {
           columns: hidesSidebar ? .detailOnly : .all, waiting: waiting))
     let window = NodWindowSettlesTests.CountingWindow(contentViewController: controller)
     window.isReleasedWhenClosed = false
-    if isAlone {
-      window.styleMask = .borderless
-    } else {
-      window.styleMask.insert(.fullSizeContentView)
-      window.titlebarAppearsTransparent = true
-      // `.hiddenTitleBar` in the app. A title that is shown takes its room from the title row.
-      window.titleVisibility = .hidden
-    }
+    // Also with the loop alone: a window without a title bar cannot hold the loop's toolbar.
+    window.styleMask.insert(.fullSizeContentView)
+    window.titlebarAppearsTransparent = true
+    // `.hiddenTitleBar` in the app. A title that is shown takes its room from the title row.
+    window.titleVisibility = .hidden
     // The app is always dark. A Mac set to light draws a white title row, and no word shows on it.
     window.appearance = NSAppearance(named: .darkAqua)
     window.alphaValue = 0
     window.setFrame(NSRect(origin: .zero, size: size), display: false)
     window.orderBack(nil)
     let bench = Bench(window: window, view: controller.view, store: store)
+    try await bench.settle()
+    guard isAlone else { return bench }
+    // `size` is the loop's own here. How high its title row is depends on the macOS version.
+    let titleRow = window.frame.height - window.contentLayoutRect.height
+    window.setFrame(
+      NSRect(x: 0, y: 0, width: size.width, height: size.height + titleRow), display: false)
     try await bench.settle()
     return bench
   }
@@ -225,7 +232,7 @@ struct NodWindowSizeTests {
     if card == .outside || card == .missing { try await click("the notes", bench) }
     try save(bench, "card-\(card)-\(Int(size.width))")
 
-    #expect(bench.window.frame.size == size)
+    #expect(bench.window.contentLayoutRect.size == size)
     let scrolls = views(NSScrollView.self, in: bench.view)
     let box = try #require(scrolls.first { $0 is NodComposerTextView.ComposerScrollView })
     let boxFrame = box.convert(box.bounds, to: nil)
@@ -419,7 +426,7 @@ extension NodWindowSizeTests {
     bench.store.send(.side(.newChatOpened))
     try await bench.settle()
     try save(bench, "second-side-chat-\(width)")
-    #expect(bench.window.frame.size == size)
+    #expect(bench.window.contentLayoutRect.size == size)
     #expect(bench.store.layout.side.tabs.count == 2)
     let second = try #require(bench.store.layout.side.selectedTabID)
     #expect(
@@ -470,14 +477,17 @@ extension NodWindowSizeTests {
   enum Loop: CaseIterable { case nod, terminal }
 
   /// What does not fit in the title row goes into the » menu, the loop's name first of all.
+  /// Each window has five rows in three sizes, and GitHub's Mac once took 34 s for that.
   @Test(
+    .timeLimit(.minutes(3)),
     arguments: [
-      (640.0, "Notes"), (820, "Notes"), (1100, "Move every invoice from the old billing service"),
+      (640.0, "Notes"), (766, "SearchContents"), (820, "Notes"),
+      (1100, "Move every invoice from the old billing service"),
       (1500, "Move every invoice from the old billing service to the new one, and check each sum"),
     ], Loop.allCases)
   func theBarOverALoopStaysInTheTitleRow(_ window: (Double, String), _ loop: Loop) async throws {
     for hidesSidebar in [false, true] {
-      for waiting in [0, 12] {
+      for waiting in [0, 3, 12] {
         try await checkTheBar(
           TitleRowCase(loop: loop, hidesSidebar: hidesSidebar, waiting: waiting),
           width: window.0, title: window.1)
@@ -486,7 +496,7 @@ extension NodWindowSizeTests {
     // The least the sidebar can be. Ten more, as 820 and 1100 would leave exactly what one more
     // button needs, and macOS 26 then has a point less.
     try await checkTheBar(
-      TitleRowCase(loop: loop, hidesSidebar: false, sidebar: 200, waiting: 12),
+      TitleRowCase(loop: loop, hidesSidebar: false, sidebar: LeftSidebarStyle.least, waiting: 12),
       width: window.0 + 10, title: window.1)
   }
 
@@ -504,7 +514,8 @@ extension NodWindowSizeTests {
       LoopBarButton.shown(
         in: .init(
           hasSidePanel: loop == .nod, showsChat: loop == .nod, hasLoopPanel: loop == .terminal),
-        pane: width - (hidesSidebar ? 0 : sidebar)
+        pane: width - (hidesSidebar ? 0 : sidebar), leading: hidesSidebar ? 0 : sidebar,
+        waiting: waiting
       ).count
     }
   }
@@ -612,22 +623,24 @@ extension NodWindowSizeTests {
     // `LoopTopBarRoom` keeps free is the gap macOS needs, and the sidebar's buttons where
     // there are any.
     let next = row.waiting > 0 ? chip : first
-    var kept: CGFloat = row.hidesSidebar ? 46 : 0
+    let kept: CGFloat
     if #available(macOS 27.0, *) {
-      kept += 90
+      kept = 90
     } else {
-      kept += 130 + 8 * CGFloat(buttons.count) + (row.hidesSidebar ? 86 : 0)
+      kept = 130 + 8 * CGFloat(buttons.count) + (row.hidesSidebar ? 132 : 0)
     }
     if next.minX - bar.maxX > kept {
       problems.append("the bar leaves room unused")
     }
-    problems += try drawn(in: window, bar: bar, chip: chip, button: first)
+    let reach = row.hidesSidebar ? LoopTopBarRoom.overhang(leading: 0) : 0
+    if next.minX - bar.maxX < reach + 8 { problems.append("the last words touch what follows") }
+    problems += try drawn(in: window, bar: bar, reach: reach, chip: chip, button: first)
     return (problems, report.joined(separator: " | "))
   }
 
   /// An item's frame says nothing of words that are wider than it, so this looks at the pixels.
   private func drawn(
-    in window: NSWindow, bar: CGRect, chip: CGRect, button: CGRect
+    in window: NSWindow, bar: CGRect, reach: CGFloat, chip: CGRect, button: CGRect
   ) throws -> [String] {
     let picture = try picture(of: window)
     let scale = CGFloat(picture.pixelsWide) / window.frame.width
@@ -644,7 +657,7 @@ extension NodWindowSizeTests {
     }
     var found: [String] = []
     if !hasWords(bar.minX, bar.maxX) { found.append("the bar is empty") }
-    if hasWords(bar.maxX + 2, min(chip.minX, button.minX) - 2)
+    if hasWords(bar.maxX + reach + 2, min(chip.minX, button.minX) - 2)
       || hasWords(max(bar.maxX, chip.maxX) + 2, button.minX - 2)
     {
       found.append("words outside the bar")

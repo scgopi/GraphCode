@@ -149,6 +149,27 @@ enum LoopBarButton: String, CaseIterable, Identifiable {
       }
     }
   }
+
+  /// With the sidebar hidden its tabs are in this row too. Where the name would get too short for
+  /// them, up to two buttons go, about as wide as the tabs. They are in the menus.
+  static func shown(
+    in situation: Situation, pane: CGFloat, leading: CGFloat, waiting: Int
+  ) -> [LoopBarButton] {
+    var buttons = shown(in: situation, pane: pane)
+    guard LoopTopBarRoom.sharesRow(leading: leading) else { return buttons }
+    var spare = 2
+    for button in [restart, graph, splitDown, splitRight, sideChat] where spare > 0 {
+      guard
+        LoopTopBarRoom.left(
+          pane: pane, leading: leading, buttons: buttons.count, waiting: waiting)
+          < LoopTopBarRoom.least
+      else { break }
+      guard let place = buttons.firstIndex(of: button) else { continue }
+      buttons.remove(at: place)
+      spare -= 1
+    }
+    return buttons
+  }
 }
 
 /// How wide the bar's words may be. A title-row item that does not fit is not made smaller:
@@ -156,19 +177,36 @@ enum LoopBarButton: String, CaseIterable, Identifiable {
 enum LoopTopBarRoom {
   /// At 640 points macOS 26 has 103 left beside a chip of two digits and two buttons.
   static let least: CGFloat = if #available(macOS 27.0, *) { 110 } else { 96 }
-  /// The window's three buttons and the sidebar's one, when no sidebar is under them. Measured
-  /// on macOS 27 only; before it there is room for one more.
-  private static let windowButtons: CGFloat = if #available(macOS 27.0, *) { 176 } else { 216 }
+  /// The window's three buttons, the sidebar's tabs and its button, when no sidebar is under them.
+  /// Measured on macOS 27 only, with 10 to spare. Before it this is a careful guess.
+  private static let windowButtons: CGFloat = if #available(macOS 27.0, *) { 216 } else { 306 }
+  /// Before the bar's first word. macOS puts the bar right beside the sidebar or its button.
+  static func inset(leading: CGFloat, width: CGFloat) -> CGFloat {
+    sharesRow(leading: leading) ? (width >= 300 ? 25 : 8) : (width >= 200 ? 13 : 0)
+  }
+  /// Beside the hidden sidebar's tabs macOS 27 wants more free room than it uses, about 50. A
+  /// state may reach into it: only a wider item would put a button into the » menu.
+  static func overhang(leading: CGFloat) -> CGFloat {
+    if #available(macOS 27.0, *) { sharesRow(leading: leading) ? 36 : 0 } else { 0 }
+  }
   /// The ends of the row with the gaps between its parts, one button, and the chip without its
   /// digits. macOS 27 sets all of them closer together than macOS 26.
   private static let (edges, button, chip): (CGFloat, CGFloat, CGFloat) = {
     if #available(macOS 27.0, *) { (76, 40, 90) } else { (128, 46, 112) }
   }()
 
+  /// The sidebar is hidden, or on its way.
+  static func sharesRow(leading: CGFloat) -> Bool { leading < LeftSidebarStyle.least }
+
   static func width(pane: CGFloat, leading: CGFloat, buttons: Int, waiting: Int) -> CGFloat {
-    var taken = edges + CGFloat(buttons) * button + max(windowButtons - leading, 0)
+    max(left(pane: pane, leading: leading, buttons: buttons, waiting: waiting), least)
+  }
+
+  static func left(pane: CGFloat, leading: CGFloat, buttons: Int, waiting: Int) -> CGFloat {
+    var taken = edges + CGFloat(buttons) * button
+    if sharesRow(leading: leading) { taken += max(windowButtons - leading, 0) }
     if waiting > 0 { taken += chip + CGFloat(String(waiting).count) * 8 }
-    return max(pane - taken, least)
+    return pane - taken
   }
 }
 
@@ -180,6 +218,10 @@ enum LoopTopBarRoom {
 struct LoopTopBar: View {
   let content: LoopTopBarContent
   let width: CGFloat
+  /// Of `width`, what stays free before the first word.
+  var inset: CGFloat = 0
+  /// How far the last words may reach past `width`.
+  var overhang: CGFloat = 0
   /// Whether what the name opens is on screen.
   let isOpen: Bool
   let onName: () -> Void
@@ -194,12 +236,15 @@ struct LoopTopBar: View {
       row([.folderName, .stateWord, .progress])
       row([.folderName, .stateWord])
       row([.stateWord])
+      row([.stateWord], shortensName: true)
       row([])
     }
+    .padding(.leading, inset)
+    .frame(width: width + overhang, alignment: .leading)
     .frame(width: width, alignment: .leading)
   }
 
-  private func row(_ parts: Set<Part>) -> some View {
+  private func row(_ parts: Set<Part>, shortensName: Bool = false) -> some View {
     HStack(spacing: 8) {
       HStack(spacing: 6) {
         Image(systemName: content.isRemote ? "network" : "folder")
@@ -214,7 +259,8 @@ struct LoopTopBar: View {
         .font(.system(size: 9, weight: .semibold))
         .foregroundStyle(NodStyle.muted)
         .accessibilityHidden(true)
-      name
+      // Its ground, seen while it is open, reaches into the gaps.
+      name(isShort: shortensName).padding(.horizontal, -4)
       state(showsWord: parts.contains(.stateWord)).fixedSize()
       if let goal = content.goal, parts.contains(.stateWord) { Text(goal).fixedSize() }
       if parts.contains(.doing), let doing = content.doing {
@@ -240,13 +286,14 @@ struct LoopTopBar: View {
     .lineLimit(1)
   }
 
-  private var name: some View {
+  private func name(isShort: Bool) -> some View {
     Button(action: onName) {
       HStack(spacing: 5) {
         Text(content.title)
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(NodStyle.ink)
           .truncationMode(.tail)
+          .frame(minWidth: isShort ? 60 : nil, idealWidth: isShort ? 60 : nil, alignment: .leading)
         Image(systemName: isOpen ? "chevron.up" : "chevron.down")
           .font(.system(size: 8, weight: .semibold))
           .foregroundStyle(NodStyle.secondary)
@@ -269,6 +316,7 @@ struct LoopTopBar: View {
       Circle().fill(content.tone.dot).frame(width: 7, height: 7)
       if showsWord { Text(content.state).foregroundStyle(content.tone.ink) }
     }
+    .help(content.state)
     .accessibilityElement()
     .accessibilityLabel(content.state)
   }

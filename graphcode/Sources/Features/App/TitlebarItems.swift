@@ -74,29 +74,80 @@ struct TitleRowMiddle: ToolbarContent {
   }
 }
 
-/// The sidebar's bottom-left update banner — quiet standing news that a newer build is
-/// waiting, set by the silent launch check (`AppFeature.checkForUpdatesInBackground`).
+/// The sidebar's part of the title row: its tabs, and the button that hides it. Both stay when it
+/// is hidden.
 ///
-/// macOS adds its own button only beside another item of the sidebar, and there is none.
-struct SidebarToggle: ViewModifier {
+/// One item and not two: beside a hidden sidebar macOS keeps only the first, and moves the next
+/// into the » menu, where the sidebar could not be brought back from.
+struct SidebarTitleRow<Tabs: View>: ViewModifier {
   @Binding var columns: NavigationSplitViewVisibility
+  /// The tabs again, for the » menu.
+  var choices: [TitleRowMenuEntry.Choice] = []
+  @ViewBuilder let tabs: Tabs
 
   func body(content: Content) -> some View {
     content
       .toolbar(removing: .sidebarToggle)
       .toolbar {
-        ToolbarItem(placement: .primaryAction) {
-          Button {
-            withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
-          } label: {
-            Label("Sidebar", systemImage: "sidebar.left")
+        if #available(macOS 26.0, *) {
+          // To the sidebar's right edge. Without a sidebar it would push the loop's name away.
+          if columns != .detailOnly {
+            ToolbarSpacer(.flexible, placement: .primaryAction)
           }
-          .help(columns == .detailOnly ? "Show the sidebar" : "Hide the sidebar")
+          ToolbarItem(placement: .primaryAction) { both }.sharedBackgroundVisibility(.hidden)
+        } else {
+          ToolbarItem(placement: .primaryAction) { both }
         }
       }
   }
+
+  private var both: some View {
+    HStack(spacing: SidebarTabsPill.gap) {
+      tabs
+      SidebarToggleButton(isHidden: columns == .detailOnly, action: toggle)
+    }
+    .background {
+      TitleRowMenuEntry(
+        title: "Sidebar",
+        choices: choices + [
+          .init(
+            title: columns == .detailOnly ? "Show the sidebar" : "Hide the sidebar", action: toggle)
+        ])
+    }
+  }
+
+  private func toggle() {
+    withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+  }
 }
 
+private struct SidebarToggleButton: View {
+  let isHidden: Bool
+  let action: () -> Void
+
+  @State private var isHovering = false
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: "sidebar.left")
+        .font(.system(size: 15))
+        .foregroundStyle(NodStyle.ink)
+        .frame(width: SidebarTabsPill.size.height, height: SidebarTabsPill.size.height)
+        .background(Circle().fill(.white.opacity(isHovering ? 0.1 : 0)))
+        .contentShape(Circle())
+    }
+    .buttonStyle(.plain)
+    .focusable(false)
+    .modifier(TitleRowGlass())
+    .onHover { isHovering = $0 }
+    .help(isHidden ? "Show the sidebar" : "Hide the sidebar")
+    .accessibilityLabel(isHidden ? "Show the sidebar" : "Hide the sidebar")
+  }
+}
+
+/// The sidebar's bottom-left update banner — quiet standing news that a newer build is
+/// waiting, set by the silent launch check (`AppFeature.checkForUpdatesInBackground`).
+///
 /// Gray and not orange: an update is an offer, nothing waits for a person. A click opens the same
 /// offer as the menu's "Check for Updates".
 struct SidebarUpdateBanner: View {

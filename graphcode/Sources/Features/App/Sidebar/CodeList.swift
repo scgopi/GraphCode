@@ -3,7 +3,7 @@ import GraphcodeKit
 import IdentifiedCollections
 import SwiftUI
 
-/// What the tab Code shows, as values: the views draw these and compare them, so that one loop's
+/// What the tab Graphs shows, as values: the views draw these and compare them, so that one loop's
 /// change draws one row.
 struct CodeList: Equatable {
   enum Group: String, Codable, CaseIterable {
@@ -146,7 +146,7 @@ struct CodeList: Equatable {
     let isFolded = !graph.nodes.isEmpty && folds.folders.contains(project.id)
     let look = project.host.map { HostAppearance($0, path: project.id) }
     return Folder(
-      path: project.id, name: graph.project.name, isGraph: graph.isGlobal,
+      path: project.id, name: graph.project.shownName, isGraph: graph.isGlobal,
       glyph: look?.glyph ?? glyph(of: graph, path: project.id),
       tint: tint(look, project.host),
       tip: project.host?.summary(of: project.id), isFolded: isFolded,
@@ -165,7 +165,7 @@ struct CodeList: Equatable {
   }
 
   private static func glyph(of graph: LoopGraph, path: String) -> String {
-    if graph.isGlobal { return "point.3.connected.trianglepath.dotted" }
+    if graph.isGlobal { return "rectangle.3.group" }
     return RemoteProjectLocation.parse(projectPath: path) != nil ? "network" : "folder"
   }
 
@@ -325,6 +325,11 @@ struct SidebarChats: Equatable {
     (one.lastUsedAt ?? one.createdAt, one.createdAt)
       > (other.lastUsedAt ?? other.createdAt, other.createdAt)
   }
+}
+
+extension ProjectRef {
+  /// "Graph" is its name in the daemon and on the command line.
+  var shownName: String { path == LoopGraphScope.globalPath ? "Overview" : name }
 }
 
 /// A row of the sidebar that can be chosen.

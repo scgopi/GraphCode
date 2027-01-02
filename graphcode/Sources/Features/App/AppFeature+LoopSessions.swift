@@ -238,7 +238,7 @@ extension AppFeature {
       graph: graph,
       layout: layout,
       projectPath: projectPath,
-      projectName: graph.project.name)
+      projectName: graph.project.shownName)
     state.openLoop?.seenMailroomPostID =
       LoopWorkspaceRail.loadSeenMailroomPost(forProjectPath: projectPath)
     state.openLoop?.sidebar.load(projectPath: projectPath)

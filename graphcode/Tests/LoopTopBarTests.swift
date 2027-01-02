@@ -150,6 +150,23 @@ struct LoopTopBarTests {
   }
 
   @Test
+  func theTabsTakeThePlaceOfAtMostTwoButtons() {
+    let situation = LoopBarButton.Situation(hasLoopPanel: true)
+    for pane in stride(from: CGFloat(380), through: 1400, by: 20) {
+      let all = LoopBarButton.shown(in: situation, pane: pane)
+      let beside = LoopBarButton.shown(
+        in: situation, pane: pane, leading: LeftSidebarStyle.least, waiting: 12)
+      let hidden = LoopBarButton.shown(in: situation, pane: pane, leading: 0, waiting: 12)
+      #expect(beside == all, "the sidebar has its own room, at \(pane)")
+      #expect(all.count - hidden.count <= 2)
+      #expect(hidden.suffix(2) == [.newTab, .loopPanel])
+    }
+    #expect(
+      LoopBarButton.shown(in: situation, pane: 1400, leading: 0, waiting: 12)
+        == LoopBarButton.shown(in: situation, pane: 1400))
+  }
+
+  @Test
   func aLoopThatIsOverCannotBeRestarted() {
     let over = LoopBarButton.Situation(isResolved: true)
     #expect(!LoopBarButton.shown(in: over, pane: 1200).contains(.restart))
@@ -163,18 +180,22 @@ struct LoopTopBarTests {
   }
 
   /// The words take what is left, and never so much that something has to go into the » menu.
-  @Test(arguments: [0, 3, 12], [CGFloat(0), 248])
+  @Test(arguments: [0, 3, 12], [CGFloat(0), LeftSidebarStyle.least, 248])
   func theWordsLeaveRoomForEverythingBesideThem(_ waiting: Int, _ leading: CGFloat) {
     let situation = LoopBarButton.Situation(hasLoopPanel: true)
     var last: CGFloat = 0
+    var lastButtons = 0
     for pane in stride(from: CGFloat(380), through: 2400, by: 10) {
-      let buttons = LoopBarButton.shown(in: situation, pane: pane).count
+      let buttons = LoopBarButton.shown(
+        in: situation, pane: pane, leading: leading, waiting: waiting
+      ).count
       let width = LoopTopBarRoom.width(
         pane: pane, leading: leading, buttons: buttons, waiting: waiting)
-      let beside = CGFloat(buttons) * 36 + (waiting > 0 ? 100 : 0) + (leading > 0 ? 0 : 180)
+      let beside = CGFloat(buttons) * 36 + (waiting > 0 ? 100 : 0) + (leading > 0 ? 0 : 270)
       #expect(width == LoopTopBarRoom.least || width + beside <= pane, "at \(pane)")
-      if pane > 900 { #expect(width >= last, "at \(pane)") }
-      last = width
+      // A button that comes back beside the tabs takes its room from the words.
+      if pane > 900, buttons == lastButtons { #expect(width >= last, "at \(pane)") }
+      (last, lastButtons) = (width, buttons)
     }
   }
 }

@@ -3,7 +3,8 @@ import GraphcodeKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The left pane: two tabs, Chats and Code, over one workspace.
+/// The left pane: the list of the tab that is open, Chats or Graphs, over one workspace. The tabs
+/// themselves are in the title row, see `SidebarTitleRow`.
 ///
 /// A scrolled stack of rows and not a `List`: a `List` opens whatever the arrow keys pass, and
 /// its rows cannot have the design's sizes.
@@ -20,21 +21,18 @@ struct AppSidebarView: View {
   @State private var isNarrow = false
 
   var body: some View {
-    VStack(spacing: 8) {
-      SidebarTabsView(
-        tab: store.sidebar.tab, waiting: store.state.waitingTabs
-      ) { store.send(.sidebar(.tabTapped($0))) }
-      // Both stay, so that each keeps its place in the list.
-      ZStack {
-        tab(.chats) { ChatListView(store: store, isNarrow: isNarrow) }
-        tab(.code) {
-          CodeListView(
-            store: store, offersCodespaces: offersCodespaces, isNarrow: isNarrow,
-            deleteLoops: { deletingLoopsOf = store.projects[id: $0] },
-            deleteFolder: { deletingFolder = store.projects[id: $0] })
-        }
+    // Both stay, so that each keeps its place in the list.
+    ZStack {
+      tab(.chats) { ChatListView(store: store, isNarrow: isNarrow) }
+      tab(.code) {
+        CodeListView(
+          store: store, offersCodespaces: offersCodespaces, isNarrow: isNarrow,
+          deleteLoops: { deletingLoopsOf = store.projects[id: $0] },
+          deleteFolder: { deletingFolder = store.projects[id: $0] })
       }
     }
+    // A list that touches the title row is drawn under it, with a blur of the system's own.
+    .padding(.top, 1)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .onGeometryChange(for: Bool.self) {
       $0.size.width < LeftSidebarStyle.narrowBelow
