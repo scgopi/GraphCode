@@ -104,7 +104,11 @@ struct SidebarTitleRow<Tabs: View>: ViewModifier {
   private var both: some View {
     HStack(spacing: SidebarTabsPill.gap) {
       tabs
-      SidebarToggleButton(isHidden: columns == .detailOnly, action: toggle)
+      if TitleRowProbe.variant == "systemButton" {
+        ProbeButton(action: toggle).frame(width: 28, height: 28)
+      } else {
+        SidebarToggleButton(isHidden: columns == .detailOnly, action: toggle)
+      }
     }
     .background {
       TitleRowMenuEntry(
@@ -179,4 +183,25 @@ struct SidebarUpdateBanner: View {
     .focusable(false)
     .help("Install version \(version)")
   }
+}
+
+private struct ProbeButton: NSViewRepresentable {
+  let action: () -> Void
+
+  final class Target: NSObject {
+    var action: () -> Void = {}
+    @objc func press() { action() }
+  }
+
+  func makeCoordinator() -> Target { Target() }
+
+  func makeNSView(context: Context) -> NSButton {
+    let image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: nil) ?? NSImage()
+    let button = NSButton(
+      image: image, target: context.coordinator, action: #selector(Target.press))
+    button.isBordered = false
+    return button
+  }
+
+  func updateNSView(_ view: NSButton, context: Context) { context.coordinator.action = action }
 }

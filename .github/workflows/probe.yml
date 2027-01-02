@@ -30,7 +30,7 @@ jobs:
               -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO "$@" > probe.log 2>&1 || true
             grep -aE "PROBE|Test run with|recorded an issue|in the » menu|passed after|failed after|title row, width" probe.log
           }
-          run "-only-testing:graphcodeTests/LeftSidebarWindowTests/whatLosesTheFirstClick(_:_:)"
+          run "-only-testing:graphcodeTests/LeftSidebarWindowTests/whichPartIsBuiltAnew(_:)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

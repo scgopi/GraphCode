@@ -547,6 +547,70 @@ extension LeftSidebarWindowTests {
         + ClickLog.lines.joined(separator: " | "))
   }
 
+  @Test(arguments: [
+    "asIs", "noBar", "noSpacer", "buttonsOnly", "oneItem", "nameOnly", "plainName", "withIDs",
+    "systemButton", "asIs",
+  ])
+  func whichPartIsBuiltAnew(_ variant: String) async throws {
+    ClickLog.watch()
+    TitleRowProbe.variant = variant
+    defer { TitleRowProbe.variant = "asIs" }
+    let other = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    other.isReleasedWhenClosed = false
+    other.orderBack(nil)
+    defer { other.close() }
+    var state = Bench.state()
+    state.openLoop = firstClickLoop(isChat: true)
+    let window = try await open(state, CGSize(width: 1000, height: 700))
+    defer {
+      window.close()
+      window.contentViewController = nil
+    }
+    let split = try #require(splitView(in: window.contentView))
+    let pane = try #require((split.delegate as? NSSplitViewController)?.splitViewItems.first)
+    func kept(_ old: [NSToolbarItem]) -> String {
+      let now = window.toolbar?.items ?? []
+      let same = old.filter { item in now.contains { $0 === item } }.count
+      return "\(same) of \(old.count)"
+    }
+    func items() -> [NSToolbarItem] { window.toolbar?.items ?? [] }
+    var report: [String] = []
+    let first = items()
+    try await settle(window)
+    report.append("quiet keeps \(kept(first))")
+    let second = items()
+    other.makeKey()
+    try await settle(window)
+    report.append("not key keeps \(kept(second))")
+    let third = items()
+    window.makeKey()
+    try await settle(window)
+    report.append("key keeps \(kept(third))")
+    for round in 1...2 {
+      other.makeKey()
+      try await settle(window)
+      let before = pane.isCollapsed
+      let item = try sidebarItem(in: window)
+      let place = CGPoint(x: item.bounds.width * Self.toggle, y: item.bounds.midY)
+      let point = item.convert(place, to: nil)
+      window.makeKey()
+      func event(_ kind: NSEvent.EventType) throws -> NSEvent {
+        try #require(
+          NSEvent.mouseEvent(
+            with: kind, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+      }
+      NSApp.postEvent(try event(.leftMouseUp), atStart: false)
+      window.sendEvent(try event(.leftMouseDown))
+      try await settle(window)
+      report.append("click \(round) \(pane.isCollapsed != before ? "ARRIVED" : "LOST")")
+    }
+    print("PROBE2 \(variant) active \(NSApp.isActive): \(report.joined(separator: ", "))")
+  }
+
   private func firstClickLoop(isChat: Bool) -> LoopWorkspaceFeature.State {
     var node = Bench.loop("SearchContents", .running, hours: 1)
     if isChat {

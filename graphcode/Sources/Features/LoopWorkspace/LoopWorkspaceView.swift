@@ -26,7 +26,9 @@ struct LoopWorkspaceView: View {
   /// switched on in Settings should appear without a relaunch, and `SettingsModel` is
   /// `@Observable`, so reading it here re-renders on the same pass the toggle does.
   private var mailroomEnabled: Bool { SettingsModel.shared.settings.mailroomEnabled }
-  var body: some View {
+  var body: some View { withBar(everything) }
+
+  private var everything: some View {
     HStack(spacing: 0) {
       if !sideCoversChat { workspace }
       if showsSidePanel {
@@ -77,7 +79,6 @@ struct LoopWorkspaceView: View {
     // window's titlebar layer and is simply never seen — a plain red rectangle put
     // there is as invisible as this header was. A toolbar item is the supported way
     // into that band, and it puts the loop's name level with the window controls.
-    .toolbar { barToolbar }
   }
 
   private func rail(width: CGFloat) -> some View {
@@ -275,7 +276,54 @@ struct LoopWorkspaceView: View {
   }
 }
 
+enum TitleRowProbe { nonisolated(unsafe) static var variant = "asIs" }
+
 extension LoopWorkspaceView {
+  @ViewBuilder
+  private func withBar(_ view: some View) -> some View {
+    if #available(macOS 26.0, *) {
+      switch TitleRowProbe.variant {
+      case "noBar": view
+      case "noSpacer":
+        view.toolbar {
+          ToolbarItem(placement: .navigation) { topBar }.sharedBackgroundVisibility(.hidden)
+          ToolbarItemGroup(placement: .primaryAction) { ForEach(barButtons) { barButton($0) } }
+        }
+      case "buttonsOnly":
+        view.toolbar {
+          ToolbarItemGroup(placement: .primaryAction) { ForEach(barButtons) { barButton($0) } }
+        }
+      case "oneItem":
+        view.toolbar {
+          ToolbarItem(placement: .navigation) { topBar }.sharedBackgroundVisibility(.hidden)
+          ToolbarSpacer(.flexible, placement: .primaryAction)
+          ToolbarItem(placement: .primaryAction) {
+            HStack(spacing: 0) { ForEach(barButtons) { barButton($0) } }
+          }
+        }
+      case "nameOnly":
+        view.toolbar {
+          ToolbarItem(placement: .navigation) { topBar }.sharedBackgroundVisibility(.hidden)
+        }
+      case "plainName":
+        view.toolbar {
+          ToolbarItem(placement: .navigation) { Text("Name") }.sharedBackgroundVisibility(.hidden)
+        }
+      case "withIDs":
+        view.toolbar(id: "loop") {
+          ToolbarItem(id: "name", placement: .navigation) { topBar }
+            .sharedBackgroundVisibility(.hidden)
+          ToolbarItem(id: "buttons", placement: .primaryAction) {
+            HStack(spacing: 0) { ForEach(barButtons) { barButton($0) } }
+          }
+        }
+      default: view.toolbar { barToolbar }
+      }
+    } else {
+      view.toolbar { barToolbar }
+    }
+  }
+
   private var needsYou: some View { NeedsYouChip(count: waitingLoops, action: onReview) }
 
   private var topBar: some View {
