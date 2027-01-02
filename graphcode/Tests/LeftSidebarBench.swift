@@ -13,11 +13,20 @@ enum LeftSidebarBench {
   /// The list reads the clock itself.
   nonisolated static let now = Date()
 
+  private static let types: [String: LoopType] = [
+    "StatusAgnosticSend": .sketch, "NodeClipboard": .sketch, "AntigravitySupport": .sketch,
+    "UsageTelemetry": .sketch, "NodChatImprovements (2)": .sketch, "RestartResume": .timeBased,
+    "Release": .goalBased, "UsageCounts": .goalBased, "NodPerf": .goalBased,
+    "NodMerge": .goalBased, "NodAutoAccuracy": .goalBased, "NodNeon": .goalBased,
+    "NodAsksLess": .goalBased, "NodTidyTests": .goalBased, "OneTopBar": .goalBased,
+    "LinuxAgyFlake": .goalBased, "SidebarMail": .goalBased, "Deploy": .composite,
+  ]
+
   static func loop(
     _ title: String, _ state: LoopState = .idle, hours: Double, asks: Bool = false
   ) -> LoopNode {
     var node = LoopNode(
-      title: title, loopType: .turnBased, state: asks ? .running : state,
+      title: title, loopType: types[title] ?? .turnBased, state: asks ? .running : state,
       createdAt: now.addingTimeInterval(-hours * 3600))
     if state == .running || asks {
       node.presence = PresenceReading(

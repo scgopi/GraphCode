@@ -178,6 +178,15 @@ struct SidebarCommandRow: View {
   }
 }
 
+/// The type of a loop or a chat. A round dot at the other end of the row is its state.
+struct LoopTypeSquare: View {
+  let type: LoopType
+
+  var body: some View {
+    RoundedRectangle(cornerRadius: 2.5).fill(type.square).frame(width: 8, height: 8)
+  }
+}
+
 struct SidebarRowSymbol: View {
   let symbol: String
   var tint = NodStyle.secondary
@@ -256,8 +265,8 @@ struct CodeFolderRow: View, Equatable {
           .fixedSize()
       }
       if folder.needsYou {
-        SidebarDot(tone: .attention)
         NeedsYouWords(isNarrow: look.isNarrow)
+        SidebarDot(tone: .attention)
       } else if let note = folder.note(isNarrow: look.isNarrow) {
         Text(note).font(LeftSidebarStyle.small).foregroundStyle(LeftSidebarStyle.Colors.quiet)
           .fixedSize()
@@ -335,8 +344,8 @@ struct CodeLoopRow: View, Equatable {
   private func toggle() { store.send(.sidebar(.loopToggled(loop.id))) }
 
   var body: some View {
-    HStack(spacing: 10) {
-      SidebarDot(tone: loop.tone)
+    HStack(spacing: 9) {
+      LoopTypeSquare(type: loop.type)
       Text(loop.title).frame(maxWidth: .infinity, alignment: .leading)
       if let watching = loop.watching {
         Image(systemName: MailroomWatchPresentation.symbolName)
@@ -347,14 +356,20 @@ struct CodeLoopRow: View, Equatable {
       switch loop.ending {
       case .needsYou: NeedsYouWords(isNarrow: look.isNarrow)
       case .word(let words), .age(let words):
-        Text(words).font(LeftSidebarStyle.small)
-          .foregroundStyle(LeftSidebarStyle.Colors.quiet)
-          .monospacedDigit()
-          .fixedSize()
+        if !look.isNarrow {
+          Text(words).font(LeftSidebarStyle.small)
+            .foregroundStyle(LeftSidebarStyle.Colors.quiet)
+            .monospacedDigit()
+            .fixedSize()
+        }
       }
-      if loop.hasChildren { FoldArrow(isFolded: loop.isFolded, toggle: toggle) }
+      SidebarDot(tone: loop.tone)
+      ZStack {
+        if loop.hasChildren { FoldArrow(isFolded: loop.isFolded, toggle: toggle) }
+      }
+      .frame(width: 12)
     }
-    .padding(.leading, 5 + CGFloat(loop.depth) * LeftSidebarStyle.indent)
+    .padding(.leading, 4 + CGFloat(loop.depth) * LeftSidebarStyle.indent)
     .sidebarRow(look, isHovering: isHovering, height: LeftSidebarStyle.loop)
     .sidebarDropMark(drop)
     .help(loop.tip)
@@ -395,7 +410,8 @@ struct ChatRow: View, Equatable {
   private func open() { store.send(.quickChatTapped(chat.id)) }
 
   var body: some View {
-    HStack(spacing: 8) {
+    HStack(spacing: 9) {
+      LoopTypeSquare(type: chat.type)
       Text(chat.title).frame(maxWidth: .infinity, alignment: .leading)
       if let agent = chat.terminalAgent {
         Image(systemName: "apple.terminal")
@@ -417,14 +433,15 @@ struct ChatRow: View, Equatable {
       }
       if chat.needsYou {
         HStack(spacing: 7) {
-          SidebarDot(tone: .attention)
           NeedsYouWords(isNarrow: look.isNarrow)
+          SidebarDot(tone: .attention)
         }
       } else if chat.isWriting {
-        SidebarDot(tone: .working).help("Writing an answer")
+        SidebarDot(tone: .working)
       }
     }
     .sidebarRow(look, isHovering: isHovering)
+    .help(chat.tip)
     .onHover { isHovering = $0 }
     .onTapGesture(perform: open)
     .sidebarSpoken(chat.spoken, isOpen: look.isOpen, open: open)

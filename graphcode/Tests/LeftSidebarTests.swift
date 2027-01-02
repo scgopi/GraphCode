@@ -63,7 +63,8 @@ struct LeftSidebarListTests {
     let row = try only(Bench.loop("A", hours: 2, asks: true))
     #expect(row.tone == .attention)
     #expect(row.ending == .needsYou)
-    #expect(row.spoken == "A, Needs you")
+    #expect(row.spoken == "A, \(row.type.displayName), Needs you")
+    #expect(row.tip.contains("needs you"))
   }
 
   @Test func aLoopThatWaitsItsTurnAsksNothingAndAStuckOneDoes() throws {
@@ -103,6 +104,18 @@ struct LeftSidebarListTests {
     #expect(list.projects[0].loops.isEmpty)
     #expect(list.projects[1].loopCount == 2)
     #expect(!list.projects[1].needsYou)
+  }
+
+  @Test func eachTypeHasASquareOfItsOwnAndIsSaidByName() throws {
+    #expect(Set(LoopType.allCases.map(\.square)).count == LoopType.allCases.count)
+    for type in LoopType.allCases {
+      var node = Bench.loop("A", hours: 2)
+      node.loopType = type
+      let row = try only(node)
+      #expect(row.type == type)
+      #expect(row.spoken.hasPrefix("A, \(type.displayName), "))
+      #expect(row.tip.contains(type.displayName))
+    }
   }
 
   @Test func aLoopThatReadsTheMailroomHasTheEnvelope() throws {

@@ -48,6 +48,18 @@ extension LoopType {
     }
   }
 
+  /// The fill of the small square in a list and in the choice of a type. A little lighter than
+  /// `accent`, because it is only 8 points wide.
+  var square: Color {
+    switch self {
+    case .sketch: NodTokens.LoopTypes.main
+    case .goalBased: NodTokens.LoopTypes.goal
+    case .timeBased: NodTokens.LoopTypes.timed
+    case .turnBased: NodTokens.LoopTypes.turn
+    case .composite: NodTokens.LoopTypes.composite
+    }
+  }
+
   /// What the kind is called on a card, a row, or anywhere else a graph is being read.
   ///
   /// One word, because it shares a meta row with a branch name, a backend, and an

@@ -76,11 +76,12 @@ struct CodeList: Equatable {
 
     var tip: String {
       let started = startedAt.formatted(date: .abbreviated, time: .shortened)
-      return "\(title)\n\(type.displayName), \(state.lowercased())\nStarted \(started)"
+      let asks = ending == .needsYou ? ", needs you" : ""
+      return "\(title)\n\(type.displayName), \(state.lowercased())\(asks)\nStarted \(started)"
     }
 
     var spoken: String {
-      var parts = [title]
+      var parts = [title, type.displayName]
       switch ending {
       case .needsYou: parts.append(CodeList.needsYou)
       case .word(let word): parts.append(word)
@@ -266,6 +267,7 @@ struct ChatList: Equatable {
   struct Chat: Equatable, Identifiable {
     let id: UUID
     let title: String
+    let type = LoopType.sketch
     /// Nothing for a Nod chat.
     let terminalAgent: String?
     let isPinned: Bool
@@ -281,10 +283,17 @@ struct ChatList: Equatable {
       needsYou = chat.needsYou
     }
 
+    private var state: String? { needsYou ? "needs you" : isWriting ? "writing an answer" : nil }
+
+    var tip: String {
+      let kind = [type.displayName, state].compactMap { $0 }.joined(separator: ", ")
+      return "\(title)\n\(kind)"
+    }
+
     var spoken: String {
       [
-        title, terminalAgent.map { "in a terminal, \($0)" }, isPinned ? "pinned" : nil,
-        needsYou ? "needs you" : isWriting ? "writing an answer" : nil,
+        title, type.displayName, terminalAgent.map { "in a terminal, \($0)" },
+        isPinned ? "pinned" : nil, state,
       ].compactMap { $0 }.joined(separator: ", ")
     }
   }
