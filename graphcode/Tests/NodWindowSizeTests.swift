@@ -483,10 +483,11 @@ extension NodWindowSizeTests {
           width: window.0, title: window.1)
       }
     }
-    // The least the sidebar can be.
+    // The least the sidebar can be. Ten more, as 820 and 1100 would leave exactly what one more
+    // button needs, and macOS 26 then has a point less.
     try await checkTheBar(
       TitleRowCase(loop: loop, hidesSidebar: false, sidebar: 200, waiting: 12),
-      width: window.0, title: window.1)
+      width: window.0 + 10, title: window.1)
   }
 
   private struct TitleRowCase {
