@@ -12,6 +12,7 @@ assert s.count(a)==1
 open(p,'w').write(s.replace(a,a+'      if entry != nil { return }\n'))
 P
 fi
+if [[ $name == beta3-freed ]]; then python3 "$probe/free.py"; fi
 git diff --stat
 rm -f .build/xcode/Build/Products/*.xctestrun
 mise exec -- tuist install

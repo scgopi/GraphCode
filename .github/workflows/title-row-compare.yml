@@ -25,21 +25,22 @@ jobs:
       - uses: ./.github/actions/macos-swift-cache
         id: swift-cache
       - uses: ./.github/actions/macos-third-party
-      - name: Build three
+      - name: Build four
         run: |
           bash "$RUNNER_TEMP/probe/build.sh" beta2 0.1.96-beta2
           bash "$RUNNER_TEMP/probe/build.sh" beta3 ec2a55dc2
           bash "$RUNNER_TEMP/probe/build.sh" beta3-noentry ec2a55dc2
+          bash "$RUNNER_TEMP/probe/build.sh" beta3-freed ec2a55dc2
       - name: Only the title row, in turn
         run: |
           for round in 1 2 3; do
             for name in beta2 beta3 beta3-noentry; do
-              bash "$RUNNER_TEMP/probe/measure.sh" "$round" "$name" NodWindowSizeTests/theBarOverALoopStaysInTheTitleRow
+              bash "$RUNNER_TEMP/probe/measure.sh" "$round" "$name" "NodWindowSizeTests/theBarOverALoopStaysInTheTitleRow(_:_:)"
             done
           done
       - name: After the other window tests, in one process
         run: |
-          for name in beta2 beta3; do
+          for name in beta3 beta2 beta3-freed; do
             bash "$RUNNER_TEMP/probe/measure.sh" aged "$name" NodWindowSizeTests
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
