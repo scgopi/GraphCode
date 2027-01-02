@@ -122,11 +122,30 @@ struct SidebarMailList: View {
   let openMessage: Int?
   let jumps: Int
 
-  @State private var top: String?
   @State private var isAtTop = true
+  @State private var reading = SidebarReading()
 
   var body: some View {
-    ScrollView {
+    ScrollViewReader { scroll in
+      list.onAppear { reading.bringBack = { scroll.scrollTo($0, anchor: .top) } }
+        .onChange(of: newest) { _, _ in
+          if isAtTop, openMessage == nil, let first = rows.first {
+            scroll.scrollTo(first.id, anchor: .top)
+          }
+        }
+        .onChange(of: jumps, initial: true) { _, jumps in
+          guard jumps > 0, let openMessage else { return }
+          reading.startAnew()
+          scroll.scrollTo(SidebarMailRow.id(of: openMessage), anchor: .top)
+        }
+    }
+  }
+
+  private var list: some View {
+    let newest = newest
+    reading.followsNew = isAtTop && openMessage == nil
+    reading.openMessage = openMessage.map(SidebarMailRow.id(of:))
+    return ScrollView {
       LazyVStack(alignment: .leading, spacing: 0) {
         ForEach(rows) { row in
           switch row {
@@ -139,26 +158,26 @@ struct SidebarMailList: View {
           case .message(let message):
             SidebarMessageRow(
               message: message, context: context, isNew: context.isNew(message),
-              isOpen: message.id == openMessage)
+              isOpen: message.id == openMessage
+            )
+            .onGeometryChange(for: SidebarReading.Place.self) {
+              SidebarReading.Place(top: $0.frame(in: .scrollView).minY, newest: newest)
+            } action: {
+              reading.row(row.id, isAt: $0)
+            }
+            .onDisappear { reading.rowLeft(row.id) }
           }
         }
       }
-      .scrollTargetLayout()
       .padding(.horizontal, SidebarStyle.inset)
       .padding(.bottom, 8)
+      .background(SidebarReadingAnchor(reading: reading))
     }
-    .scrollPosition(id: $top, anchor: .top)
+    .onScrollPhaseChange { _, phase in reading.isScrolling = phase != .idle }
     .onScrollGeometryChange(for: Bool.self) {
       $0.contentOffset.y + $0.contentInsets.top <= 4
     } action: { _, atTop in
       isAtTop = atTop
-    }
-    .onChange(of: newest) { _, _ in
-      if isAtTop, openMessage == nil { top = rows.first?.id }
-    }
-    .onChange(of: jumps, initial: true) { _, jumps in
-      guard jumps > 0, let openMessage else { return }
-      top = SidebarMailRow.id(of: openMessage)
     }
   }
 
