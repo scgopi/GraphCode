@@ -13,6 +13,8 @@ struct LoopWorkspaceView: View {
   var heldRequests = 0
   /// How many loops the chip in the middle of the title row names. The bar leaves room for it.
   var waitingLoops = 0
+  /// Opens the loop that waits longest.
+  var onReview: () -> Void = {}
 
   /// What the loop bar's elapsed label is measured against — the window's one 30s tick,
   /// the same one the canvases' cards use. See `CanvasClock`.
@@ -260,8 +262,15 @@ struct LoopWorkspaceView: View {
       ToolbarItem(placement: .navigation) { topBar }
         .sharedBackgroundVisibility(.hidden)
       ToolbarSpacer(.flexible, placement: .primaryAction)
+      if waitingLoops > 0 {
+        ToolbarItem(placement: .primaryAction) { needsYou }
+          .sharedBackgroundVisibility(.hidden)
+        // A small gap: close to the buttons, and not one of them.
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+      }
     } else {
       ToolbarItem(placement: .navigation) { topBar }
+      if waitingLoops > 0 { ToolbarItem(placement: .primaryAction) { needsYou } }
     }
     ToolbarItemGroup(placement: .primaryAction) {
       ForEach(barButtons) { barButton($0) }
@@ -270,6 +279,8 @@ struct LoopWorkspaceView: View {
 }
 
 extension LoopWorkspaceView {
+  private var needsYou: some View { NeedsYouChip(count: waitingLoops, action: onReview) }
+
   private var topBar: some View {
     LoopTopBar(
       content: LoopTopBarContent(

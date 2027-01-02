@@ -155,7 +155,7 @@ enum LoopTopBarRoom {
   private static let windowButtons: CGFloat = 216
   /// What one takes on macOS 26, its share of the glass around it with it.
   private static let button: CGFloat = 46
-  /// The ends of the row, the gaps between its parts, and the item in its middle when empty.
+  /// The ends of the row, the gaps between its parts, and the empty item in its middle.
   private static let edges: CGFloat = 128
 
   static func width(pane: CGFloat, leading: CGFloat, buttons: Int, waiting: Int) -> CGFloat {
