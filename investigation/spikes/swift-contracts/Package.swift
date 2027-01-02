@@ -36,6 +36,7 @@ let package = Package(
         "Domain",
         "IPC",
         "Platform",
+        "FirstMessage.swift",
         "QuickChatStore.swift",
         "SupportDirectory.swift",
       ]),

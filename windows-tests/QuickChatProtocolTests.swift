@@ -87,17 +87,28 @@ struct QuickChatProtocolTests {
   }
 
   @Test
-  func corruptStoreIsNotTreatedAsEmptyForMutation() throws {
+  func aCorruptStoreIsPutAsideAndNeverWrittenOver() throws {
     let directory = URL(fileURLWithPath: "quick-chat-corrupt-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: directory) }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    try Data("{not-json".utf8).write(to: directory.appendingPathComponent("quick-chats.json"))
+    let damaged = Data("{not-json".utf8)
+    try damaged.write(to: directory.appendingPathComponent("quick-chats.json"))
     let store = QuickChatStore(baseDirectory: directory)
     #expect(throws: QuickChatStoreError.corruptOrUnreadable) {
-      try store.create(QuickChat(title: "must not overwrite"))
+      try store.loadResult()
+    }
+
+    let chat = QuickChat(title: "must not overwrite")
+    try store.create(chat)
+    #expect(store.load().map(\.id) == [chat.id])
+    let aside = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+      .filter { $0.hasPrefix("quick-chats.damaged-") }
+    #expect(aside.count == 1)
+    for name in aside {
+      #expect(try Data(contentsOf: directory.appendingPathComponent(name)) == damaged)
     }
     #expect(throws: QuickChatStoreError.corruptOrUnreadable) {
-      try store.loadResult()
+      try store.sessionOwners()
     }
   }
 

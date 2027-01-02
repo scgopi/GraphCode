@@ -7,7 +7,8 @@ $targetRoot = Join-Path $spike "Sources\GraphcodeWindowsContracts"
 New-Item -ItemType Directory -Force -Path $targetRoot | Out-Null
 $supportLink = Join-Path $targetRoot "SupportDirectory.swift"
 $quickChatLink = Join-Path $targetRoot "QuickChatStore.swift"
-foreach ($file in @($supportLink, $quickChatLink)) {
+$firstMessageLink = Join-Path $targetRoot "FirstMessage.swift"
+foreach ($file in @($supportLink, $quickChatLink, $firstMessageLink)) {
   if (Test-Path -LiteralPath $file) {
     Remove-Item -LiteralPath $file -Force
   }
@@ -31,4 +32,7 @@ New-Item -ItemType HardLink `
 New-Item -ItemType HardLink `
   -Path $quickChatLink `
   -Target (Join-Path $repo "GraphcodeKit\Sources\QuickChatStore.swift") | Out-Null
+New-Item -ItemType HardLink `
+  -Path $firstMessageLink `
+  -Target (Join-Path $repo "GraphcodeKit\Sources\FirstMessage.swift") | Out-Null
 Write-Host "Linked Graphcode contract sources"
