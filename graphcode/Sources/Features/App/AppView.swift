@@ -91,25 +91,11 @@ struct AppView: View {
     // effect the sidebar was switched to.
     .containerBackground(.ultraThinMaterial, for: .window)
     .toolbar {
-      // The *item* is unconditional; its content is not. The centre of the titlebar is on
-      // screen whatever pane is showing — including a full-window terminal, which is where
-      // the graph is furthest away — and that reach is worth spending on a queue with
-      // something in it, not on standing counts, so the count itself is absent whenever the
-      // answer is zero. See `NeedsYouChip`.
-      //
-      // Dropping the whole item when the count is zero is what put the trailing controls
-      // on the left: a principal item is what makes macOS lay the titlebar out as leading /
-      // centre / trailing runs at all, and without one every item flows left-to-right from
-      // the sidebar toggles. `ToolbarSpacer(.flexible)` was tried in that arrangement and
-      // contributed no width — the trailing group has to be measured against something.
-      ToolbarItem(placement: .principal) {
-        if store.attentionItems.isEmpty {
-          Color.clear.frame(width: 1, height: 1)
-        } else {
-          NeedsYouChip(count: store.attentionItems.count) {
-            store.send(.reviewAttentionTapped)
-          }
-        }
+      // The centre of the titlebar is on screen whatever pane is showing, and that reach is
+      // worth spending on a queue with something in it, not on standing counts. Over a loop the
+      // chip is beside the buttons, see `LoopWorkspaceView`.
+      TitleRowMiddle(waiting: store.openLoop == nil ? store.attentionItems.count : 0) {
+        store.send(.reviewAttentionTapped)
       }
     }
     // The toolbar deliberately keeps its own system material rather than being painted
@@ -291,7 +277,8 @@ struct AppView: View {
       LoopWorkspaceView(
         store: workspaceStore, host: project?.host,
         strictReason: project?.strictReason(for: workspaceStore.node),
-        heldRequests: project?.heldRequests ?? 0, waitingLoops: store.attentionItems.count)
+        heldRequests: project?.heldRequests ?? 0, waitingLoops: store.attentionItems.count,
+        onReview: { store.send(.reviewAttentionTapped) })
     } else if store.detailSelection == .quickChats {
       QuickChatsCanvasView(store: store)
     } else if store.projects.isEmpty {

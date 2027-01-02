@@ -40,7 +40,6 @@ struct LoopWorkspaceFeature {
     /// summary's fold: they answer different questions, and someone who wants the sentence
     /// and not the diagram — or the diagram and not the sentence — is not being perverse.
     var isBoardFolded = LoopWorkspaceRail.loadBoardFolded()
-    var isMailroomFolded = LoopWorkspaceRail.loadMailroomFolded()
     /// Whether a rail width has ever been committed by a drag on this machine.
     ///
     /// What lets a board open the rail wider without ever overruling a width somebody
@@ -66,6 +65,7 @@ struct LoopWorkspaceFeature {
     /// which nobody can do from the app, and the rail is what a human reads. Loaded
     /// from defaults by whoever builds this state (`AppFeature`), per project.
     var seenMailroomPostID: Int?
+    var sidebar = SidebarState()
     var layout: TerminalLayout
     /// Counts how often the open terminals were closed to be built again.
     var terminalGeneration = 0
@@ -148,7 +148,7 @@ struct LoopWorkspaceFeature {
     case summaryFoldToggled
     /// The board section's header row.
     case boardFoldToggled
-    case mailroomFoldToggled
+    case sidebar(SidebarAction)
     /// A human leaving a note on the board from the rail. Handled by `AppFeature`,
     /// which is the level holding the daemon connection — the same division as
     /// `primarySurfaceExited`.
@@ -276,6 +276,7 @@ struct LoopWorkspaceFeature {
         // would also mean the pane you just created came up dimmed.
         tab.focusedSurfaceID = addition.id
         state.isSideFocused = false
+        state.chatFocusRequests += 1
         state.layout.tabs[id: tab.id] = tab
         persist(state)
         return .none
@@ -369,10 +370,8 @@ struct LoopWorkspaceFeature {
         LoopWorkspaceRail.saveBoardFolded(state.isBoardFolded)
         return .none
 
-      case .mailroomFoldToggled:
-        state.isMailroomFolded.toggle()
-        LoopWorkspaceRail.saveMailroomFolded(state.isMailroomFolded)
-        return .none
+      case .sidebar(let action):
+        return sidebar(&state, action)
 
       // Nothing local to change: the post is the daemon's to apply, and the room it
       // lands on is asked for when the next `.graphChanged` says the room changed
@@ -394,21 +393,13 @@ struct LoopWorkspaceFeature {
           })
         else { return .none }
         state.layout.selectedTabID = tab.id
+        state.leaveSidebarKeyboard()
         guard let surface = tab.surfaces.first(where: \.launchesClaudeCode) else { return .none }
         return .send(.paneFocused(tabID: tab.id, surfaceID: surface.id))
 
       case .workspaceLeft:
         state.seenBeatID = state.node.summary?.current?.id
-        // Only what was actually on screen counts as looked at. A hidden rail drew
-        // nothing; a folded section drew its newest post and no other, so advancing over
-        // the rest would clear a badge the human never had a chance to read. Unfolding
-        // the section is what clears it.
-        if state.isRailVisible, !state.isMailroomFolded,
-          let newest = MailroomPresentation.posts(in: state.graph).last?.id
-        {
-          state.seenMailroomPostID = newest
-          LoopWorkspaceRail.saveSeenMailroomPost(newest, forProjectPath: state.projectPath)
-        }
+        state.leaveMail()
         return .none
 
       case .chatSurfaceAppeared:

@@ -13,6 +13,8 @@ struct LoopWorkspaceView: View {
   var heldRequests = 0
   /// How many loops the chip in the middle of the title row names. The bar leaves room for it.
   var waitingLoops = 0
+  /// Opens the loop that waits longest.
+  var onReview: () -> Void = {}
 
   /// What the loop bar's elapsed label is measured against — the window's one 30s tick,
   /// the same one the canvases' cards use. See `CanvasClock`.
@@ -83,20 +85,17 @@ struct LoopWorkspaceView: View {
       node: store.node, graph: store.graph, now: now,
       width: width,
       isSummaryFolded: store.isSummaryFolded,
-      seenBeatID: store.seenBeatID,
       isBoardFolded: store.isBoardFolded,
       mailroomEnabled: mailroomEnabled,
-      isMailroomFolded: store.isMailroomFolded,
       seenMailroomPostID: store.seenMailroomPostID,
+      sidebar: store.sidebar,
+      keyboardRequest: store.chatFocusRequests,
       onSummaryFoldToggled: { store.send(.summaryFoldToggled) },
       onSummaryAnswerTapped: { store.send(.summaryAnswerTapped) },
       onBoardFoldToggled: { store.send(.boardFoldToggled) },
       onBoardExpanded: { store.send(.boardExpandToggled) },
-      onMailroomFoldToggled: { store.send(.mailroomFoldToggled) },
-      onMailroomPost: { text, topic in
-        store.send(.mailroomPostSubmitted(text: text, topic: topic))
-      },
-      onTargetTapped: { store.send(.railTargetTapped($0)) }
+      onTargetTapped: { store.send(.railTargetTapped($0)) },
+      onSidebar: { store.send(.sidebar($0)) }
     )
   }
 
@@ -260,8 +259,15 @@ struct LoopWorkspaceView: View {
       ToolbarItem(placement: .navigation) { topBar }
         .sharedBackgroundVisibility(.hidden)
       ToolbarSpacer(.flexible, placement: .primaryAction)
+      if waitingLoops > 0 {
+        ToolbarItem(placement: .primaryAction) { needsYou }
+          .sharedBackgroundVisibility(.hidden)
+        // A small gap: close to the buttons, and not one of them.
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+      }
     } else {
       ToolbarItem(placement: .navigation) { topBar }
+      if waitingLoops > 0 { ToolbarItem(placement: .primaryAction) { needsYou } }
     }
     ToolbarItemGroup(placement: .primaryAction) {
       ForEach(barButtons) { barButton($0) }
@@ -270,6 +276,8 @@ struct LoopWorkspaceView: View {
 }
 
 extension LoopWorkspaceView {
+  private var needsYou: some View { NeedsYouChip(count: waitingLoops, action: onReview) }
+
   private var topBar: some View {
     LoopTopBar(
       content: LoopTopBarContent(

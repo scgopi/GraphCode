@@ -21,13 +21,13 @@ struct SummaryBoardSection: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 7) {
+    VStack(alignment: .leading, spacing: 0) {
       let presentation = presentation
       header(presentation)
       if !isFolded {
-        content(presentation)
+        VStack(alignment: .leading, spacing: 7) { content(presentation) }
+          .padding(EdgeInsets(top: 0, leading: 21, bottom: 4, trailing: 21))
       }
-      Rectangle().fill(.white.opacity(0.07)).frame(height: 1)
     }
   }
 
@@ -52,65 +52,23 @@ struct SummaryBoardSection: View {
     }
   }
 
-  /// The word, which pass it is of, and the two things you can do to a board: take the
-  /// Mermaid somewhere else, or give it the whole window.
-  ///
-  /// The whole row folds it, like the summary's — a 14pt chevron is not a click target
-  /// anyone aims at. The buttons above it stop the tap from reaching the row, which is why
-  /// they are buttons rather than tap gestures.
   private func header(_ presentation: SummaryBoardPresentation) -> some View {
-    HStack(spacing: 7) {
-      Text(headerTitle(presentation))
-        .font(.system(size: 10.5, weight: .bold))
-        .tracking(0.63)
-        .foregroundStyle(.white.opacity(0.5))
-      if let pass = presentation.pass, pass > 0 {
-        Text("PASS \(pass)")
-          .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-          .foregroundStyle(.white.opacity(presentation.isStale ? 0.35 : 0.5))
-          .help(
-            presentation.isStale
-              ? "Drawn from pass \(pass); the loop has moved on since"
-              : "Drawn from pass \(pass)")
-      }
-      Spacer(minLength: 0)
+    SidebarHeading(
+      title: presentation.board?.form == .table ? "In columns" : "The shape of it",
+      count: presentation.pass.flatMap { $0 > 0 ? "Pass \($0)" : nil },
+      fold: (isFolded, onToggleFold)
+    ) {
       if let board = presentation.board, !isFolded {
-        iconButton("doc.on.doc", help: copyHelp(board)) { copy(board) }
+        SidebarIconButton(symbol: "doc.on.doc", label: copyHelp(board)) { copy(board) }
         if board.form == .flow {
-          iconButton("square.and.arrow.down", help: "Export for Excalidraw") { export(board) }
+          SidebarIconButton(symbol: "square.and.arrow.down", label: "Export for Excalidraw") {
+            export(board)
+          }
         }
-        iconButton("arrow.up.left.and.arrow.down.right", help: "Fill the window", action: onExpand)
+        SidebarIconButton(
+          symbol: "arrow.up.left.and.arrow.down.right", label: "Fill the window", action: onExpand)
       }
-      Image(systemName: isFolded ? "chevron.down" : "chevron.up")
-        .font(.system(size: 8, weight: .semibold))
-        .foregroundStyle(.white.opacity(0.6))
-        .frame(width: 14, height: 14)
-        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 3))
     }
-    .contentShape(Rectangle())
-    .onTapGesture(perform: onToggleFold)
-    .help(isFolded ? "Show the diagram" : "Collapse the diagram")
-  }
-
-  private func headerTitle(_ presentation: SummaryBoardPresentation) -> LocalizedStringKey {
-    switch presentation.mode {
-    case .pending: return "VISUALISED"
-    case .drawn: return presentation.board?.form == .table ? "IN COLUMNS" : "THE SHAPE OF IT"
-    }
-  }
-
-  private func iconButton(
-    _ symbol: String, help: LocalizedStringKey, action: @escaping () -> Void
-  ) -> some View {
-    Button(action: action) {
-      Image(systemName: symbol)
-        .font(.system(size: 8.5, weight: .semibold))
-        .foregroundStyle(.white.opacity(0.6))
-        .frame(width: 14, height: 14)
-        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 3))
-    }
-    .buttonStyle(.plain)
-    .help(help)
   }
 
   /// The source, not a rendering. A board's whole portability is that it is Mermaid — it
@@ -135,7 +93,7 @@ struct SummaryBoardSection: View {
     }
   }
 
-  private func copyHelp(_ board: SummaryBoard) -> LocalizedStringKey {
+  private func copyHelp(_ board: SummaryBoard) -> String {
     board.form == .flow ? "Copy the Mermaid" : "Copy the Markdown"
   }
 

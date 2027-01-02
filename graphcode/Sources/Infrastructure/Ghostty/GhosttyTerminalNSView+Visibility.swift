@@ -97,7 +97,7 @@ extension GhosttyTerminalNSView {
   /// the other pane makes that pane active first (see `onFocusRequested`), and this then
   /// agrees with the decision rather than making one.
   func focusIfKeyboardIsOnAHiddenSurface() {
-    guard isActive, let window else { return }
+    guard isActive, let window, !KeyboardKeeper.holds(window.firstResponder) else { return }
     if let holder = window.firstResponder as? GhosttyTerminalNSView {
       guard !holder.isActive else { return }
     }

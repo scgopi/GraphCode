@@ -17,11 +17,12 @@ Two things in GraphCode are called a workspace, and this page keeps them apart. 
 
 | Shortcut | Does |
 |---|---|
-| ⌘K | Jump to any loop by name, across every open project. ↑/↓ to choose, ⏎ to open |
+| ⌘K | Search loops and mail across every open project. ↑/↓ to choose, ⏎ to open |
 | ⌘⇧R | Review what needs you — works the attention queue oldest-first, from anywhere |
 | ⌥⌘← / ⌥⌘→ | Back / forward through the loops you have opened, in the order you opened them |
 | ⌘⇧] / ⌘⇧[ | Next / previous loop, in sidebar order across projects |
-| ⌥G | Show or hide the loop panel — the downstream rail with the one-hop minimap and metric sparkline |
+| ⌥G | Show or hide the sidebar of a loop: what it does, the loops around it, and the project's mail |
+| ⌥⌘F | Search the project's loops and mail in the sidebar |
 | ⌘= / ⌘− | Zoom the canvas in / out |
 | ⌘0 | Canvas to actual size |
 | ⌘9 | Fit the whole graph |

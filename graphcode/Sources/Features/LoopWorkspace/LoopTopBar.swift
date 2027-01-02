@@ -70,13 +70,17 @@ struct LoopTopBarContent: Equatable {
     if let summary = node.goal?.summary, !summary.isEmpty, summary != card.liveLine {
       facts.append(Fact(name: "Goal", value: summary))
     }
-    facts.append(Fact(name: "Started", value: age + " ago"))
+    let began = node.createdAt.formatted(date: .abbreviated, time: .shortened)
+    facts.append(Fact(name: "Started", value: "\(age) ago, \(began)"))
     if let used { facts.append(Fact(name: "Used", value: used)) }
     facts.append(Fact(name: "Runs with", value: node.backend.displayName))
     facts.append(
       Fact(
         name: "Folder",
         value: isRemote ? projectName : (projectPath as NSString).abbreviatingWithTildeInPath))
+    if let branch = node.worktreeBinding?.branch {
+      facts.append(Fact(name: "Branch", value: branch))
+    }
     self.facts = facts
   }
 
@@ -153,14 +157,15 @@ enum LoopTopBarRoom {
   static let least: CGFloat = 110
   /// The window's three buttons and the sidebar's two, when no sidebar is under them.
   private static let windowButtons: CGFloat = 216
-  /// What one takes on macOS 26, its share of the glass around it with it.
-  private static let button: CGFloat = 46
-  /// The ends of the row, the gaps between its parts, and the item in its middle when empty.
-  private static let edges: CGFloat = 128
+  /// The ends of the row with the gaps between its parts, one button, and the chip without its
+  /// digits. Measured on macOS 27, which needs 54 points free after the bar. macOS 15 was not.
+  private static let (edges, button, chip): (CGFloat, CGFloat, CGFloat) = {
+    if #available(macOS 26.0, *) { (76, 40, 90) } else { (128, 46, 112) }
+  }()
 
   static func width(pane: CGFloat, leading: CGFloat, buttons: Int, waiting: Int) -> CGFloat {
     var taken = edges + CGFloat(buttons) * button + max(windowButtons - leading, 0)
-    if waiting > 0 { taken += 112 + CGFloat(String(waiting).count) * 8 }
+    if waiting > 0 { taken += chip + CGFloat(String(waiting).count) * 8 }
     return max(pane - taken, least)
   }
 }
