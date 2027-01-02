@@ -47,10 +47,9 @@ struct SidebarSearchField: View {
     }
     .padding(EdgeInsets(top: 0, leading: 9, bottom: 0, trailing: 4))
     .frame(height: 30)
-    .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Sidebar.field))
-    .overlay(
-      RoundedRectangle(cornerRadius: 8)
-        .strokeBorder(isTyping ? NodStyle.boxTyping : NodTokens.Sidebar.fieldLine, lineWidth: 1)
+    .sidebarBox(
+      8, fill: NodTokens.Sidebar.field,
+      line: isTyping ? NodStyle.boxTyping : NodTokens.Sidebar.fieldLine
     )
     .padding(EdgeInsets(top: 10, leading: 12, bottom: 8, trailing: 12))
   }
@@ -97,9 +96,10 @@ struct SidebarFoundView: View {
     VStack(alignment: .leading, spacing: 4) {
       Text(verbatim: "Nothing found for \"\(query.text)\"")
         .font(.system(size: 13, weight: .semibold))
+        .padding(.vertical, 2)
         .foregroundStyle(NodStyle.ink)
       Text(verbatim: found.searched(in: projectName))
-        .font(.system(size: 13))
+        .sidebarLines(SidebarStyle.text)
         .foregroundStyle(NodStyle.secondary)
       Button("Search all projects") { send(.search(.everywhereAsked)) }
         .buttonStyle(SidebarButtonStyle(look: .quiet))

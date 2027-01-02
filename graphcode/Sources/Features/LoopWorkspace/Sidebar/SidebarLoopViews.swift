@@ -27,9 +27,9 @@ struct SidebarLoopsView: View {
             showsAll ? "Show fewer" : "Show \(loops.rows.count - SidebarLoops.shownAtFirst) more"
           ) { showsAll.toggle() }
           .buttonStyle(.plain)
-          .font(.system(size: 12.5))
+          .font(.system(size: 12))
           .foregroundStyle(NodStyle.secondary)
-          .frame(height: 28)
+          .frame(height: 26)
           .padding(.leading, SidebarStyle.rowInset + 17)
         }
       }
@@ -165,8 +165,7 @@ struct SidebarDoingNow: View {
       SidebarHeading(title: title, count: summary.elapsed, fold: (isFolded, onFold))
       VStack(alignment: .leading, spacing: 0) {
         Text(verbatim: summary.text)
-          .font(SidebarStyle.text.font)
-          .lineSpacing(SidebarStyle.text.lineSpacing)
+          .sidebarLines(SidebarStyle.text)
           .foregroundStyle(asks ? NodStyle.attentionInk : NodStyle.body)
           .lineLimit(isFolded ? 1 : nil)
           .fixedSize(horizontal: false, vertical: true)
@@ -212,8 +211,7 @@ struct SidebarDoingNow: View {
     VStack(alignment: .leading, spacing: 0) {
       Text(verbatim: when).font(.system(size: 12)).foregroundStyle(NodStyle.secondary)
       Text(verbatim: text)
-        .font(SidebarStyle.twoLines.font)
-        .lineSpacing(SidebarStyle.twoLines.lineSpacing)
+        .sidebarLines(SidebarStyle.twoLines)
         .foregroundStyle(NodTokens.Sidebar.textRead)
         .fixedSize(horizontal: false, vertical: true)
     }

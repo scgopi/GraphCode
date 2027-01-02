@@ -2,6 +2,7 @@ import ComposableArchitecture
 import Foundation
 import GraphcodeKit
 
+@CasePathable
 enum SidebarSearchAction: Equatable {
   /// ⌥⌘F, also while the sidebar is hidden.
   case asked

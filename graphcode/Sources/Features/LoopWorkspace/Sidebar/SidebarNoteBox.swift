@@ -33,19 +33,19 @@ struct SidebarNoteBox: View {
     } label: {
       HStack(spacing: 8) {
         Image(systemName: "pencil").font(.system(size: 12))
-        Text(verbatim: note.trimmed.isEmpty ? "Leave a note for all loops" : draft)
-          .font(.system(size: 13))
-          .lineLimit(1)
-          .truncationMode(.tail)
+        ViewThatFits(in: .horizontal) {
+          Text(verbatim: note.trimmed.isEmpty ? "Leave a note for all loops" : draft)
+          Text(verbatim: note.trimmed.isEmpty ? "Leave a note" : draft)
+        }
+        .font(.system(size: 13))
+        .lineLimit(1)
+        .truncationMode(.tail)
         Spacer(minLength: 0)
       }
       .foregroundStyle(note.trimmed.isEmpty ? NodStyle.secondary : NodStyle.body)
       .padding(.horizontal, 10)
       .frame(height: 32)
-      .background(RoundedRectangle(cornerRadius: 8).fill(NodTokens.Sidebar.field))
-      .overlay(
-        RoundedRectangle(cornerRadius: 8).strokeBorder(NodTokens.Sidebar.fieldLine, lineWidth: 1)
-      )
+      .sidebarBox(8, fill: NodTokens.Sidebar.field, line: NodTokens.Sidebar.fieldLine)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -89,9 +89,7 @@ struct SidebarNoteBox: View {
         }
       }
       .padding(EdgeInsets(top: 11, leading: 12, bottom: 9, trailing: 8))
-      .background(RoundedRectangle(cornerRadius: 12).fill(NodTokens.Palette.surfaceBox))
-      .overlay(
-        RoundedRectangle(cornerRadius: 12).strokeBorder(NodStyle.boxTyping, lineWidth: 1))
+      .sidebarBox(12, fill: NodTokens.Palette.surfaceBox, line: NodStyle.boxTyping)
       Text(verbatim: under)
         .font(.system(size: 12))
         .foregroundStyle(note.hasFailed ? NodStyle.failed : NodStyle.secondary)

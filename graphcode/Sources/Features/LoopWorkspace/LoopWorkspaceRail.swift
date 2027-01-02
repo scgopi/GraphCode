@@ -20,6 +20,8 @@ struct LoopWorkspaceRail: View {
   let sidebar: SidebarState
   /// See `LoopWorkspaceFeature.chatFocusRequests`.
   var keyboardRequest = 0
+  var summarising = LoopSummaryPresentation.isProducing
+  var drawing = SummaryBoardPresentation.isDrawing
   let onSummaryFoldToggled: () -> Void
   let onSummaryAnswerTapped: () -> Void
   let onBoardFoldToggled: () -> Void
@@ -230,7 +232,7 @@ struct LoopWorkspaceRail: View {
 
   private var context: SidebarMailContext {
     SidebarMailContext(
-      loop: node.id, graph: graph,
+      loop: node.id, graph: graph, now: now,
       isNew: { sidebar.isNew($0, seen: seenMailroomPostID) },
       onTap: { onSidebar(.messageTapped($0)) }, onOpenLoop: onTargetTapped)
   }
@@ -252,8 +254,8 @@ struct LoopWorkspaceRail: View {
   private var parts: some View {
     let loops = SidebarLoops(node: node, graph: graph)
     let passes = SidebarPasses(node: node)
-    let hasSummary = LoopSummaryPresentation.hasContent(node: node)
-    let hasBoard = SummaryBoardPresentation.hasContent(node: node)
+    let hasSummary = LoopSummaryPresentation.hasContent(node: node, producing: summarising)
+    let hasBoard = SummaryBoardPresentation.hasContent(node: node, drawing: drawing)
     VStack(alignment: .leading, spacing: 0) {
       if hasSummary {
         SidebarDoingNow(

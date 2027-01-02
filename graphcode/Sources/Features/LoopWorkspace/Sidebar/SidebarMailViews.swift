@@ -5,6 +5,7 @@ import SwiftUI
 struct SidebarMailContext {
   let loop: UUID
   let graph: LoopGraph
+  let now: Date
   let isNew: (SidebarMessage) -> Bool
   let onTap: (Int) -> Void
   let onOpenLoop: (UUID) -> Void
@@ -68,7 +69,7 @@ struct SidebarMailView: View {
         if newCount > 0, isNarrow { Button("Mark All Read") { send(.allMarkedRead) } }
         Toggle("Delivery Receipts", isOn: $showsReceipts)
       } label: {
-        SidebarIcon(symbol: "ellipsis")
+        SidebarGlyph(symbol: "ellipsis")
       }
       .menuStyle(.button)
       .buttonStyle(.plain)
@@ -212,7 +213,7 @@ struct SidebarMessageRow: View {
         .font(.system(size: 13))
         .truncationMode(.tail)
         .frame(maxWidth: .infinity, alignment: .leading)
-      Text(verbatim: SidebarMailRow.time(of: message.at))
+      Text(verbatim: when)
         .font(.system(size: 12))
         .monospacedDigit()
         .foregroundStyle(NodStyle.secondary)
@@ -220,6 +221,13 @@ struct SidebarMessageRow: View {
     }
     .lineLimit(1)
     .frame(height: 20)
+  }
+
+  /// What was found has no days between it, so an earlier message says its own.
+  private var when: String {
+    query.isEmpty
+      ? SidebarMailRow.time(of: message.at)
+      : SidebarMailRow.when(message.at, now: context.now)
   }
 
   private var title: AttributedString {
@@ -236,8 +244,7 @@ struct SidebarMessageRow: View {
   private var words: some View {
     let style = isOpen ? SidebarStyle.text : SidebarStyle.twoLines
     let text = query.marked(shownText, isChosen: isChosen)
-      .font(style.font)
-      .lineSpacing(style.lineSpacing)
+      .sidebarLines(style)
       .foregroundStyle(isNew || isOpen ? NodStyle.body : NodTokens.Sidebar.textRead)
     if isOpen {
       text.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -254,7 +261,8 @@ struct SidebarMessageRow: View {
           .help("Open \(counterpart.title)")
       }
       Button(action: copy) {
-        Label(wasCopied ? "Copied" : "Copy", systemImage: wasCopied ? "checkmark" : "doc.on.doc")
+        Label(
+          wasCopied ? "Copied" : "Copy", systemImage: wasCopied ? "checkmark" : "square.on.square")
       }
       .buttonStyle(SidebarButtonStyle())
       .fixedSize()

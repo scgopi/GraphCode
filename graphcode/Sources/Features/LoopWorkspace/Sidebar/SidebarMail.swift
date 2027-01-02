@@ -166,6 +166,13 @@ enum SidebarMailRow: Identifiable, Equatable {
     return format(isThisYear ? "MMM d" : "MMM d, yyyy", day, calendar)
   }
 
+  /// The time of a message of today, and the day of an earlier one.
+  static func when(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+    let day = calendar.startOfDay(for: date)
+    return day >= calendar.startOfDay(for: now)
+      ? time(of: date, calendar: calendar) : name(of: day, now: now, calendar: calendar)
+  }
+
   static func time(of date: Date, calendar: Calendar = .current) -> String {
     format("HH:mm", date, calendar)
   }

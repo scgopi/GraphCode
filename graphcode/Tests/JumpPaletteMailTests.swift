@@ -22,7 +22,8 @@ struct JumpPaletteMailTests {
     graph.mailroom = ages.enumerated().map { index, age in
       MailroomPost(
         id: index + 1, at: Date(timeIntervalSinceNow: -age), authorID: writer.id,
-        author: writer.title, topic: "direct", body: "@Reader: \(body)", kind: .letter)
+        author: writer.title, topic: "direct", body: "@Reader: \(body)", kind: .letter,
+        wasWritten: true)
     }
     return graph
   }
@@ -82,7 +83,13 @@ struct JumpPaletteMailTests {
   @Test
   func aMessageOfTheOpenProjectLeavesTheLoopOpenAndShowsIt() async throws {
     let (state, first, _) = app(0)
-    let store = TestStore(initialState: state) { AppFeature() }
+    let store = TestStore(initialState: state) {
+      AppFeature()
+    } withDependencies: {
+      $0.terminalLayoutStore = TerminalLayoutStore(
+        baseDirectory: FileManager.default.temporaryDirectory
+          .appendingPathComponent("graphcode-tests-\(UUID().uuidString)", isDirectory: true))
+    }
     store.exhaustivity = .off
     let mail = try #require(
       JumpPalette.mail(query: "release", graphs: [(first, first.project.path)]).first)
@@ -96,7 +103,13 @@ struct JumpPaletteMailTests {
   @Test
   func aMessageOfAnotherProjectOpensWhoWroteIt() async throws {
     let (state, _, second) = app(0)
-    let store = TestStore(initialState: state) { AppFeature() }
+    let store = TestStore(initialState: state) {
+      AppFeature()
+    } withDependencies: {
+      $0.terminalLayoutStore = TerminalLayoutStore(
+        baseDirectory: FileManager.default.temporaryDirectory
+          .appendingPathComponent("graphcode-tests-\(UUID().uuidString)", isDirectory: true))
+    }
     store.exhaustivity = .off
     let mail = try #require(
       JumpPalette.mail(query: "release", graphs: [(second, second.project.path)]).first)

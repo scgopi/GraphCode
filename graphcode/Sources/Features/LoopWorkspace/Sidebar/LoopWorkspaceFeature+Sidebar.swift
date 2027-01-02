@@ -30,6 +30,7 @@ struct SidebarState: Equatable {
   }
 }
 
+@CasePathable
 enum SidebarAction: Equatable {
   case filterChosen(SidebarMailFilter)
   case loopsFoldToggled

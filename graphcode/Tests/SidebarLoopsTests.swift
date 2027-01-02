@@ -22,7 +22,7 @@ struct SidebarLoopsTests {
   private func loop(_ title: String, _ state: LoopState = .running, createdBy: UUID? = nil)
     -> LoopNode
   {
-    LoopNode(title: title, loopType: .goalBased, state: state, createdBy: createdBy)
+    LoopNode(title: title, loopType: .goalBased, createdBy: createdBy, state: state)
   }
 
   @Test

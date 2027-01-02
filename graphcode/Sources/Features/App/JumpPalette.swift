@@ -38,12 +38,7 @@ enum JumpPalette {
     var id: String { "\(projectPath)#\(message.id)" }
 
     func when(now: Date, calendar: Calendar = .current) -> String {
-      let day = calendar.startOfDay(for: message.at)
-      let isToday = day >= calendar.startOfDay(for: now)
-      let when =
-        isToday
-        ? SidebarMailRow.time(of: message.at, calendar: calendar)
-        : SidebarMailRow.name(of: day, now: now, calendar: calendar)
+      let when = SidebarMailRow.when(message.at, now: now, calendar: calendar)
       return "\(projectName), \(when)"
     }
   }

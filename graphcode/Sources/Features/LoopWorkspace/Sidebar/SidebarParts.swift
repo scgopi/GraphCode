@@ -9,8 +9,9 @@ enum SidebarStyle {
   static let textInset: CGFloat = 21
   static let rowInset: CGFloat = 9
   static let narrowBelow: CGFloat = 340
-  static let text = NodTokens.TextStyle(size: 13, lineHeight: 20)
-  static let twoLines = NodTokens.TextStyle(size: 13, lineHeight: 18)
+  // Lines of 20 and 18: text of 13 is set in 16 points, where the font itself says 15.31.
+  static let text = NodTokens.TextStyle(size: 13, lineHeight: 19.31)
+  static let twoLines = NodTokens.TextStyle(size: 13, lineHeight: 17.31)
 }
 
 struct SidebarDot: View {
@@ -25,6 +26,20 @@ struct SidebarDot: View {
       }
     }
     .frame(width: 7, height: 7)
+  }
+}
+
+extension View {
+  /// The room between two lines is also half over the first and half under the last, as on a page.
+  func sidebarLines(_ style: NodTokens.TextStyle) -> some View {
+    font(style.font).lineSpacing(style.lineSpacing).padding(.vertical, style.lineSpacing / 2)
+  }
+
+  /// A box of the sidebar, with its line around it and not in it.
+  func sidebarBox(_ radius: CGFloat, fill: Color, line: Color) -> some View {
+    background(RoundedRectangle(cornerRadius: radius).fill(fill))
+      .overlay(
+        RoundedRectangle(cornerRadius: radius + 1).strokeBorder(line, lineWidth: 1).padding(-1))
   }
 }
 
@@ -47,8 +62,14 @@ struct SidebarHeading<Trailing: View>: View {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Text(verbatim: title).font(.system(size: 13, weight: .semibold))
           .foregroundStyle(NodStyle.ink)
+          .layoutPriority(1)
         if let count {
-          Text(verbatim: count).font(.system(size: 12)).foregroundStyle(NodStyle.secondary)
+          ViewThatFits(in: .horizontal) {
+            Text(verbatim: count)
+            Text(verbatim: String(count.prefix { $0 != "," }))
+          }
+          .font(.system(size: 12))
+          .foregroundStyle(NodStyle.secondary)
         }
       }
       .lineLimit(1)
@@ -68,8 +89,11 @@ struct SidebarHeading<Trailing: View>: View {
 }
 
 extension SidebarHeading where Trailing == EmptyView {
-  init(title: String, count: String? = nil, fold: (isFolded: Bool, toggle: () -> Void)? = nil) {
-    self.init(title: title, count: count, fold: fold) { EmptyView() }
+  init(
+    title: String, count: String? = nil, bottom: CGFloat = 4,
+    fold: (isFolded: Bool, toggle: () -> Void)? = nil
+  ) {
+    self.init(title: title, count: count, bottom: bottom, fold: fold) { EmptyView() }
   }
 }
 
@@ -79,14 +103,14 @@ struct SidebarIconButton: View {
   let action: () -> Void
 
   var body: some View {
-    Button(action: action) { SidebarIcon(symbol: symbol) }
+    Button(action: action) { SidebarGlyph(symbol: symbol) }
       .buttonStyle(.plain)
       .help(label)
       .accessibilityLabel(label)
   }
 }
 
-struct SidebarIcon: View {
+struct SidebarGlyph: View {
   let symbol: String
   @State private var isHovering = false
 

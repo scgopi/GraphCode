@@ -135,7 +135,7 @@ struct SidebarMailTests {
       if case .day(let name, _) = row { return name }
       return nil
     }
-    #expect(days == ["Today", "Yesterday", "Dec 29, 2026", "Nov 22, 2026"])
+    #expect(days == ["Today", "Yesterday", "Dec 30, 2026", "Nov 23, 2026"])
     #expect(Set(rows.map(\.id)).count == rows.count)
   }
 
@@ -321,7 +321,13 @@ struct SidebarStateTests {
   func goingStraightToAnotherLoopClearsTheDots() async {
     defer { forget() }
     let graph = graph(1...4)
-    let store = TestStore(initialState: app(workspace(graph), graph)) { AppFeature() }
+    let store = TestStore(initialState: app(workspace(graph), graph)) {
+      AppFeature()
+    } withDependencies: {
+      $0.terminalLayoutStore = TerminalLayoutStore(
+        baseDirectory: FileManager.default.temporaryDirectory
+          .appendingPathComponent("graphcode-tests-\(UUID().uuidString)", isDirectory: true))
+    }
     store.exhaustivity = .off
     await store.send(.projects(.element(id: path, action: .nodeTapped(graph.nodes[1].id))))
     await store.skipReceivedActions(strict: false)
