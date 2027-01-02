@@ -74,29 +74,41 @@ struct TitleRowMiddle: ToolbarContent {
   }
 }
 
-/// The sidebar's bottom-left update banner — quiet standing news that a newer build is
-/// waiting, set by the silent launch check (`AppFeature.checkForUpdatesInBackground`).
+/// The sidebar's part of the title row: its tabs, and the button that hides it. Both stay when it
+/// is hidden.
 ///
-/// macOS adds its own button only beside another item of the sidebar, and there is none.
-struct SidebarToggle: ViewModifier {
+/// macOS adds a button of its own only beside another item of the sidebar, and where it likes.
+struct SidebarTitleRow<Tabs: View>: ViewModifier {
   @Binding var columns: NavigationSplitViewVisibility
+  @ViewBuilder let tabs: Tabs
 
   func body(content: Content) -> some View {
     content
       .toolbar(removing: .sidebarToggle)
       .toolbar {
-        ToolbarItem(placement: .primaryAction) {
-          Button {
-            withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
-          } label: {
-            Label("Sidebar", systemImage: "sidebar.left")
-          }
-          .help(columns == .detailOnly ? "Show the sidebar" : "Hide the sidebar")
+        if #available(macOS 26.0, *) {
+          // Glass of its own, so that the two do not share one.
+          ToolbarItem(placement: .primaryAction) { tabs }.sharedBackgroundVisibility(.hidden)
+        } else {
+          ToolbarItem(placement: .primaryAction) { tabs }
         }
+        ToolbarItem(placement: .primaryAction) { toggle }
       }
+  }
+
+  private var toggle: some View {
+    Button {
+      withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+    } label: {
+      Label("Sidebar", systemImage: "sidebar.left")
+    }
+    .help(columns == .detailOnly ? "Show the sidebar" : "Hide the sidebar")
   }
 }
 
+/// The sidebar's bottom-left update banner — quiet standing news that a newer build is
+/// waiting, set by the silent launch check (`AppFeature.checkForUpdatesInBackground`).
+///
 /// Gray and not orange: an update is an offer, nothing waits for a person. A click opens the same
 /// offer as the menu's "Check for Updates".
 struct SidebarUpdateBanner: View {

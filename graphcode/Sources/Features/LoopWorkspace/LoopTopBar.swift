@@ -149,6 +149,27 @@ enum LoopBarButton: String, CaseIterable, Identifiable {
       }
     }
   }
+
+  /// With the sidebar hidden its tabs are in this row too. Where the name would get too short for
+  /// them, up to two buttons go, about as wide as the tabs. They are in the menus.
+  static func shown(
+    in situation: Situation, pane: CGFloat, leading: CGFloat, waiting: Int
+  ) -> [LoopBarButton] {
+    var buttons = shown(in: situation, pane: pane)
+    guard LoopTopBarRoom.sharesRow(leading: leading) else { return buttons }
+    var spare = 2
+    for button in [restart, graph, splitDown, splitRight, sideChat] where spare > 0 {
+      guard
+        LoopTopBarRoom.left(
+          pane: pane, leading: leading, buttons: buttons.count, waiting: waiting)
+          < LoopTopBarRoom.least
+      else { break }
+      guard let place = buttons.firstIndex(of: button) else { continue }
+      buttons.remove(at: place)
+      spare -= 1
+    }
+    return buttons
+  }
 }
 
 /// How wide the bar's words may be. A title-row item that does not fit is not made smaller:
@@ -156,19 +177,30 @@ enum LoopBarButton: String, CaseIterable, Identifiable {
 enum LoopTopBarRoom {
   /// At 640 points macOS 26 has 103 left beside a chip of two digits and two buttons.
   static let least: CGFloat = if #available(macOS 27.0, *) { 110 } else { 96 }
-  /// The window's three buttons and the sidebar's one, when no sidebar is under them. Measured
-  /// on macOS 27 only; before it there is room for one more.
-  private static let windowButtons: CGFloat = if #available(macOS 27.0, *) { 176 } else { 216 }
+  /// The window's three buttons, the sidebar's one and its tabs, when no sidebar is under them.
+  /// Measured on macOS 27 only; before it there is room for one more.
+  private static let windowButtons: CGFloat = {
+    let tabs = SidebarTabsPill.size.width + 8
+    return if #available(macOS 27.0, *) { 176 + tabs } else { 216 + tabs }
+  }()
   /// The ends of the row with the gaps between its parts, one button, and the chip without its
   /// digits. macOS 27 sets all of them closer together than macOS 26.
   private static let (edges, button, chip): (CGFloat, CGFloat, CGFloat) = {
     if #available(macOS 27.0, *) { (76, 40, 90) } else { (128, 46, 112) }
   }()
 
+  /// The sidebar is hidden, or on its way.
+  static func sharesRow(leading: CGFloat) -> Bool { leading < LeftSidebarStyle.least }
+
   static func width(pane: CGFloat, leading: CGFloat, buttons: Int, waiting: Int) -> CGFloat {
-    var taken = edges + CGFloat(buttons) * button + max(windowButtons - leading, 0)
+    max(left(pane: pane, leading: leading, buttons: buttons, waiting: waiting), least)
+  }
+
+  static func left(pane: CGFloat, leading: CGFloat, buttons: Int, waiting: Int) -> CGFloat {
+    var taken = edges + CGFloat(buttons) * button
+    if sharesRow(leading: leading) { taken += max(windowButtons - leading, 0) }
     if waiting > 0 { taken += chip + CGFloat(String(waiting).count) * 8 }
-    return max(pane - taken, least)
+    return pane - taken
   }
 }
 

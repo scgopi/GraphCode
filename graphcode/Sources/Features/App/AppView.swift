@@ -49,9 +49,9 @@ struct AppView: View {
   private var split: some View {
     NavigationSplitView(columnVisibility: $columns) {
       AppSidebarView(store: store)
-        .modifier(SidebarToggle(columns: $columns))
+        .modifier(SidebarTitleRow(columns: $columns) { AppSidebarTabs(store: store) })
         // Last: the toolbar's modifiers would drop it.
-        .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 320)
+        .navigationSplitViewColumnWidth(min: LeftSidebarStyle.least, ideal: 240, max: 320)
     } detail: {
       detail
         .background(Theme.windowBackground)

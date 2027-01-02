@@ -30,7 +30,11 @@ struct NodWindowSizeTests {
     var body: some View {
       NavigationSplitView(columnVisibility: $columns) {
         List { Text("Notes") }
-          .modifier(SidebarToggle(columns: $columns))
+          .modifier(
+            SidebarTitleRow(columns: $columns) {
+              SidebarTabsPill(tab: .code, waiting: [.chats]) { _ in }
+            }
+          )
           .navigationSplitViewColumnWidth(sidebar)
       } detail: {
         LoopWorkspaceView(store: store, host: host, waitingLoops: waiting)
@@ -486,7 +490,7 @@ extension NodWindowSizeTests {
     // The least the sidebar can be. Ten more, as 820 and 1100 would leave exactly what one more
     // button needs, and macOS 26 then has a point less.
     try await checkTheBar(
-      TitleRowCase(loop: loop, hidesSidebar: false, sidebar: 200, waiting: 12),
+      TitleRowCase(loop: loop, hidesSidebar: false, sidebar: LeftSidebarStyle.least, waiting: 12),
       width: window.0 + 10, title: window.1)
   }
 
@@ -504,7 +508,8 @@ extension NodWindowSizeTests {
       LoopBarButton.shown(
         in: .init(
           hasSidePanel: loop == .nod, showsChat: loop == .nod, hasLoopPanel: loop == .terminal),
-        pane: width - (hidesSidebar ? 0 : sidebar)
+        pane: width - (hidesSidebar ? 0 : sidebar), leading: hidesSidebar ? 0 : sidebar,
+        waiting: waiting
       ).count
     }
   }

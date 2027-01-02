@@ -334,7 +334,7 @@ extension LoopWorkspaceView {
         isResolved: store.node.isResolved, hasSidePanel: store.hasSidePanel,
         showsChat: store.isChatTabSelected || store.selectedChatTab != nil,
         hasLoopPanel: railHasContent),
-      pane: totalWidth)
+      pane: totalWidth, leading: leadingEdge, waiting: waitingLoops)
   }
 
   @ViewBuilder

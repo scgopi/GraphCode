@@ -66,7 +66,7 @@ struct GraphcodeCommands: Commands {
     CommandGroup(before: .sidebar) {
       Button("Chats") { store.send(.sidebar(.tabTapped(.chats))) }
         .keyboardShortcut("1", modifiers: [.command, .control])
-      Button("Code") { store.send(.sidebar(.tabTapped(.code))) }
+      Button("Graphs") { store.send(.sidebar(.tabTapped(.code))) }
         .keyboardShortcut("2", modifiers: [.command, .control])
       Divider()
     }

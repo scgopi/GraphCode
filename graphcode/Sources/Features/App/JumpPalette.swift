@@ -123,7 +123,7 @@ enum JumpPalette {
         .filter { !$0.isReceipt && query.matches($0) }
         .map {
           Mail(
-            message: $0, projectPath: entry.path, projectName: entry.graph.project.name)
+            message: $0, projectPath: entry.path, projectName: entry.graph.project.shownName)
         }
     }
     .sorted { $0.message.at > $1.message.at }
@@ -186,7 +186,7 @@ enum JumpPalette {
     }
     let all = nodes.map { node, graph, path in
       Result(
-        nodeID: node.id, projectPath: path, title: node.title, projectName: graph.project.name,
+        nodeID: node.id, projectPath: path, title: node.title, projectName: graph.project.shownName,
         loopType: node.loopType, state: node.state, needsHuman: attention.contains(node.id))
     }
     guard !query.allSatisfy(\.isWhitespace) else {
