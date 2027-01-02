@@ -207,15 +207,6 @@ final class LeftSidebarChatTests {
     #expect(app.state.openLoop?.waitsForDaemon == true)
   }
 
-  @Test func aNewChatIsStartedByItsPaneAlone() async throws {
-    let app = try app([])
-    await app.send(.newQuickChatTapped)
-    await app.finish()
-    #expect(asked.value.isEmpty)
-    #expect(app.state.openLoop?.waitsForDaemon == false)
-    #expect(file.load()[0].awaitsName == true)
-  }
-
   @Test func aNodChatAsksForItsOwnSession() async throws {
     let old = QuickChat(title: "old", backend: .nod)
     let app = try app([old])

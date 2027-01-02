@@ -33,6 +33,7 @@ struct AppFeature {
     var projects: IdentifiedArrayOf<ProjectFeature.State> = []
     var openLoop: LoopWorkspaceFeature.State?
     var sidebar = AppSidebar()
+    var newChat = NewChatPage()
 
     var detailSelection: DetailSelection?
 
@@ -211,6 +212,7 @@ struct AppFeature {
     case projects(IdentifiedActionOf<ProjectFeature>)
     case openLoop(LoopWorkspaceFeature.Action)
     case sidebar(AppSidebar.Action)
+    case newChat(NewChatPage.Action)
     /// Jump straight to the loop that needs a human, from the monitor's rollup.
     case attentionItemTapped(AttentionItem)
     /// ⌘⇧R and the canvas rail's Review button — open the loop that has been waiting
@@ -318,11 +320,11 @@ struct AppFeature {
 
   var body: some ReducerOf<Self> {
     AppSidebarReducer(
-      base: ChatUseReducer(base: SidebarApp(base: SideFilePageEnd(base: HostGuard(base: online)))))
+      base: NewChatReducer(base: ChatUseReducer(base: guarded), app: self))
   }
 
   @ReducerBuilder<State, Action>
-  private var online: some ReducerOf<Self> {
+  var online: some ReducerOf<Self> {
     Scope(state: \.welcome, action: \.welcome) {
       WelcomeFeature()
     }
@@ -656,7 +658,7 @@ struct AppFeature {
         recordPendingOpen(welcomeAction, into: &state)
         return .none
 
-      case .openLoop, .sidebar, .projects, .worktrees, .workspaces, .transfers,
+      case .openLoop, .sidebar, .newChat, .projects, .worktrees, .workspaces, .transfers,
         .sidebarNoteAnswered:
         return .none
       }

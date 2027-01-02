@@ -342,7 +342,8 @@ struct QuickChatCareTests {
   @Test func whatAChatDoesIsToldWhenItChanges() async throws {
     let now = LockedPresence()
     let chat = QuickChat(title: "asks", lastUsedAt: Date().addingTimeInterval(-3 * 86400))
-    try await withRegistry(Chats(), saved: [chat], presence: { _, _ in now.reading }) {
+    let presence: @Sendable (LoopNode, String?) async -> PresenceReading = { _, _ in now.reading }
+    try await withRegistry(Chats(), saved: [chat], presence: presence) {
       registry, store, _ in
       let client = Client()
       await registry.addConnection(id: client.id, connection: client)

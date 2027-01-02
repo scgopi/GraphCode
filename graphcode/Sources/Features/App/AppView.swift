@@ -283,7 +283,7 @@ struct AppView: View {
         heldRequests: project?.heldRequests ?? 0, waitingLoops: store.attentionItems.count,
         onReview: { store.send(.reviewAttentionTapped) })
     } else if store.detailSelection == .quickChats {
-      NoChatOpenView { store.send(.newQuickChatTapped) }
+      NewChatView(store: store)
     } else if store.projects.isEmpty {
       WelcomeView(store: store.scope(state: \.welcome, action: \.welcome))
     } else if store.selectedProjectPath == LoopGraphScope.globalPath {

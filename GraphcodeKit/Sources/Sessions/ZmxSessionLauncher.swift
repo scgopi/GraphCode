@@ -371,7 +371,8 @@ public enum ZmxSessionLauncher {
 
   static func loginShellInvocation(
     of command: String, arguments: [String], environment: [String: String] = [:],
-    scriptSuffix: String = "", usesWindowsShell: Bool = false, shell: String? = nil
+    scriptSuffix: String = "", usesWindowsShell: Bool = false, shell: String? = nil,
+    firstMessage: (FirstMessage, flag: String?)? = nil
   ) -> [String] {
     #if os(Windows)
       if usesWindowsShell {
@@ -401,10 +402,13 @@ public enum ZmxSessionLauncher {
       .joined()
     let prefix = exports.isEmpty ? "" : "env \(exports)"
     let resolvedShell = shell ?? ZshLocator.executablePath
+    let launch = "exec \(prefix)\(shellWord(command)) \"$@\"\(scriptSuffix)"
     // `$0` has to be something, and it shows up in error messages — name it after us.
     return [
       resolvedShell, "-i", "-l", "-c",
-      "exec \(prefix)\(shellWord(command)) \"$@\"\(scriptSuffix)",
+      firstMessage.map {
+        $0.script(launching: launch, program: shellWord(command), flag: $1)
+      } ?? launch,
       "graphcode",
     ] + arguments
   }
@@ -413,7 +417,8 @@ public enum ZmxSessionLauncher {
   /// that is possible (`NodDirectStart`), the login shell everywhere else.
   static func sessionInvocation(
     of command: String, arguments: [String], environment: [String: String],
-    scriptSuffix: String = "", backend: CLISessionBackendKind, isRemote: Bool
+    scriptSuffix: String = "", backend: CLISessionBackendKind, isRemote: Bool,
+    firstMessage: FirstMessage? = nil
   ) -> [String] {
     if startsDirectly(backend, isRemote: isRemote) {
       return NodDirectStart.zmxInvocation(
@@ -421,7 +426,8 @@ public enum ZmxSessionLauncher {
     }
     return loginShellInvocation(
       of: command, arguments: arguments, environment: environment, scriptSuffix: scriptSuffix,
-      usesWindowsShell: !isRemote, shell: isRemote ? ZshLocator.defaultPath : nil)
+      usesWindowsShell: !isRemote, shell: isRemote ? ZshLocator.defaultPath : nil,
+      firstMessage: firstMessage.map { ($0, backend.promptFlag) })
   }
 
   static func startsDirectly(_ backend: CLISessionBackendKind, isRemote: Bool) -> Bool {
@@ -1026,6 +1032,19 @@ public enum ZmxSessionLauncher {
   public static func startResult(
     _ node: LoopNode, projectPath: String? = nil
   ) async -> Result<CLISessionStartOutcome, CLISessionError> {
+    // Nod is given its first message by the app, over its own socket.
+    guard projectPath == nil, node.loopType == .sketch, node.backend != .nod else {
+      return await startResult(node, projectPath: projectPath, firstMessage: nil)
+    }
+    let message = FirstMessage(chat: node.id)
+    let result = await startResult(node, projectPath: nil, firstMessage: message)
+    if case .success = result, !message.isWaiting { message.arrived() }
+    return result
+  }
+
+  private static func startResult(
+    _ node: LoopNode, projectPath: String?, firstMessage: FirstMessage?
+  ) async -> Result<CLISessionStartOutcome, CLISessionError> {
     guard ZmxLocator.isInstalled else {
       return .failure(.unavailable("zmx is not installed"))
     }
@@ -1042,7 +1061,9 @@ public enum ZmxSessionLauncher {
       "zmx could not tell whether the session is running; not launching or ending it "
         + "(\(SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName))")
     switch startGate(for: await lifecycleState(node, projectPath: projectPath)) {
-    case .attach: return .success(.attached)
+    case .attach:
+      guard await firstMessage?.isLeftBehind() == true else { return .success(.attached) }
+      await kill(node, projectPath: projectPath)
     case .refuse: return .failure(couldNotTell)
     case .launch: break
     }
@@ -1057,8 +1078,11 @@ public enum ZmxSessionLauncher {
       if let result = resumed(outcome, isAlive: isAlive) { return result }
     }
     if opensBare {
+      firstMessage?.giveBack()
       guard let executable = node.backend.executableName,
-        let quiet = quietArguments(forNode: node, resuming: nil, projectPath: projectPath)
+        let quiet = quietArguments(
+          forNode: node, resuming: nil, projectPath: projectPath,
+          firstMessage: firstMessage?.isWaiting == true ? firstMessage : nil)
       else {
         return .failure(.unavailable("backend has no executable"))
       }
@@ -1121,6 +1145,7 @@ public enum ZmxSessionLauncher {
     case .unknown: return .failure(couldNotTell)
     case .absent, .exited: break
     }
+    firstMessage?.giveBack()
     return .failure(
       .failed(
         "zmx session did not become live "
@@ -1903,7 +1928,7 @@ public enum ZmxSessionLauncher {
   /// A session with nothing said in it: the conversation `sessionID`, or a new one.
   static func quietArguments(
     forNode node: LoopNode, resuming sessionID: String?, projectPath: String? = nil,
-    settings: GraphcodeSettings = GraphcodeSettingsStore.load()
+    settings: GraphcodeSettings = GraphcodeSettingsStore.load(), firstMessage: FirstMessage? = nil
   ) -> [String]? {
     guard let executable = executable(forNode: node, projectPath: projectPath) else {
       return nil
@@ -1953,7 +1978,8 @@ public enum ZmxSessionLauncher {
             settings: settings),
           hooksFile: hooksFile, remoteHooksPath: remoteEnvironmentPath, nodeID: node.id,
           projectPath: projectPath),
-        scriptSuffix: remoteHooksSuffix, backend: node.backend, isRemote: remote != nil)
+        scriptSuffix: remoteHooksSuffix, backend: node.backend, isRemote: remote != nil,
+        firstMessage: firstMessage)
   }
 
   /// The binary a node's session runs: the backend's CLI by name, which its login shell

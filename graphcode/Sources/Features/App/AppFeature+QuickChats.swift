@@ -14,25 +14,6 @@ extension AppFeature {
   var quickChatsReducer: some ReducerOf<Self> {
     Reduce { state, action in
       switch action {
-      case .newQuickChatTapped:
-        let chat = QuickChat(
-          title: "Chat — \(Date().formatted(.dateTime.month(.abbreviated).day()))",
-          backend: GraphcodeSettingsStore.load().defaultBackend, lastUsedAt: Date(),
-          awaitsName: true)
-        let known = Array(state.quickChats)
-        // One that is not in the file would have its session ended as nobody's.
-        guard
-          saved(
-            &state, "The chat could not be started, because it could not be saved.",
-            {
-              try quickChatStore.create(chat, known: known)
-            })
-        else { return .none }
-        state.quickChats.append(chat)
-        openQuickChat(chat, &state)
-        recordVisit(.quickChat(id: chat.id), &state)
-        return .none
-
       case .quickChatsTapped:
         state.detailSelection = .quickChats
         state.openLoop = nil
@@ -116,7 +97,7 @@ extension AppFeature {
     }
   }
 
-  private func saved(_ state: inout State, _ problem: String, _ change: () throws -> Void) -> Bool {
+  func saved(_ state: inout State, _ problem: String, _ change: () throws -> Void) -> Bool {
     do {
       try change()
       return true
@@ -158,6 +139,7 @@ extension AppFeature {
       title: chat.title,
       loopType: .composite,
       backend: chat.backend,
+      nodPick: chat.nodPick,
       createdAt: chat.createdAt)
     let layout = TerminalLayout.opening(
       forNode: chat.id, saved: terminalLayoutStore.load(forNode: chat.id))

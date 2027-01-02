@@ -26,6 +26,8 @@ public struct QuickChat: Identifiable, Codable, Equatable, Sendable {
   public var lastUsedAt: Date?
   /// Its title is a stand-in until the first message names it.
   public var awaitsName: Bool?
+  /// What was picked for a Nod chat before its first message.
+  public var nodPick: NodPick?
 
   public init(
     id: UUID = UUID(),
@@ -35,7 +37,8 @@ public struct QuickChat: Identifiable, Codable, Equatable, Sendable {
     activity: QuickChatActivity? = nil,
     pinnedPlace: Int? = nil,
     lastUsedAt: Date? = nil,
-    awaitsName: Bool? = nil
+    awaitsName: Bool? = nil,
+    nodPick: NodPick? = nil
   ) {
     self.id = id
     self.title = title
@@ -45,6 +48,7 @@ public struct QuickChat: Identifiable, Codable, Equatable, Sendable {
     self.pinnedPlace = pinnedPlace
     self.lastUsedAt = lastUsedAt
     self.awaitsName = awaitsName
+    self.nodPick = nodPick
   }
 
   public static let keptRunningFor: TimeInterval = 7 * 24 * 60 * 60
@@ -202,8 +206,12 @@ public struct QuickChatStore: Sendable {
     }
   }
 
+  /// What was written for this chat and no agent has yet.
+  public func firstMessage(of id: UUID) -> FirstMessage { FirstMessage(chat: id, in: directory) }
+
   public func delete(id: UUID) throws -> QuickChat? {
-    try locked {
+    defer { if chat(id: id) == nil { firstMessage(of: id).remove() } }
+    return try locked {
       var records = try records() ?? []
       guard let index = records.firstIndex(where: { Self.id($0) == id }) else { return nil }
       let removed = records.remove(at: index)

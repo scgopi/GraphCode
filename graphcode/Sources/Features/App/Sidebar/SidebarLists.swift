@@ -279,7 +279,8 @@ struct ChatListView: View {
       ScrollView {
         LazyVStack(spacing: 0) {
           SidebarCommandRow(
-            symbol: "pencil", title: "New chat", keys: "⇧⌘N", look: look(.new, nil)
+            symbol: "pencil", title: "New chat", keys: "⇧⌘N",
+            look: look(.new, AppSidebar.Place(store.state) == .chats ? .new : nil)
           ) { store.send(.newQuickChatTapped) }
           .id(SidebarItem.new)
           SidebarCommandRow(
@@ -350,20 +351,5 @@ struct ChatListView: View {
     case .chat(let id): store.send(.quickChatTapped(id))
     case .folder, .loop: break
     }
-  }
-}
-
-/// Beside the tab Chats while no chat is open.
-struct NoChatOpenView: View {
-  let newChat: () -> Void
-
-  var body: some View {
-    CanvasEmptyState(
-      symbol: "bubble.left.and.bubble.right", title: "No chat is open",
-      message: "A chat needs no folder. Ask anything, and it is kept in the list on the left.",
-      actionTitle: "New Chat", action: newChat
-    )
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(NodTokens.Palette.surfaceGround)
   }
 }

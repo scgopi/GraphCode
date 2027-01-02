@@ -143,6 +143,7 @@ public actor ProjectRegistry {
       // The one type that opens with nothing said, unless the person wrote it.
       loopType: .sketch,
       backend: chat.backend,
+      nodPick: chat.nodPick,
       state: .idle,
       createdAt: chat.createdAt)
   }

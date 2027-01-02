@@ -26,6 +26,8 @@ struct QuickChatsCanvasTests {
     let store = TestStore(initialState: state) {
       AppFeature()
     } withDependencies: {
+      $0.continuousClock = ImmediateClock()
+      $0.date = .constant(Date(timeIntervalSince1970: 1_800_000_000))
       $0.quickChatStore = QuickChatStore(baseDirectory: directory)
       $0.terminalLayoutStore = TerminalLayoutStore(baseDirectory: directory)
       $0.orchestratorClient.send = { _ in }
@@ -67,6 +69,9 @@ struct QuickChatsCanvasTests {
     // The empty state's button and the canvas's + are the same action, and a chat made
     // from either opens straight into its session — a chat exists to be talked to.
     await store.send(.newQuickChatTapped)
+    #expect(store.state.quickChats.isEmpty, "a chat is made by its first message")
+    await store.send(.newChat(.textChanged("Hello there")))
+    await store.send(.newChat(.sendTapped))
     #expect(store.state.quickChats.count == 1)
     #expect(store.state.openLoop?.node.id == store.state.quickChats.first?.id)
     // Closing that workspace lands back on the chats canvas, not on some folder.

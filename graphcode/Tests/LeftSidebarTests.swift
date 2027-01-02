@@ -393,7 +393,8 @@ struct LeftSidebarTabTests {
     await store.skipReceivedActions()
     await store.send(.sidebar(.newTapped))
     await store.skipReceivedActions()
-    #expect(store.state.quickChats.count == before + 1)
+    #expect(store.state.quickChats.count == before, "a chat is made by its first message")
+    #expect(store.state.openLoop == nil && store.state.detailSelection == .quickChats)
   }
 
   @Test func aLoopPutUnderAParentUnfoldsItAndOldOnesStay() async throws {

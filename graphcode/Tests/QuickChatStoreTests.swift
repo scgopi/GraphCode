@@ -31,6 +31,9 @@ final class QuickChatStoreTests {
       AppFeature()
     } withDependencies: {
       $0.quickChatStore = store
+      $0.continuousClock = ImmediateClock()
+      $0.orchestratorClient.send = { _ in }
+      $0.date = .constant(Date(timeIntervalSince1970: 1_800_000_000))
       $0.terminalLayoutStore = TerminalLayoutStore(baseDirectory: folder)
       $0.loopHistoryStore = LoopHistoryStore(baseDirectory: folder)
     }
@@ -45,7 +48,8 @@ final class QuickChatStoreTests {
     let theirs = QuickChat(title: "From another program")
     try store.create(theirs)
 
-    await app.send(.newQuickChatTapped)
+    await app.send(.newChat(.textChanged("Hello you")))
+    await app.send(.newChat(.sendTapped))
     await app.send(.quickChatRenameRequested(mine.id))
     await app.send(.quickChatRenameTitleChanged("Mine, renamed"))
     await app.send(.quickChatRenameConfirmed)
@@ -91,7 +95,8 @@ final class QuickChatStoreTests {
     #expect(took < .seconds(3))
     #expect(app.state.quickChats[id: chat.id] != nil, "a chat that is still saved is still shown")
     #expect(app.state.welcome.errorMessage == "The chat could not be deleted.")
-    await app.send(.newQuickChatTapped)
+    await app.send(.newChat(.textChanged("Hello you")))
+    await app.send(.newChat(.sendTapped))
     #expect(app.state.openLoop == nil)
     #expect(store.load() == [chat])
   }
@@ -105,7 +110,9 @@ final class QuickChatStoreTests {
     #expect(try String(contentsOf: file, encoding: .utf8) == words)
 
     let known = QuickChat(title: "Still in the app")
-    await app([known]).send(.newQuickChatTapped)
+    let app = app([known])
+    await app.send(.newChat(.textChanged("Hello you")))
+    await app.send(.newChat(.sendTapped))
     #expect(store.load().count == 2)
     #expect(store.load().first == known)
     let aside = try #require(try damaged().first)
