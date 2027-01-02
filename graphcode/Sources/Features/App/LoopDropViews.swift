@@ -44,7 +44,9 @@ extension LoopDropPlanner {
     in targetGraph: LoopGraph
   ) -> LoopDropHighlight {
     if payload.projectPath != target.projectPath {
-      if targetGraph.isGlobal { return .refused }
+      if targetGraph.isGlobal || payload.projectPath == LoopGraphScope.globalPath {
+        return .refused
+      }
       if case .loop(let id, _) = target, targetGraph.nodes[id: id] == nil { return .refused }
       return move ? .move : .copy
     }
@@ -188,6 +190,8 @@ enum LoopDragProvider {
         return nil
       }
     }
+    // A loop of the Graph has an order there and no other place to go.
+    guard !graph.isGlobal else { return provider }
     let title = node.title
     provider.registerFileRepresentation(
       forTypeIdentifier: UTType.zip.identifier, fileOptions: [], visibility: .all

@@ -187,6 +187,8 @@ struct NodChatFeature {
     /// `steps` are the plan as the human left it; nil runs it as Nod proposed it.
     case runPlanTapped(planID: String, mode: NodCommand.RunPlan.Mode, steps: [NodPlanStep]? = nil)
     case sendDraftTapped(draftID: String, text: String)
+    /// What the person wrote before this chat was there.
+    case firstMessage(NodCommand.Send)
     case signInTapped
     case settingsTapped
     case raiseCapTapped
@@ -414,6 +416,10 @@ struct NodChatFeature {
       case .sendDraftTapped(let draftID, let text):
         return sendDraft(&state, draftID, text)
 
+      case .firstMessage(let message):
+        state.expectMessage()
+        return command(.send(message), state, id: state.nodeID)
+
       case .continueTapped, .noticeDismissed, .signInChecked, .signInDeferred, .signedIn,
         .signInTapped, .settingsTapped:
         return noticeAction(&state, action)
@@ -617,7 +623,7 @@ extension NodChatFeature {
     }
   }
 
-  func command(_ command: NodCommand, _ state: State) -> Effect<Action> {
+  func command(_ command: NodCommand, _ state: State, id: UUID = UUID()) -> Effect<Action> {
     let command = command.sent(seeing: state.transcript.openAskIDs)
     let directory = state.stateDirectory
     let (hosted, added) = (state.hosted, state.filesAddedHere)
@@ -635,7 +641,6 @@ extension NodChatFeature {
         }
       }
       var lastError = NodControlError.unreachable("no reply")
-      let id = UUID()
       let end = ContinuousClock.now.advanced(by: Self.longestWait)
       for attempt in 0..<Self.runtimeWaitAttempts
       where attempt == 0 || ContinuousClock.now < end {

@@ -22,7 +22,7 @@ extension AppFeature {
         state.jumpQuery = ""
         state.jumpSelection = 0
         state.jumpShowsAllLoops = false
-        state.jumpShowsAllMail = false
+        state.jumpShowsAll = JumpPalette.ShowsAll()
         state.isJumpPresented = true
         return .none
 
@@ -36,7 +36,7 @@ extension AppFeature {
         // *now*, and holding an index across a changed list points it at a stranger.
         state.jumpSelection = 0
         state.jumpShowsAllLoops = false
-        state.jumpShowsAllMail = false
+        state.jumpShowsAll = JumpPalette.ShowsAll()
         return .none
 
       case .jumpSelectionMoved(let offset):
@@ -57,9 +57,19 @@ extension AppFeature {
         state.jumpSelection = zip(before, state.jumpRows).prefix { $0 == $1 }.count
         return .none
 
+      case .jumpAllChatsShown:
+        let before = state.jumpRows
+        state.jumpShowsAll.chats = true
+        state.jumpSelection = zip(before, state.jumpRows).prefix { $0 == $1 }.count
+        return .none
+
+      case .jumpChatSelected(let id):
+        state.isJumpPresented = false
+        return .send(.quickChatTapped(id))
+
       case .jumpAllMailShown:
         // The highlight stays on its row, where the first of the other messages now is.
-        state.jumpShowsAllMail = true
+        state.jumpShowsAll.mail = true
         return .none
 
       case .jumpMailSelected(let mail):
@@ -91,9 +101,31 @@ extension AppFeature.State {
     let graphs = projects.map { (graph: $0.graph, path: $0.id) }
     let isMailOn = SettingsModel.shared.settings.mailroomEnabled
     let mail = isMailOn ? JumpPalette.mail(query: jumpQuery, graphs: graphs) : []
-    let loops = JumpPalette.loops(
-      query: jumpQuery, graphs: graphs, attention: Set(attentionItems.map(\.nodeID)),
-      showsAll: jumpShowsAllLoops, forgives: mail.isEmpty)
-    return JumpPalette.rows(loops: loops, mail: mail, showsAllMail: jumpShowsAllMail)
+    let isAnswered = jumpChats.typed == jumpQuery
+    // Of an earlier letter only what still fits, until the answer is here.
+    let found = jumpChats.found.enumerated().filter {
+      isAnswered || LoopSearch.holds($0.element.said.text, jumpQuery)
+    }
+    let said = Dictionary(
+      found.map { ($0.element.id, LoopSearch.Said(text: $0.element.said, rank: $0.offset)) }
+    ) { first, _ in first }
+    func search(forgives: Bool) -> (loops: JumpPalette.Loops, chats: JumpPalette.Chats) {
+      (
+        JumpPalette.loops(
+          query: jumpQuery, graphs: graphs, attention: Set(attentionItems.map(\.nodeID)),
+          said: said,
+          showsAll: jumpShowsAllLoops, forgives: forgives),
+        JumpPalette.chats(
+          query: jumpQuery, chats: Array(quickChats), said: said, showsAll: jumpShowsAll.chats,
+          forgives: forgives)
+      )
+    }
+    var (loops, chats) = search(forgives: false)
+    if loops.shown.isEmpty, chats.shown.isEmpty, mail.isEmpty, isAnswered {
+      (loops, chats) = search(forgives: true)
+    }
+    return JumpPalette.rows(
+      loops: loops, chats: chats, chatsFirst: sidebarTab == .chats, mail: mail,
+      showsAllMail: jumpShowsAll.mail)
   }
 }

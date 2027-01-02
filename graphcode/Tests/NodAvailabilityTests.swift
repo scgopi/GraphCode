@@ -15,7 +15,9 @@ struct NodAvailabilityTests {
   /// Changes nothing for a task that has no ramp of its own.
   static let letTasksDecide: Void = {
     let before = NodRuntimeLocation.isAvailable
-    NodRuntimeLocation.isAvailable = { NodRuntimeLocator.rampHere ?? before() }
+    NodRuntimeLocation.isAvailable = {
+      NodRuntimeLocator.switchHere?() ?? NodRuntimeLocator.rampHere ?? before()
+    }
   }()
 
   func withNod(_ isOn: Bool = true, _ body: () async throws -> Void) async rethrows {

@@ -87,7 +87,10 @@ public enum OrphanedSessionReaper {
         // drop live sessions out of this set for a reap to kill.
         workspaceLive.formUnion(graph.nodesAtAnyDepth.map(\.id))
       }
-      workspaceLive.formUnion(QuickChatStore(baseDirectory: directory).load().map(\.id))
+      guard let chats = try? QuickChatStore(baseDirectory: directory).sessionOwners() ?? [] else {
+        return nil
+      }
+      workspaceLive.formUnion(chats)
 
       let layouts = directory.appendingPathComponent("terminal-layouts", isDirectory: true)
       let layoutFiles =

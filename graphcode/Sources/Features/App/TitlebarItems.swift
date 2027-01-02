@@ -77,49 +77,55 @@ struct TitleRowMiddle: ToolbarContent {
 /// The sidebar's bottom-left update banner — quiet standing news that a newer build is
 /// waiting, set by the silent launch check (`AppFeature.checkForUpdatesInBackground`).
 ///
-/// Accent blue, not amber: an update is an offer, not something that needs a human the
-/// way the attention surfaces do. Clicking it opens the same offer alert the menu's
-/// "Check for Updates" raises on success — Install / Release Notes / Later.
+/// macOS adds its own button only beside another item of the sidebar, and there is none.
+struct SidebarToggle: ViewModifier {
+  @Binding var columns: NavigationSplitViewVisibility
+
+  func body(content: Content) -> some View {
+    content
+      .toolbar(removing: .sidebarToggle)
+      .toolbar {
+        ToolbarItem(placement: .primaryAction) {
+          Button {
+            withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+          } label: {
+            Label("Sidebar", systemImage: "sidebar.left")
+          }
+          .help(columns == .detailOnly ? "Show the sidebar" : "Hide the sidebar")
+        }
+      }
+  }
+}
+
+/// Gray and not orange: an update is an offer, nothing waits for a person. A click opens the same
+/// offer as the menu's "Check for Updates".
 struct SidebarUpdateBanner: View {
   let version: String
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
-      HStack(spacing: 8) {
-        Image(systemName: "arrow.down.circle.fill")
-          .font(.system(size: 14))
-          .foregroundStyle(Self.accent)
-        VStack(alignment: .leading, spacing: 1) {
-          Text("Update available")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.92))
-          Text("\(version) · click to install")
-            .font(.system(size: 10.5))
-            .foregroundStyle(.white.opacity(0.55))
-            .lineLimit(1)
+      HStack(spacing: 14) {
+        Image(systemName: "arrow.up")
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(NodStyle.secondary)
+          .frame(width: 16)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Version \(version)").font(.system(size: 13)).foregroundStyle(NodStyle.body)
+          Text("Ready to install").font(.system(size: 12)).foregroundStyle(NodStyle.secondary)
         }
+        .lineLimit(1)
         Spacer(minLength: 0)
       }
-      .padding(.vertical, 7)
-      .padding(.horizontal, 10)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      // Two layers, and the opaque one is load-bearing. A 12% tint over the sidebar's own
-      // translucency let whatever sat behind the window read straight through the banner,
-      // and 10.5pt secondary text over a moving background is text nobody can read. The
-      // tint keeps its accent; `surface` is what stops the room showing through it.
-      .background(Self.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
-      .background(Self.surface, in: RoundedRectangle(cornerRadius: 8))
-      .overlay {
-        RoundedRectangle(cornerRadius: 8).stroke(Self.accent.opacity(0.45), lineWidth: 1)
-      }
+      .padding(.horizontal, 12)
+      .frame(height: 44)
+      .background(
+        RoundedRectangle(cornerRadius: 8).fill(NodTokens.LeftSidebar.tabs)
+      )
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .help("A newer version of GraphCode is available — click to install")
+    .focusable(false)
+    .help("Install version \(version)")
   }
-
-  private static let accent = Color(red: 0.039, green: 0.518, blue: 1.0)  // #0A84FF
-  /// Fully opaque, and a shade lighter than the sidebar it sits on so the banner still
-  /// reads as a raised control rather than a painted-over rectangle.
-  private static let surface = Color(red: 0.145, green: 0.149, blue: 0.161)
 }

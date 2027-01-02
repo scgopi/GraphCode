@@ -179,6 +179,11 @@ extension LoopWorkspaceFeature {
   /// A no-op while one is alive, so opening the pane can ask unconditionally.
   func requestNodSession(_ state: State) -> Effect<Action> {
     let nodeID = state.node.id
+    guard !state.isQuickChat else {
+      return .run { [orchestratorClient] _ in
+        try? await orchestratorClient.send(.openQuickChat(id: nodeID))
+      }
+    }
     return nodGraphEffect(state) { send in try await send(.resumeSession(nodeID)) }
   }
 

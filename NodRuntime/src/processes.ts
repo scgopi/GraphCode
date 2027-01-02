@@ -284,11 +284,19 @@ export class Commands {
     // The program goes on, so what it started since the last look can still be found.
     if (since !== undefined) await this.look();
     const until = performance.now() + patienceMs;
+    // Shorter: in some containers `ps` never gives an age.
+    const agesUntil = performance.now() + Math.min(patienceMs, 2000);
+    const hasAges = ({ all, own }: Look) => own !== undefined && !all.some(({ pid, seconds }) => seconds === undefined && this.known.some((one) => one.pid === pid));
     const left = async () => {
       let seen = await look();
-      while (!seen && performance.now() < until) {
+      let seenAt = performance.now();
+      while (seen ? !hasAges(seen) && performance.now() < agesUntil : performance.now() < until) {
         await new Promise((resolve) => setTimeout(resolve, 200));
-        seen = await look();
+        const next = await look();
+        // By an old one a stranger's program could be ended: a pid is given out again.
+        if (!next && performance.now() - seenAt < 3000) continue;
+        seen = next;
+        seenAt = performance.now();
       }
       if (!seen) return undefined;
       const { all, own } = seen;

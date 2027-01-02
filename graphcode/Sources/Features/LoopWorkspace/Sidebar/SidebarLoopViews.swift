@@ -104,8 +104,12 @@ struct SidebarLoopRow: View {
   }
 }
 
+@MainActor
 enum SidebarClipboard {
-  static func copy(_ text: String, to board: NSPasteboard = .general) {
+  /// Tests use one of their own, so a run never touches the person's.
+  static var board = NSPasteboard.general
+
+  static func copy(_ text: String) {
     board.clearContents()
     board.setString(text, forType: .string)
   }

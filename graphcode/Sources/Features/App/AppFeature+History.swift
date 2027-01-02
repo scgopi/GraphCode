@@ -53,9 +53,8 @@ extension AppFeature {
       return resumeCodespace(projectPath)
     case .quickChat(let id):
       guard let chat = state.quickChats[id: id] else { return .none }
-      openQuickChat(chat, &state)
+      return reopenQuickChat(chat, &state)
     }
-    return .none
   }
 
   /// Whether a remembered visit can still be opened *right now*. A closed project or a

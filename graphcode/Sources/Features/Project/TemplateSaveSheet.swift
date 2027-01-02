@@ -140,8 +140,8 @@ struct TemplateSaveSheetHost: ViewModifier {
   func body(content: Content) -> some View {
     content.sheet(
       item: Binding(
-        get: { store.showingNewNodeForm ? nil : store.templates.pendingSave },
-        set: { if $0 == nil, !store.showingNewNodeForm { store.send(.saveTemplateCancelled) } }
+        get: { store.isFormOnScreen ? nil : store.templates.pendingSave },
+        set: { if $0 == nil, !store.isFormOnScreen { store.send(.saveTemplateCancelled) } }
       )
     ) { _ in
       TemplateSaveSheet(store: store)
@@ -156,7 +156,7 @@ struct TemplateSaveNoticeBar: View {
   let store: StoreOf<ProjectFeature>
 
   var body: some View {
-    if let notice = store.templates.saveNotice, !store.showingNewNodeForm {
+    if let notice = store.templates.saveNotice, !store.isFormOnScreen {
       HStack(spacing: 8) {
         Text("Saved to")
           .font(.system(size: 11))

@@ -69,6 +69,7 @@ extension WorkspaceClient: DependencyKey {
     },
     delete: { workspace in
       if let refusal = workspace.refusal(for: .delete) { throw refusal }
+      ChatSearch.deleteIndex(of: workspace)
 
       // Order matters. The agent is `KeepAlive`, so a daemon still loaded over a deleted
       // directory is restarted by launchd and recreates it — the workspace comes back
@@ -89,6 +90,8 @@ extension WorkspaceClient: DependencyKey {
     },
     rename: { workspace, name in
       if let refusal = workspace.refusal(for: .rename) { throw refusal }
+      // Nobody would look under the old name again. The new one reads the chats anew.
+      ChatSearch.deleteIndex(of: workspace)
       return try workspace.renamed(to: name)
     },
     summarize: { workspaces in

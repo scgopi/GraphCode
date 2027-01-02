@@ -36,6 +36,7 @@ import PackageDescription
       "Workspace.swift",
       "WorkspaceLock.swift",
       "QuickChatStore.swift",
+      "FirstMessage.swift",
       "Sessions/QuickChatSessionRegistry.swift",
       "ProjectPersistence.swift",
       "ProjectPersistence+Export.swift",

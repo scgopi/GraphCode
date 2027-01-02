@@ -1,34 +1,29 @@
 import ComposableArchitecture
 import GraphcodeKit
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The new-loop dialog (docs/06-ux-terminals.md#node-configuration-panel): what kind of
-/// loop, then the fields that kind actually needs, then the bindings every kind shares,
-/// then a plain sentence saying what Create will do.
-///
-/// Rebuilt around three fixes, each of which was a real defect rather than a taste:
-///
-/// - **The type control only named the types.** Four segments reading "Goal-based /
-///   Time-based / Turn-based / Proactive" ask the reader to already know the taxonomy
-///   the dialog exists to teach, and read as a filter rather than as the mode switch
-///   they are. Now `LoopTypeChooser` — tiles that say what each type does.
-/// - **The form documented itself in placeholders**, which vanish on the first keystroke,
-///   exactly when the person typing needs them. Help text now sits under each field
-///   (`DraftField`), which macOS `Form` cannot do — hence the hand-laid `VStack` and the
-///   loss of `.formStyle(.columns)`, whose right-aligned label column is also what
-///   squeezed "Measured by" until its own placeholder truncated.
-/// - **Two of the four types had nothing to fill in.** A turn-based loop had no task
-///   field at all, so its session opened bare; a composite was one sentence and no
-///   fields, so nothing about it could be decided in the dialog that creates it.
-///
-/// A view of its own rather than a property on `ProjectCanvasView`: the Graph overview
-/// presents the same form for the global graph's own triggers, and two copies of a form
-/// whose fields are load-bearing would drift.
+/// New loop, as a page beside the sidebar: the task, what its type needs, who does it and where.
 struct NodeDraftForm: View {
+  struct Folder: Equatable, Identifiable {
+    let path: String
+    let name: String
+    var awayReason: String?
+    var id: String { path }
+  }
+
   @Bindable var store: StoreOf<ProjectFeature>
+  var readNodSettings: () -> NodSettings = { SettingsModel.shared.settings.nod }
+  /// The other places the loop can go to.
+  var folders: [Folder] = []
+  var move: (String) -> Void = { _ in }
+
   @Environment(\.handoverAccess) private var handover
   @State private var nodSignedIn: Bool?
-  var readNodSettings: () -> NodSettings = { SettingsModel.shared.settings.nod }
+  @State private var isEditing = false
+  @State private var showsMore = false
+  @State private var focusRequests = 0
+
   private var nodSettings: NodSettings {
     isRemoteProject ? HostNodSettings(readNodSettings()).onAHost : readNodSettings()
   }
@@ -46,170 +41,214 @@ struct NodeDraftForm: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    GeometryReader { pane in
       if store.templates.isPickerOpen {
-        // The picker replaces the body while it is open — the same sheet, not a
-        // second window (PROMPT_TEMPLATES.md § Picker).
         TemplatePickerView(store: store)
+          .padding(20)
+          .frame(maxWidth: 600, maxHeight: 640)
+          .background(RoundedRectangle(cornerRadius: 16).fill(NodTokens.Palette.surfaceBox))
+          .padding(20)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        header
-        appliedState
-        LoopTypeChooser(selection: $store.draftLoopType)
         ScrollView {
-          VStack(alignment: .leading, spacing: 16) {
-            typeFields
-            Divider().overlay(Color.white.opacity(0.08))
-            runsAs
-            NodeDraftRecap(draft: store.draft, worktree: store.draftWorktree)
-          }
-          .padding(.bottom, 4)
+          page(maximumHeight: max(pane.size.height * 0.3, 60))
+            .frame(maxWidth: 742)
+            .padding(20)
+            .frame(maxWidth: .infinity, minHeight: pane.size.height)
         }
-        .scrollIndicators(.automatic)
-        footer
+        .scrollBounceBehavior(.basedOnSize)
       }
     }
-    .padding(.horizontal, 22)
-    .padding(.top, 20)
-    .padding(.bottom, 18)
-    // Flexible on both axes so the sheet can be dragged larger — a fixed frame is what
-    // pinned it. The ideal height grew with the chooser, which is a band and a rule
-    // taller now that Main sits above the grid.
-    .frame(minWidth: 520, idealWidth: 520, maxWidth: .infinity)
-    .frame(minHeight: 560, idealHeight: 760, maxHeight: .infinity)
-    .background(Theme.sheet)
-    .modifier(HandoverSheetInForm())
-    // Save-as-template's sheet: the dialog is already a sheet, and one prompt plus a
-    // name and a destination is all the ceremony a save needs.
+    .background(NodTokens.Palette.surfaceGround)
     .sheet(item: $store.templates.pendingSave) { _ in
       TemplateSaveSheet(store: store)
     }
-    // ⌘V with a picture on the pasteboard. Caught at the dialog rather than at the
-    // field: the focused `TextField`'s own editor takes the keystroke and can only
-    // accept text, so a pasted screenshot would land nowhere and read as the dialog
-    // ignoring it. Off while the template picker has the body — that sheet's ⌘V
-    // belongs to its search field.
+    // A text field takes only words from ⌘V, so a picture is caught before it.
     .catchingPastedImages(isEnabled: !store.templates.isPickerOpen) { payload in
       store.send(.draftAttachment(.imageArrived(payload)))
     }
-  }
-
-  private var header: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 8) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text("New Node").font(.system(size: 16, weight: .semibold))
-        Text("in \(store.graph.project.name)")
-          .font(.system(size: 12))
-          .foregroundStyle(.white.opacity(0.45))
-      }
-      Spacer(minLength: 8)
-      templatesButton
-    }
-  }
-
-  /// Action blue, never a loop-type hue — templates are chrome, not taxonomy, and
-  /// there is no sixth colour in this feature (PROMPT_TEMPLATES.md § What changes
-  /// in the New Node dialog).
-  private var templatesButton: some View {
-    Button {
-      store.send(.templatesButtonTapped)
-    } label: {
-      HStack(spacing: 6) {
-        Text("Templates")
-          .font(.system(size: 11.5, weight: .semibold))
-          .foregroundStyle(Color(red: 0.706, green: 0.843, blue: 1.0).opacity(0.95))
-        Text("⌘T")
-          .font(.system(size: 10, design: .monospaced))
-          .foregroundStyle(.white.opacity(0.6))
-      }
-      .padding(.horizontal, 10)
-      .frame(height: 26)
-      .background(
-        Theme.paneFocusTint.opacity(0.14), in: RoundedRectangle(cornerRadius: 6)
-      )
-      .overlay {
-        RoundedRectangle(cornerRadius: 6)
-          .stroke(Theme.paneFocusTint.opacity(0.4), lineWidth: 1)
-      }
-    }
-    .buttonStyle(.plain)
-    .keyboardShortcut("t", modifiers: .command)
-  }
-  @ViewBuilder
-  private var typeFields: some View {
-    switch store.draftLoopType {
-    case .sketch: SketchDraftFields(store: store)
-    case .goalBased: GoalDraftFields(store: store)
-    case .timeBased: TimedDraftFields(store: store)
-    case .turnBased: TurnDraftFields(store: store)
-    case .composite: CompositeDraftFields(store: store)
-    }
-  }
-
-  /// The bindings every type shares. Worktrees are hidden for a remote project —
-  /// creating one would have to happen on the remote host, which v1 doesn't do
-  /// (docs/09-remote-repositories.md) — and for the global graph, whose loops belong to
-  /// no repository at all.
-  private var runsAs: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      DraftSectionCaption(text: "RUNS AS")
-      HStack(alignment: .top, spacing: 10) {
-        DraftField(
-          label: "Agent", fromTemplate: store.templateSetFields.contains(.backend)
-        ) {
-          RunsAsAgentMenu(
-            backend: $store.draftBackend, loopType: store.draftLoopType,
-            projectPath: store.graph.project.path, nodStart: nodStart, nodSignedIn: nodSignedIn)
-        }
-        if store.draftBackend == .nod {
-          DraftField(label: "Model") {
-            NodDraftModelField(
-              pick: $store.draftNodPick, start: nodStart, settings: nodSettings,
-              loopType: store.draftLoopType, isOnHost: isRemoteProject)
-          }
-        } else {
-          DraftField(label: "Model") {
-            Picker(
-              "",
-              selection: Binding(
-                get: { store.draftModelTier ?? .standard },
-                set: { store.draftModelTier = $0 }
-              )
-            ) {
-              ForEach(ModelTier.allCases, id: \.self) { tier in
-                Text(tier.displayName).tag(tier)
-              }
-            }
-            .labelsHidden()
-          }
-        }
-        if !isRemoteProject && !store.graph.isGlobal {
-          DraftField(
-            label: "Branch", fromTemplate: store.templateSetFields.contains(.branch)
-          ) {
-            Picker("", selection: $store.draftWorktree) {
-              Text("This folder").tag(ProjectFeature.WorktreeSelection.none)
-              ForEach(store.availableWorktrees) { worktree in
-                Text(worktree.branch).tag(ProjectFeature.WorktreeSelection.existing(worktree))
-              }
-              Text("New branch…").tag(ProjectFeature.WorktreeSelection.newBranch)
-            }
-            .labelsHidden()
-          }
+    .onDrop(of: [.fileURL, .image], isTargeted: nil) { providers in
+      Task { @MainActor in
+        for provider in providers {
+          let payload = await DraftImageImport.payload(from: [provider])
+          attach(payload)
         }
       }
+      return true
+    }
+    .onExitCommand { store.send(.newNodeFormPutAside) }
+    .onChange(of: store.templates.focusRequest == .brief, initial: true) { _, wants in
+      guard wants else { return }
+      focusRequests += 1
+      store.send(.templateFocusConsumed)
+    }
+    .task(id: nodStart.engine) { await readSignIn() }
+  }
+
+  private func page(maximumHeight: CGFloat) -> some View {
+    VStack(spacing: 0) {
+      Text(store.draftLoopType == .composite ? "What is the group called?" : "What should it do?")
+        .font(.nod(size: 22, weight: .semibold))
+        .foregroundStyle(NodStyle.ink)
+        .accessibilityAddTraits(.isHeader)
+      if let belonging {
+        Text(belonging).font(.nod(size: 13)).foregroundStyle(NodStyle.secondary)
+          .lineLimit(1).padding(.top, 4)
+      }
+      VStack(alignment: .leading, spacing: 10) {
+        AppliedTemplateStrip(store: store)
+        box(maximumHeight: maximumHeight)
+      }
+      .padding(.top, 20)
+      NewLoopPlace(store: store, folders: folders, move: move).padding(.top, 8).padding(
+        .horizontal, 8)
       if store.draftWorktree == .newBranch {
-        DraftTextField(placeholder: "branch name", text: $store.draftBranch, isMono: true)
-      }
-      if store.draftLoopType == .sketch {
-        Text(
-          "Main loops don't cut a worktree by default — most of them read rather than "
-            + "write. Pick a branch here if this one will."
+        NewLoopField(
+          label: "Name of the branch", placeholder: "Name of the branch",
+          text: $store.draftBranch, isMono: true, takesFocusRequest: store.templateFocus(.branch),
+          onTokenJump: store.tokenJump, submit: create
         )
-        .font(.system(size: 11))
-        .foregroundStyle(.white.opacity(0.6))
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, 8)
       }
-      // The capability logic stays exactly where it was — this only shows what it says.
+      LoopTypeChips(types: LoopType.allCases, chosen: store.draftLoopType) {
+        store.send(.draftTypeChosen($0))
+      }
+      .padding(.top, 16)
+      Text(LoopTypeChips.sentence(store.draftLoopType))
+        .font(.nod(size: 13)).foregroundStyle(NodStyle.secondary)
+        .multilineTextAlignment(.center)
+        .padding(.top, 12)
+      notes.padding(.top, 12)
+    }
+  }
+
+  /// The loop this one will hang off, or the group it goes into.
+  private var belonging: String? {
+    if let parent = store.draftParentNodeID.flatMap({ store.canvasGraph.nodes[id: $0] }) {
+      return store.draftParentIsCustodial ? "Child of \(parent.title)" : "After \(parent.title)"
+    }
+    return store.openComposite.map { "In the group \($0.title)" }
+  }
+
+  // MARK: The box
+
+  private func box(maximumHeight: CGFloat) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      NodComposerTextView(
+        text: Binding(get: { store.currentBriefText }, set: write),
+        placeholder: placeholder,
+        focus: NodPaneFocus(isActive: true, request: focusRequests),
+        onEditing: { isEditing = $0 },
+        onReturn: create,
+        onCommandReturn: create,
+        onEscape: { store.send(.newNodeFormPutAside) },
+        onTab: store.tokenJump,
+        onAttach: attach,
+        maximumHeight: maximumHeight
+      )
+      .fixedSize(horizontal: false, vertical: true)
+      .accessibilityLabel(placeholder)
+      DraftAttachmentStrip(store: store).padding(.top, 8)
+      if store.draftLoopType != .sketch {
+        NewLoopLines(store: store, showsMore: $showsMore, submit: create)
+      }
+      controls.padding(.top, 12)
+        .padding(.leading, store.draftLoopType == .composite ? 0 : -6)
+    }
+    .padding(EdgeInsets(top: 15, leading: 18, bottom: 11, trailing: 14))
+    .background(
+      RoundedRectangle(cornerRadius: NodTokens.Radius.messageBox)
+        .fill(NodTokens.Palette.surfaceBox)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: NodTokens.Radius.messageBox)
+        .stroke(isEditing ? NodStyle.boxTyping : NodTokens.Palette.lineStrong, lineWidth: 1))
+  }
+
+  private func write(_ text: String) {
+    switch store.draftLoopType {
+    case .sketch: store.draftSketchNote = text
+    case .goalBased: store.draftGoal = text
+    case .timeBased: store.draftTimedTask = text
+    case .turnBased: store.draftFirstInstruction = text
+    case .composite: store.draftTitle = text
+    }
+  }
+
+  private var placeholder: String {
+    switch store.draftLoopType {
+    case .sketch: "Write the task, or leave it empty and start"
+    case .goalBased: "Write the task"
+    case .timeBased: "Write what to do each time"
+    case .turnBased: "Write what to do first"
+    case .composite: "Name of the group"
+    }
+  }
+
+  private var controls: some View {
+    HStack(spacing: 8) {
+      if store.draftLoopType != .composite {
+        Button(action: pickPictures) {
+          Image(systemName: "paperclip").font(.nod(size: 14)).frame(width: 28, height: 28)
+        }
+        .buttonStyle(NodPickerFill(radius: 6))
+        .foregroundStyle(NodStyle.secondary)
+        .help("Attach a picture")
+        .accessibilityLabel("Attach a picture")
+      }
+      RunsAsAgentMenu(
+        backend: $store.draftBackend, loopType: store.draftLoopType,
+        projectPath: store.graph.project.path, nodStart: nodStart, nodSignedIn: nodSignedIn)
+      model
+      Spacer(minLength: 8)
+      Button(action: create) {
+        Image(systemName: "arrow.up")
+          .font(.nod(size: 13, weight: .semibold))
+          .foregroundStyle(canCreate ? NodTokens.Palette.actionOnFill : NodStyle.secondary)
+          .frame(width: 28, height: 28)
+          .background(
+            Circle().fill(canCreate ? NodStyle.action : NodTokens.Palette.surfaceControl)
+          )
+          .contentShape(Circle())
+      }
+      .buttonStyle(.plain)
+      .disabled(!canCreate)
+      .help(missing ?? NodeDraftRecap(draft: store.draft, worktree: store.draftWorktree).sentence)
+      .accessibilityLabel(store.draftLoopType == .composite ? "Create and open" : "Start")
+    }
+  }
+
+  @ViewBuilder private var model: some View {
+    if store.draftBackend == .nod {
+      NodDraftModelField(
+        pick: $store.draftNodPick, start: nodStart, settings: nodSettings,
+        loopType: store.draftLoopType, isOnHost: isRemoteProject, isQuiet: true)
+    } else {
+      let tier = store.draftModelTier ?? .standard
+      Menu {
+        Picker(
+          "Model", selection: Binding(get: { tier }, set: { store.draftModelTier = $0 })
+        ) {
+          ForEach(ModelTier.allCases, id: \.self) { Text($0.displayName).tag($0) }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+      } label: {
+        Text(tier.displayName).font(.nod(size: 12.5)).foregroundStyle(NodStyle.secondary)
+          .lineLimit(1).frame(minHeight: 28).contentShape(Rectangle())
+      }
+      .menuStyle(.button)
+      .menuIndicator(.hidden)
+      .buttonStyle(.plain)
+      .fixedSize()
+      .accessibilityLabel("Model: \(tier.displayName)")
+    }
+  }
+
+  // MARK: What stands in the way
+
+  @ViewBuilder private var notes: some View {
+    VStack(spacing: 8) {
       if let refusal = store.nodRefusal {
         DraftWarningNote(text: refusal.sentence + ". Choose another agent.")
         if refusal == .overSSH, let move = handover.open(store.graph.project.path) {
@@ -220,101 +259,68 @@ struct NodeDraftForm: View {
           text: BackendPicker.unsupportedReason(
             backend: store.draftBackend, loopType: store.draftLoopType))
       } else if store.draftBackend == .nod {
-        Text(nodStart.sentence(for: store.draftLoopType))
-          .font(.system(size: 11))
-          .foregroundStyle(.white.opacity(0.6))
-          .fixedSize(horizontal: false, vertical: true)
+        NewLoopNote(text: nodStart.sentence(for: store.draftLoopType))
+          .multilineTextAlignment(.center)
       }
-    }
-    .task(id: nodStart.engine) {
-      // A host has a sign-in of its own.
-      guard !isRemoteProject else { return }
-      if let picked = nodSettings.lastPicked?.engine {
-        let isSignedIn = await NodEngineOffers.isSignedIn(picked)
-        SettingsModel.shared.settings.nod.notePick(on: picked, isSignedIn: isSignedIn)
+      if store.draftAttachments.isUploading {
+        NewLoopNote(text: "Copying the pictures…")
+      } else if let away = store.hostAwayReason {
+        DraftWarningNote(text: away)
       }
-      nodSignedIn = await NodEngineOffers.isSignedIn(nodStart.engine)
+      if let notice = store.templates.saveNotice { TemplateSavedLine(store: store, notice: notice) }
     }
-    .onChange(of: store.draftLoopType) { _, newValue in
-      // Changing the type can invalidate a backend that was fine a moment ago. Falling
-      // back beats leaving an impossible pairing selected and refusing to submit with no
-      // explanation of which field is at fault. Same rule `BackendPicker` applied.
-      if !store.draftBackend.canHost(newValue) {
-        store.draftBackend = CLISessionBackendKind.hosting(newValue).first ?? .claudeCode
-      }
-    }
+    .frame(maxWidth: 520)
   }
 
-  /// Two rows, not one.
-  ///
-  /// The save notice used to sit in this row between the Spacer and the primary
-  /// button, and there is not enough width for it: the path truncated to
-  /// "Saved…op.md", "Put it in the project instead" wrapped onto three lines, and the
-  /// primary button itself wrapped to two. A dialog's primary action must never wrap,
-  /// so the notice gets a line of its own above the buttons and the row below holds
-  var createButton: some View {
-    Button {
-      store.send(.createNodeConfirmed)
-    } label: {
-      HStack(spacing: 6) {
-        Text(createLabel)
-          .font(.system(size: 13, weight: .semibold))
-        Text("⏎").font(.system(size: 11, design: .monospaced)).opacity(0.7)
-      }
-      .lineLimit(1)
-      .fixedSize(horizontal: true, vertical: false)
-      .foregroundStyle(isCreateEnabled ? .white : .white.opacity(0.42))
-      .padding(.horizontal, 14)
-      .frame(height: 32)
-      .background(
-        Theme.paneFocusTint.opacity(isCreateEnabled ? 1 : 0.28),
-        in: RoundedRectangle(cornerRadius: 7))
-    }
-    .buttonStyle(.plain)
-    .keyboardShortcut(.defaultAction)
-    // docs/08 wants an under-specified node to be structurally awkward, not just
-    // discouraged — so the button is off until the draft actually means something.
-    // A template's unfilled `{token}` is the same kind of hole: Start stays off
-    // until the brief is whole (PROMPT_TEMPLATES.md § What a template carries).
-    .disabled(!isCreateEnabled)
-  }
-
-  private var isCreateEnabled: Bool {
+  private var canCreate: Bool {
     store.draft.isValid && store.nodRefusal == nil && !store.draftBlocksOnTokens
-      && !store.draftAttachments.isUploading
-      && !store.isHostAway
-  }
-
-  /// The primary button says what Create will actually do — and when a template
-  /// shaped the draft, it says the shape the draft took on.
-  private var createLabel: String {
-    if store.draftAttachments.isUploading { return "Copying images…" }
-    return switch store.draftLoopType {
-    case .sketch: "Start"
-    case .composite: "Create & open"
-    case .goalBased: store.templates.applied?.shape != nil ? "Create goal loop" : "Create loop"
-    case .timeBased: store.templates.applied?.shape != nil ? "Create timed loop" : "Create loop"
-    case .turnBased: store.templates.applied?.shape != nil ? "Create turn loop" : "Create loop"
-    }
+      && !store.draftAttachments.isUploading && !store.isHostAway
   }
 
   /// Which field is missing, in the words of the thing that is missing.
-  var disabledReason: String? {
+  private var missing: String? {
     if let away = store.hostAwayReason { return away }
     if let refusal = store.nodRefusal { return refusal.sentence }
-    guard !store.draft.isValid || store.draftBlocksOnTokens else { return nil }
-    if let first = store.unfilledTokens.first {
-      return "Fill in {\(first)} to continue"
-    }
+    if let first = store.unfilledTokens.first { return "Fill in {\(first)} first" }
+    guard !store.draft.isValid else { return nil }
     guard store.draftBackend.canHost(store.draftLoopType) else {
-      return "This agent can't host this kind of loop"
+      return "This agent cannot do this type of loop"
     }
-    switch store.draftLoopType {
-    case .sketch: return nil  // Never incomplete — an empty sketch is a valid one.
-    case .goalBased: return "Say what done looks like to continue"
-    case .timeBased: return "Say what to do each time to continue"
-    case .turnBased: return "Add a first instruction to continue"
-    case .composite: return "Name it to continue"
+    return store.draftLoopType == .composite ? "Name the group first" : "Write the task first"
+  }
+
+  private func create() {
+    guard canCreate else { return }
+    store.send(.createNodeConfirmed)
+  }
+
+  private func attach(_ files: [URL]) {
+    for file in files { attach(DraftImageImport.payload(ofFileAt: file)) }
+  }
+
+  private func attach(_ picture: DraftImageImport.Payload?) {
+    store.send(
+      .draftAttachment(
+        picture.map { .imageArrived($0) }
+          ?? .rejected("That isn't an image GraphCode can attach.")))
+  }
+
+  private func pickPictures() {
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = true
+    panel.canChooseDirectories = false
+    panel.allowedContentTypes = [.image]
+    guard panel.runModal() == .OK else { return }
+    attach(panel.urls)
+  }
+
+  private func readSignIn() async {
+    // A host has a sign-in of its own.
+    guard !isRemoteProject else { return }
+    if let picked = nodSettings.lastPicked?.engine {
+      let isSignedIn = await NodEngineOffers.isSignedIn(picked)
+      SettingsModel.shared.settings.nod.notePick(on: picked, isSignedIn: isSignedIn)
     }
+    nodSignedIn = await NodEngineOffers.isSignedIn(nodStart.engine)
   }
 }

@@ -142,9 +142,6 @@ struct ProjectCanvasView: View {
     // picking a project in the sidebar, which leaves that project's row selected in
     // view. The header belongs on a loop's workspace, where the terminal fills the
     // pane and the project is no longer on screen; see `LoopWorkspaceView.folderHeader`.
-    .sheet(isPresented: $store.showingNewNodeForm) {
-      NodeDraftForm(store: store)
-    }
     // A save started from a card's context menu has no dialog to live in; this is
     // where it presents (PROMPT_TEMPLATES.md § Save as template).
     .modifier(TemplateSaveSheetHost(store: store))

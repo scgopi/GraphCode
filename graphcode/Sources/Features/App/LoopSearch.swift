@@ -5,6 +5,8 @@ import Foundation
 final class LoopSearch {
   enum Place: Equatable, Sendable {
     case goal, firstTask, result, summary
+    /// Said in the chat, and found by the index.
+    case person, answer, message, note
 
     var title: String {
       switch self {
@@ -12,6 +14,10 @@ final class LoopSearch {
       case .firstTask: "First task"
       case .result: "Result"
       case .summary: "Summary"
+      case .person: "You wrote"
+      case .answer: "Answer"
+      case .message: "Message"
+      case .note: "Notes"
       }
     }
 
@@ -19,7 +25,7 @@ final class LoopSearch {
     fileprivate var weight: Double {
       switch self {
       case .goal, .firstTask: 2
-      case .result, .summary: 1
+      case .result, .summary, .person, .answer, .message, .note: 1
       }
     }
   }
@@ -37,11 +43,19 @@ final class LoopSearch {
     let texts: [PlacedText]
     let needsHuman: Bool
     let createdAt: Date
+    var said: Said?
+  }
+
+  /// What the index found in a loop's chat. All words looked for are known to be in it.
+  struct Said: Equatable, Sendable {
+    let text: PlacedText
+    /// 0 is the closest of all chats.
+    let rank: Int
   }
 
   /// The order of the cases is the order of the list.
   enum Step: Int, Comparable, Sendable {
-    case nameStart, name, attribute, contents, project
+    case nameStart, name, attribute, contents, chat, project
 
     static func < (lhs: Step, rhs: Step) -> Bool { lhs.rawValue < rhs.rawValue }
   }
@@ -69,7 +83,7 @@ final class LoopSearch {
 
     /// "1 more" would take the place of the one.
     func shown(all: Bool) -> (matches: [Match], hidden: Int) {
-      let contents = matches.indices.filter { matches[$0].step == .contents }
+      let contents = matches.indices.filter { [.contents, .chat].contains(matches[$0].step) }
       guard !all, contents.count > contentsShownAtFirst + 1 else { return (matches, 0) }
       let cut = Set(contents.dropFirst(contentsShownAtFirst))
       return (matches.indices.filter { !cut.contains($0) }.map { matches[$0] }, cut.count)
@@ -80,6 +94,9 @@ final class LoopSearch {
     }
 
     func line(of match: Match) -> Line? {
+      if match.step == .chat, let said = candidates[match.index].said {
+        return LoopSearch.line(query, said.text.text, place: said.text.place)
+      }
       guard let index = match.text else { return nil }
       let text = candidates[match.index].texts[index]
       return LoopSearch.line(query, text.text, place: text.place)
@@ -236,6 +253,7 @@ extension LoopSearch {
     if let best = bestText(query, at: index) {
       return found(.contents, score: best.score, text: best.text)
     }
+    if let said = candidates[index].said { return found(.chat, score: -Double(said.rank)) }
     if let phrase, loop.project.contains(phrase) { return found(.project) }
     return nil
   }
@@ -257,6 +275,20 @@ extension LoopSearch {
 // MARK: - The line
 
 extension LoopSearch {
+  /// The part of a long message that its line shows, so that the whole need not be kept.
+  static func excerpt(of text: String, for typed: String) -> String {
+    let words = fold(typed).split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    return excerpt(Query(words.map { [$0] }), flat)
+  }
+
+  /// Whether an excerpt found for an earlier letter still holds what is typed now.
+  static func holds(_ text: String, _ typed: String) -> Bool {
+    let words = fold(typed).split { !$0.isLetter && !$0.isNumber }
+    let text = FoldedText(text)
+    return !words.isEmpty && words.allSatisfy { text.hasWord(beginningWith: Array($0.utf8)) }
+  }
+
   private static let before = 24
   /// A match this near the beginning is seen without cutting anything off.
   private static let seen = 40

@@ -21,9 +21,7 @@ struct AppFeature {
   /// Which canvas the detail pane falls back to when no loop's workspace is open.
   ///
   /// Quick Chats is a case rather than a reserved path because it is not a project and
-  /// has no graph the daemon knows about — it's the app's own surface, drawn like a
-  /// folder's canvas (see `QuickChatsCanvasView`) because that's what it is to a human:
-  /// another place sessions live.
+  /// has no graph the daemon knows about.
   enum DetailSelection: Equatable {
     case project(String)
     case quickChats
@@ -34,6 +32,8 @@ struct AppFeature {
     var welcome = WelcomeFeature.State()
     var projects: IdentifiedArrayOf<ProjectFeature.State> = []
     var openLoop: LoopWorkspaceFeature.State?
+    var sidebar = AppSidebar()
+    var newChat = NewChatPage()
 
     var detailSelection: DetailSelection?
 
@@ -118,7 +118,8 @@ struct AppFeature {
     var jumpQuery = ""
     var jumpSelection = 0
     var jumpShowsAllLoops = false
-    var jumpShowsAllMail = false
+    var jumpShowsAll = JumpPalette.ShowsAll()
+    var jumpChats = ChatAnswer()
 
     /// Check for Updates — see `AppFeature+Updates.swift`. `availableUpdate` is the
     /// offer alert's presentation; `offeredUpdate` is the same update kept past the
@@ -150,7 +151,7 @@ struct AppFeature {
     /// Cross-project on purpose — a human with four projects open has one attention
     /// queue, not four.
     var attentionItems: [AttentionItem] {
-      AttentionRollup.fullRollup(across: projects.map(\.graph))
+      AttentionRollup.fullRollup(across: projects.map(\.graph)) + waitingChats
     }
 
     /// The loop a "Delete Loop…" confirmation is currently up for, and which project it
@@ -211,6 +212,8 @@ struct AppFeature {
     case welcome(WelcomeFeature.Action)
     case projects(IdentifiedActionOf<ProjectFeature>)
     case openLoop(LoopWorkspaceFeature.Action)
+    case sidebar(AppSidebar.Action)
+    case newChat(NewChatPage.Action)
     /// Jump straight to the loop that needs a human, from the monitor's rollup.
     case attentionItemTapped(AttentionItem)
     /// ⌘⇧R and the canvas rail's Review button — open the loop that has been waiting
@@ -227,7 +230,9 @@ struct AppFeature {
     case jumpMailSelected(JumpPalette.Mail)
     /// Once a loop of the message's project is open.
     case jumpMailShown(projectPath: String, id: Int)
-    case jumpAllLoopsShown, jumpAllMailShown
+    case jumpAllLoopsShown, jumpAllMailShown, jumpAllChatsShown, chatSearchDue
+    case jumpChatSelected(UUID)
+    case jumpChatsFound(ChatAnswer)
     /// Whether a note from the sidebar is on the board. See `SidebarApp`.
     case sidebarNoteAnswered(projectPath: String, text: String, arrived: Bool)
     /// ⇧⌘] / ⇧⌘[ — step the open workspace to the next/previous loop in sidebar order,
@@ -315,13 +320,15 @@ struct AppFeature {
   @Dependency(\.terminalSurfaceClient) var terminalSurfaceClient
   @Dependency(\.loopHistoryStore) var loopHistoryStore
   @Dependency(\.remoteHostClient) var remoteHostClient
+  @Dependency(\.chatSearch) var chatSearch
 
   var body: some ReducerOf<Self> {
-    SidebarApp(base: SideFilePageEnd(base: HostGuard(base: online)))
+    AppSidebarReducer(
+      base: NewChatReducer(base: ChatUseReducer(base: guarded), app: self))
   }
 
   @ReducerBuilder<State, Action>
-  private var online: some ReducerOf<Self> {
+  var online: some ReducerOf<Self> {
     Scope(state: \.welcome, action: \.welcome) {
       WelcomeFeature()
     }
@@ -330,6 +337,7 @@ struct AppFeature {
     // section, a canvas, and two dialogs) that has nothing to do with projects or graphs.
     quickChatsReducer
     jumpPaletteReducer
+    chatSearchReducer
     updatesReducer
     historyReducer
     loopSessionsReducer
@@ -388,7 +396,8 @@ struct AppFeature {
             // working in.
             let fetch: Effect<Action> =
               fetchesBoard ? ProjectFeature.fetchBoard(path, via: orchestratorClient) : .none
-            guard state.pendingOpenPaths.remove(path) != nil || graph.isGlobal else {
+            let isFirst = graph.isGlobal && AppSidebar.Place(state) == nil
+            guard state.pendingOpenPaths.remove(path) != nil || isFirst else {
               return fetch
             }
             state.selectedProjectPath = path
@@ -520,6 +529,7 @@ struct AppFeature {
         // The rollup's whole purpose is getting a human to the loop, so it routes
         // through the same open-the-loop path a sidebar tap does rather than merely
         // selecting its project.
+        guard !state.isQuickChat(item.nodeID) else { return .send(.quickChatTapped(item.nodeID)) }
         return .send(
           .projects(.element(id: item.projectPath, action: .nodeTapped(item.nodeID))))
 
@@ -535,7 +545,8 @@ struct AppFeature {
       // `AppFeature+JumpPalette.swift` — listed here only so this switch stays exhaustive.
       case .jumpPaletteRequested, .jumpPaletteDismissed, .jumpQueryChanged,
         .jumpSelectionMoved, .jumpItemSelected, .jumpMailSelected, .jumpMailShown,
-        .jumpAllLoopsShown, .jumpAllMailShown:
+        .jumpAllLoopsShown, .jumpAllMailShown, .jumpAllChatsShown, .jumpChatSelected,
+        .jumpChatsFound, .chatSearchDue:
         return .none
 
       case .selectNextLoop:
@@ -653,7 +664,8 @@ struct AppFeature {
         recordPendingOpen(welcomeAction, into: &state)
         return .none
 
-      case .openLoop, .projects, .worktrees, .workspaces, .transfers, .sidebarNoteAnswered:
+      case .openLoop, .sidebar, .newChat, .projects, .worktrees, .workspaces, .transfers,
+        .sidebarNoteAnswered:
         return .none
       }
     }
@@ -685,7 +697,7 @@ extension AppFeature {
   /// In the extension rather than the switch because the type body is at swiftlint's
   /// limit, and this case was by some distance the longest one in it.
   private func start(_ state: inout State) -> Effect<Action> {
-    state.quickChats = IdentifiedArray(uniqueElements: quickChatStore.load())
+    loadQuickChats(&state)
     // Not validated against live graphs here: no project has arrived from the daemon
     // yet, so every entry would look stale and the whole history would be thrown
     // away on every launch. `LoopHistory.back(where:)` resolves lazily instead.
@@ -969,26 +981,5 @@ extension AppFeature {
     if state.selectedProjectPath == path {
       state.selectedProjectPath = state.projects.first?.id
     }
-  }
-}
-
-/// What the alert for a refused loop tap says — built at the moment of refusal, so it
-/// can name the upstream loops the graph is actually waiting on. Top-level rather than
-/// nested in `AppFeature`, which is at swiftlint's body-length limit.
-struct BlockedLoopNotice: Equatable {
-  var title: String
-  var message: String
-
-  init(node: LoopNode, graph: LoopGraph?) {
-    title = "“\(node.title)” is waiting its turn"
-    let upstream = graph?.unfiredUpstreamTitles(of: node.id) ?? []
-    let waitingOn =
-      upstream.isEmpty
-      ? "a hand-off that hasn't fired yet"
-      : upstream.map { "“\($0)”" }.joined(separator: " and ") + " to finish"
-    // "Released", not "its session starts": firing unblocks the loop and stages the
-    // hand-off nudge, but the daemon relaunches a dead unattended session at boot and
-    // on the liveness sweep, not at the moment of firing — don't promise more.
-    message = "It's waiting on \(waitingOn) — the hand-off will release it automatically."
   }
 }

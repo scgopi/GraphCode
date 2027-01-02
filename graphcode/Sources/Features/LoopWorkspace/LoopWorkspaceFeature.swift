@@ -67,6 +67,10 @@ struct LoopWorkspaceFeature {
     var seenMailroomPostID: Int?
     var sidebar = SidebarState()
     var layout: TerminalLayout
+    /// The daemon was asked to bring this session back, so the pane starts no empty one.
+    var waitsForDaemon = false
+    /// A chat is in no graph, so the daemon is asked for its session by another name.
+    var isQuickChat = false
     /// Counts how often the open terminals were closed to be built again.
     var terminalGeneration = 0
     // The project folder every surface without its own worktree binding should open

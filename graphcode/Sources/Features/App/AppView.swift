@@ -15,6 +15,7 @@ struct AppView: View {
   /// What the activity strip's clock reads — the window's one 30s tick, shared with the
   /// canvases' cards. See `CanvasClock`.
   @State private var now = Date()
+  @State private var columns = NavigationSplitViewVisibility.all
   /// Followed live rather than read once at launch: a strip that only appears after a
   /// relaunch reads as a setting that didn't take. `SettingsModel` is the app's in-memory
   /// view of the file and is `@Observable`, so tracking it here flips the strip on the
@@ -46,8 +47,11 @@ struct AppView: View {
   }
 
   private var split: some View {
-    NavigationSplitView {
+    NavigationSplitView(columnVisibility: $columns) {
       AppSidebarView(store: store)
+        .modifier(SidebarToggle(columns: $columns))
+        // Last: the toolbar's modifiers would drop it.
+        .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 320)
     } detail: {
       detail
         .background(Theme.windowBackground)
@@ -94,7 +98,7 @@ struct AppView: View {
       // The centre of the titlebar is on screen whatever pane is showing, and that reach is
       // worth spending on a queue with something in it, not on standing counts. Over a loop the
       // chip is beside the buttons, see `LoopWorkspaceView`.
-      TitleRowMiddle(waiting: store.openLoop == nil ? store.attentionItems.count : 0) {
+      TitleRowMiddle(waiting: store.loopInFront == nil ? store.attentionItems.count : 0) {
         store.send(.reviewAttentionTapped)
       }
     }
@@ -116,6 +120,15 @@ struct AppView: View {
       JumpPaletteView(store: store)
     }
     .task { await store.send(.task).finish() }
+    // Well after the window is up, and then now and again: without news it takes a tenth of a second.
+    .task(id: SettingsModel.shared.settings.searchesChats, priority: .background) {
+      guard SettingsModel.shared.settings.searchesChats else { return }
+      try? await Task.sleep(for: .seconds(20))
+      while !Task.isCancelled {
+        store.send(.chatSearchDue)
+        try? await Task.sleep(for: .seconds(120))
+      }
+    }
     .modifier(WorkspaceDialogs(store: store))
     .confirmationDialog(
       // Naming the loop matters here in a way it didn't on the canvas: from the sidebar
@@ -182,8 +195,7 @@ struct AppView: View {
       Text("Only the name changes — the loop keeps its session, its edges, and its work.")
     }
     // A chat's rename and delete are hosted here rather than by the sidebar for the
-    // reason a loop's are: either can be started from the sidebar row or from the Quick
-    // Chats canvas, and only one of those two is ever the surface on screen.
+    // reason a loop's are: the sidebar can be hidden while one is up.
     .alert(
       "Rename Chat",
       isPresented: Binding(
@@ -272,7 +284,13 @@ struct AppView: View {
     // An open workspace comes first, and Quick Chats before the welcome fallback: both
     // are the app's own surfaces and neither needs a folder to exist, so "no projects
     // open yet" must not draw over something the human explicitly opened.
-    if let workspaceStore = store.scope(state: \.openLoop, action: \.openLoop) {
+    if let path = store.newLoopPath, let project = selectedProjectStore(path) {
+      NodeDraftForm(
+        store: project, folders: newLoopFolders,
+        move: { store.send(.sidebar(.newLoopMoved(from: path, to: $0))) }
+      )
+      .id(path)
+    } else if let workspaceStore = store.scope(state: \.openLoop, action: \.openLoop) {
       let project = store.projects[id: workspaceStore.projectPath]
       LoopWorkspaceView(
         store: workspaceStore, host: project?.host,
@@ -280,7 +298,7 @@ struct AppView: View {
         heldRequests: project?.heldRequests ?? 0, waitingLoops: store.attentionItems.count,
         onReview: { store.send(.reviewAttentionTapped) })
     } else if store.detailSelection == .quickChats {
-      QuickChatsCanvasView(store: store)
+      NewChatView(store: store)
     } else if store.projects.isEmpty {
       WelcomeView(store: store.scope(state: \.welcome, action: \.welcome))
     } else if store.selectedProjectPath == LoopGraphScope.globalPath {
@@ -293,6 +311,13 @@ struct AppView: View {
     } else {
       ContentUnavailableView(
         "Select a folder", systemImage: "point.3.connected.trianglepath.dotted")
+    }
+  }
+
+  private var newLoopFolders: [NodeDraftForm.Folder] {
+    store.projects.filter { !$0.graph.isGlobal }.map {
+      NodeDraftForm.Folder(
+        path: $0.id, name: $0.graph.project.name, awayReason: $0.hostAwayReason)
     }
   }
 

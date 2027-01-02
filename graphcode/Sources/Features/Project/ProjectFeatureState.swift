@@ -60,7 +60,7 @@ extension ProjectFeature.State {
       pausesBeforeWritesOnly: draftLoopType == .turnBased && draftPausesBeforeWritesOnly,
       goal: draftLoopType == .goalBased
         ? GoalSpec(
-          summary: draftGoal,
+          summary: goalSummary,
           predicate: draftPredicate.isEmpty ? nil : draftPredicate,
           metricCommand: draftMetric.isEmpty ? nil : draftMetric,
           metricDirection: draftMetricDirection,

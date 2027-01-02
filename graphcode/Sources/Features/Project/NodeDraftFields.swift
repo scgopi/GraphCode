@@ -154,7 +154,7 @@ extension View {
   /// Takes focus whenever the request flips true — on appear *and* while already on
   /// screen, which is what makes `⇥` able to move between two visible fields — and
   /// clears the request so exactly one field answers it.
-  fileprivate func claimingFocus(
+  func claimingFocus(
     when request: Binding<Bool>?, focus: FocusState<Bool>.Binding
   ) -> some View {
     onAppear {

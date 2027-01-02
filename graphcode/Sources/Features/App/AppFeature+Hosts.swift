@@ -129,7 +129,8 @@ extension ProjectFeature.Action {
       case .edgeDropped, .cutNodeRequested, .cutEdgeRequested, .pasteResolved: return true
       case .cancelCutTapped, .moveImportSent, .noticeDismissed: return false
       }
-    case .binding, .daemonEvent, .cancelNewNodeForm, .draftAttachment, .nodeTapped,
+    case .binding, .daemonEvent, .cancelNewNodeForm, .newNodeFormPutAside, .draftTypeChosen,
+      .draftArrived, .draftAttachment, .nodeTapped,
       .compositeOpened, .compositeClosed, .reviewAttentionTapped, .doneCheckTested,
       .cancelEdgeForm, .deleteNodeCancelled, .renameTitleChanged, .renameNodeCancelled,
       .promotionCancelled, .sidebarNodesReordered, .worktreesLoaded, .worktreeCreationFailed,

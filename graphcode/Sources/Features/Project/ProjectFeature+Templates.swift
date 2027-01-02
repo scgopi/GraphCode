@@ -58,6 +58,7 @@ extension ProjectFeature {
     var title: String
     var sketchNote: String
     var goal: String
+    var doneWhen: String
     var predicate: String
     var metric: String
     var metricDirection: MetricDirection
@@ -250,7 +251,9 @@ extension ProjectFeature {
     guard !template.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
     switch template.shape {
     case .sketch, nil: state.draftSketchNote = template.body
-    case .goalBased: state.draftGoal = template.body
+    case .goalBased:
+      state.draftGoal = template.body
+      state.draftDoneWhen = ""
     case .timeBased: state.draftTimedTask = template.body
     case .turnBased: state.draftFirstInstruction = template.body
     case .composite:
@@ -392,6 +395,7 @@ extension ProjectFeature {
       state.draftInterval = .hourly
       state.draftCustomInterval = ""
       state.draftPausesBeforeWritesOnly = false
+      state.draftDoneWhen = ""
       state.draftBackend = GraphcodeSettingsStore.load().defaultBackend
       state.draftWorktree = .none
       state.draftBranch = ""
@@ -402,6 +406,7 @@ extension ProjectFeature {
     state.draftTitle = snapshot.title
     state.draftSketchNote = snapshot.sketchNote
     state.draftGoal = snapshot.goal
+    state.draftDoneWhen = snapshot.doneWhen
     state.draftPredicate = snapshot.predicate
     state.draftMetric = snapshot.metric
     state.draftMetricDirection = snapshot.metricDirection
@@ -426,6 +431,7 @@ extension ProjectFeature {
       title: state.draftTitle,
       sketchNote: state.draftSketchNote,
       goal: state.draftGoal,
+      doneWhen: state.draftDoneWhen,
       predicate: state.draftPredicate,
       metric: state.draftMetric,
       metricDirection: state.draftMetricDirection,

@@ -8,6 +8,8 @@ struct NodDraftModelField: View {
   let settings: NodSettings
   let loopType: LoopType
   var isOnHost = false
+  /// Only the words, for under a message box.
+  var isQuiet = false
 
   @Environment(\.openURL) private var openURL
   @State private var panel = NodPickerPanel()
@@ -16,7 +18,25 @@ struct NodDraftModelField: View {
   @State private var refresh = 0
 
   var body: some View {
-    Button(action: toggle) {
+    Button(action: toggle) { label }
+      .buttonStyle(.plain)
+      .background(NodPickerAnchor(panel: panel))
+      .accessibilityLabel("Model: \(words), from \(start.engine.title)")
+      .task(id: refresh) {
+        guard refresh > 0, !isOnHost else { return }
+        for await found in NodEngineOffers.all() { offers = found }
+      }
+      .onChange(of: panel.isOpen ? facts : nil) { _, facts in
+        if let facts { panel.model?.update(facts) }
+      }
+      .onDisappear { panel.close(byKey: false) }
+  }
+
+  @ViewBuilder private var label: some View {
+    if isQuiet {
+      Text(words).font(.nod(size: 12.5)).foregroundStyle(NodStyle.secondary).lineLimit(1)
+        .frame(minHeight: 28).contentShape(Rectangle())
+    } else {
       HStack(spacing: 8) {
         Text(words).lineLimit(1)
         Text(start.engine.title).foregroundStyle(NodStyle.secondary).lineLimit(1).layoutPriority(-1)
@@ -29,17 +49,6 @@ struct NodDraftModelField: View {
       .modifier(DraftFieldBox(minHeight: 28))
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .background(NodPickerAnchor(panel: panel))
-    .accessibilityLabel("Model: \(words), from \(start.engine.title)")
-    .task(id: refresh) {
-      guard refresh > 0, !isOnHost else { return }
-      for await found in NodEngineOffers.all() { offers = found }
-    }
-    .onChange(of: panel.isOpen ? facts : nil) { _, facts in
-      if let facts { panel.model?.update(facts) }
-    }
-    .onDisappear { panel.close(byKey: false) }
   }
 
   private var words: String {

@@ -67,6 +67,28 @@ enum NodTokens {
     static let overText = Color(nodHex: 0xC0C0C0)
   }
 
+  /// The square in front of a loop or a chat, by its type.
+  enum LoopTypes {
+    static let main = Color(nodHex: 0xD3DAE3)
+    static let goal = Color(nodHex: 0x25AE7E)
+    static let timed = Color(nodHex: 0xD9930F)
+    static let turn = Color(nodHex: 0xE0608F)
+    static let composite = Color(nodHex: 0x9F95F0)
+    static let chip = Color(nodHex: 0x1A1A1A)
+    static let chipChosen = Color(nodHex: 0x3A3A3A)
+  }
+
+  /// The sidebar on the left of the window.
+  enum LeftSidebar {
+    static let ground = Color(nodHex: 0x1B1B1B)
+    static let tabs = Color(nodHex: 0x282828)
+    static let tabOpen = Color(nodHex: 0x424242)
+    static let open = Color(nodHex: 0x353535)
+    static let hover = Color(nodHex: 0x262626)
+    static let divider = Color(nodHex: 0x2C2C2C)
+    static let quiet = Color(nodHex: 0x8F8F8F)
+  }
+
   struct TextStyle: Equatable {
     var size: CGFloat
     var lineHeight: CGFloat

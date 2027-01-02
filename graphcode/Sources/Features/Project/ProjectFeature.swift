@@ -42,6 +42,10 @@ struct ProjectFeature {
     /// a loop in one, so every composite ever created stayed empty for good.
     var openCompositeID: UUID?
     var showingNewNodeForm = false
+    /// The form is open and something else is on screen.
+    var isFormAside = false
+    /// `.goalBased`: what done looks like, when the task itself does not say it.
+    var draftDoneWhen = ""
     /// The id the node being drafted will be created under, fixed when the form opens.
     /// Stored rather than letting `NodeDraft.init` default one, because `draft` is
     /// *computed* — a fresh id per access would mean the id sent in `.createNode` and
@@ -73,8 +77,7 @@ struct ProjectFeature {
     /// `.turnBased`: what the session is asked to do, and where it pauses.
     var draftFirstInstruction = ""
     var draftPausesBeforeWritesOnly = false
-    /// `.sketch`: the optional starting note. Its own field rather than sharing
-    /// `draftFirstInstruction`, so flipping between types never carries text across.
+    /// `.sketch`: the optional starting note.
     var draftSketchNote = ""
     /// `.timeBased`: how often, and what to do each time. GraphCode composes the `/loop`
     /// directive from the two — see `ProjectFeature.State.composedTriggerPrompt`.
@@ -229,6 +232,11 @@ struct ProjectFeature {
     case newChildLoopTapped(UUID)
     case createNodeConfirmed
     case cancelNewNodeForm
+    /// Esc, or anything else opened: what was typed stays.
+    case newNodeFormPutAside
+    case draftTypeChosen(LoopType)
+    /// What was typed for a new loop in another folder.
+    indirect case draftArrived(State)
     /// What the brief field's images did — see `DraftAttachmentAction`.
     case draftAttachment(DraftAttachmentAction)
     case nodeTapped(UUID)
@@ -425,6 +433,10 @@ struct ProjectFeature {
         return .none
 
       case .addNodeButtonTapped(let parentBackend):
+        if parentBackend == nil, state.hasDraftAside {
+          state.isFormAside = false
+          return .none
+        }
         return openNodeForm(&state, backend: parentBackend, parentNodeID: nil)
 
       case .addEntryLoopTapped:
@@ -442,6 +454,20 @@ struct ProjectFeature {
           custodial: true)
 
       case .cancelNewNodeForm: return cancelNodeForm(&state)
+
+      case .newNodeFormPutAside:
+        if state.isDraftBlank { return cancelNodeForm(&state) }
+        state.isFormAside = true
+        return .none
+
+      case .draftArrived(let other):
+        let opening = openNodeForm(&state, backend: nil, parentNodeID: nil)
+        state.takeDraft(from: other)
+        return opening
+
+      case .draftTypeChosen(let type):
+        state.chooseType(type)
+        return .none
 
       case .draftAttachment(let action): return draftAttachment(&state, action)
 

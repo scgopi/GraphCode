@@ -156,8 +156,9 @@ enum LoopBarButton: String, CaseIterable, Identifiable {
 enum LoopTopBarRoom {
   /// At 640 points macOS 26 has 103 left beside a chip of two digits and two buttons.
   static let least: CGFloat = if #available(macOS 27.0, *) { 110 } else { 96 }
-  /// The window's three buttons and the sidebar's two, when no sidebar is under them.
-  private static let windowButtons: CGFloat = 216
+  /// The window's three buttons and the sidebar's one, when no sidebar is under them. Measured
+  /// on macOS 27 only; before it there is room for one more.
+  private static let windowButtons: CGFloat = if #available(macOS 27.0, *) { 176 } else { 216 }
   /// The ends of the row with the gaps between its parts, one button, and the chip without its
   /// digits. macOS 27 sets all of them closer together than macOS 26.
   private static let (edges, button, chip): (CGFloat, CGFloat, CGFloat) = {

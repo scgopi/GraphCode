@@ -39,8 +39,10 @@ struct RunsAsAgentMenu: View {
         }
       }
     } label: {
-      Text(backend.displayName)
+      AgentPill(agent: backend)
     }
+    .agentPillMenu()
+    .accessibilityLabel("Agent: \(backend.displayName)")
   }
 
   @ViewBuilder
