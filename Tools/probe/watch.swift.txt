@@ -1,0 +1,61 @@
+
+// MARK: Probe: does the main thread ever stop answering, and does it come back?
+
+final class StallWatch: @unchecked Sendable {
+  static let shared = StallWatch()
+  private let lock = NSLock()
+  private var label = ""
+  private var isOn = false
+  private var samples = 0
+
+  func name(_ text: String) {
+    lock.withLock { label = text }
+    guard !lock.withLock({ let was = isOn; isOn = true; return was }) else { return }
+    Thread.detachNewThread { self.watch() }
+  }
+
+  private func watch() {
+    while true {
+      let answered = DispatchSemaphore(value: 0)
+      let asked = ContinuousClock.now
+      DispatchQueue.main.async { answered.signal() }
+      var said = 2
+      while answered.wait(timeout: .now() + 0.5) == .timedOut {
+        let waited = Int((ContinuousClock.now - asked).components.seconds)
+        guard waited >= said else { continue }
+        print("PROBE \(lock.withLock { label }): silent for \(waited) s, \(memory())")
+        said = waited < 10 ? waited + 4 : waited + 15
+        if waited >= 5 { sample(waited) }
+      }
+      let pause = ContinuousClock.now - asked
+      if pause > .milliseconds(1000) {
+        print("PROBE \(lock.withLock { label }): BACK after \(pause), \(memory())")
+      }
+      Thread.sleep(forTimeInterval: 0.2)
+    }
+  }
+
+  private func sample(_ waited: Int) {
+    guard samples < 12 else { return }
+    samples += 1
+    let tool = Process()
+    tool.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+    tool.arguments = [
+      "\(getpid())", "3", "-file", "/tmp/stall-samples/\(samples)-after-\(waited)s.txt",
+    ]
+    tool.standardOutput = FileHandle.nullDevice
+    tool.standardError = FileHandle.nullDevice
+    try? tool.run()
+  }
+
+  private func memory() -> String {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / 4)
+    let result = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+      }
+    }
+    return result == KERN_SUCCESS ? "\(info.phys_footprint / 1_048_576) MB" : "?"
+  }
+}
