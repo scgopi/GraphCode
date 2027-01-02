@@ -255,20 +255,23 @@ struct SidebarMessageRow: View {
 
   /// A few letters found deep in a long message are shown, not only said to be there.
   private var shownText: AttributedString {
-    AttributedString(
-      isOpen ? message.text : SidebarMessageWords.flat(query.excerpt(of: message.text)))
+    AttributedString(SidebarMessageWords.flat(query.excerpt(of: message.text)))
   }
 
   @ViewBuilder
   private var words: some View {
-    let style = isOpen ? SidebarStyle.text : SidebarStyle.twoLines
-    let text = query.marked(shownText, isChosen: isChosen)
-      .sidebarLines(style)
-      .foregroundStyle(isNew || isOpen ? NodStyle.body : NodTokens.Sidebar.textRead)
     if isOpen {
-      text.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+      SidebarMessageText(text: message.text, query: query, isChosen: isChosen) {
+        context.onTap(message.id)
+      }
+      // The row gets some of the clicks on the text too, and would fold what was just opened.
+      .onTapGesture {}
     } else {
-      text.lineLimit(message.isReceipt ? 1 : 2).truncationMode(.tail)
+      query.marked(shownText, isChosen: isChosen)
+        .sidebarLines(SidebarStyle.twoLines)
+        .foregroundStyle(isNew ? NodStyle.body : NodTokens.Sidebar.textRead)
+        .lineLimit(message.isReceipt ? 1 : 2)
+        .truncationMode(.tail)
     }
   }
 

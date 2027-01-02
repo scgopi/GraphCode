@@ -72,8 +72,12 @@ final class SidebarKeyboardTests {
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
         context: nil, characters: characters, charactersIgnoringModifiers: characters,
         isARepeat: false, keyCode: code))
-    if flags.contains(.command), window.performKeyEquivalent(with: event) { return }
-    window.sendEvent(event)
+    // Through the queue, where the app's monitors see it.
+    NSApp.postEvent(event, atStart: false)
+    let next = try #require(
+      NSApp.nextEvent(matching: .keyDown, until: nil, inMode: .default, dequeue: true))
+    if flags.contains(.command), window.performKeyEquivalent(with: next) { return }
+    window.sendEvent(next)
     await Task.yield()
   }
 
@@ -168,7 +172,180 @@ final class SidebarKeyboardTests {
   }
 
   @Test
+  func commandCCopiesWhatWasSelectedLast() async throws {
+    let (board, done) = ownClipboard()
+    defer { done() }
+    let message = try await openMessage()
+    try await drag(message, from: CGPoint(x: 2, y: 10), to: CGPoint(x: 150, y: 10))
+    let chosen = selected(message)
+    try #require(chosen.count > 5)
+    #expect(terminalHasIt, "selecting never takes the keyboard")
+    try await type("typed")
+    #expect(await eventually { self.inTerminal == "typed" }, "letters go on to the loop at once")
+    try await graphChanges()
+    try await press("c", code: 8, .command)
+    #expect(board.string(forType: .string) == chosen)
+    try await press("\u{3}", code: 8, .control)
+    #expect(await eventually { self.inTerminal == "typed\u{3}" }, "⌃C is the loop's alone")
+    #expect(selected(message) == chosen)
+    #expect(store.sidebar.openMessage != nil, "a drag does not fold the message")
+
+    let terminal = try #require(window.firstResponder as? GhosttyTerminalNSView)
+    try await drag(terminal, from: CGPoint(x: 4, y: 12), to: CGPoint(x: 60, y: 12))
+    #expect(selected(message).isEmpty, "the newer selection is the terminal's")
+    board.clearContents()
+    try await press("c", code: 8, .command)
+    let copied = try #require(board.string(forType: .string))
+    #expect(copied == terminal.shownText && copied != chosen, "copied \(copied)")
+
+    try await drag(message, from: CGPoint(x: 2, y: 10), to: CGPoint(x: 150, y: 10))
+    board.clearContents()
+    try await press("c", code: 8, .command)
+    #expect(board.string(forType: .string) == chosen, "and back, though the terminal still has one")
+    #expect(inTerminal == "typed\u{3}")
+
+    try await press("a", code: 0, .command)
+    #expect(selected(message).isEmpty, "all of the terminal is selected now")
+  }
+
+  @Test
+  func aMessageInAHiddenTabDoesNotAnswer() throws {
+    let (board, done) = ownClipboard()
+    defer { done() }
+    let text = SidebarMessageTextView.make()
+    text.show("Until you decide, I build nothing.", marks: [], color: .clear)
+    text.setSelectedRange(NSRange(location: 0, length: 5))
+    let tab = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 100))
+    tab.addSubview(text)
+    let copy = try #require(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0,
+        context: nil, characters: "c", charactersIgnoringModifiers: "c", isARepeat: false,
+        keyCode: 8))
+    tab.alphaValue = 0
+    #expect(!text.performKeyEquivalent(with: copy))
+    #expect(board.string(forType: .string) == nil)
+    tab.alphaValue = 1
+    #expect(text.performKeyEquivalent(with: copy))
+    #expect(board.string(forType: .string) == "Until")
+  }
+
+  @Test
+  func aClickOnTheTextEndsASelectionAndTheNextOneFolds() async throws {
+    let message = try await openMessage()
+    try await drag(message, from: CGPoint(x: 2, y: 10), to: CGPoint(x: 150, y: 10))
+    try #require(!selected(message).isEmpty)
+    try await drag(message, from: CGPoint(x: 40, y: 10), to: nil)
+    #expect(selected(message).isEmpty)
+    #expect(store.sidebar.openMessage != nil)
+    try await drag(message, from: CGPoint(x: 40, y: 10), to: nil)
+    #expect(store.sidebar.openMessage == nil)
+  }
+
+  @Test
+  func besideNodCommandCCopiesTheMessageAndTypingGoesToTheBox() async throws {
+    let (board, done) = ownClipboard()
+    defer { done() }
+    _ = try await showNod()
+    let message = try await openMessage()
+    try await drag(message, from: CGPoint(x: 2, y: 10), to: CGPoint(x: 150, y: 10))
+    let chosen = selected(message)
+    try #require(chosen.count > 5)
+    try await type("hi")
+    let box = try #require(window.firstResponder as? NodComposerTextView.ComposerTextView)
+    #expect(box.string == "hi")
+    try await press("c", code: 8, .command)
+    #expect(board.string(forType: .string) == chosen)
+
+    try await press("\u{F702}", code: 123, [.shift, .numericPad, .function])
+    #expect(box.selectedRange().length == 1)
+    #expect(selected(message).isEmpty, "the newer selection is in the box")
+    board.clearContents()
+    try await press("c", code: 8, .command)
+    #expect(board.string(forType: .string) == nil, "the message no longer answers")
+  }
+
+  private func ownClipboard() -> (NSPasteboard, () -> Void) {
+    let board = NSPasteboard(name: NSPasteboard.Name("graphcode-test-\(UUID().uuidString)"))
+    let (sidebar, terminal) = (SidebarClipboard.board, GhosttyRuntime.pasteboard)
+    SidebarClipboard.board = board
+    GhosttyRuntime.pasteboard = board
+    return (
+      board,
+      {
+        SidebarClipboard.board = sidebar
+        GhosttyRuntime.pasteboard = terminal
+        board.releaseGlobally()
+      }
+    )
+  }
+
+  private func openMessage() async throws -> SidebarMessageTextView {
+    try await click(CGPoint(x: window.frame.width - 240, y: 330))
+    let isThere = await eventually {
+      (self.window.contentView?.firstMessageText?.bounds.width ?? 0) > 200
+    }
+    #expect(isThere)
+    return try #require(window.contentView?.firstMessageText)
+  }
+
+  private func selected(_ view: NSTextView) -> String {
+    (view.string as NSString).substring(with: view.selectedRange())
+  }
+
+  /// Through the app's own queue, as from a real mouse. With no end it is a click.
+  private func drag(_ view: NSView, from start: CGPoint, to end: CGPoint?) async throws {
+    func event(_ kind: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+      let y = view.isFlipped ? point.y : view.bounds.height - point.y
+      return try #require(
+        NSEvent.mouseEvent(
+          with: kind, location: view.convert(CGPoint(x: point.x, y: y), to: nil),
+          modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+          windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+          pressure: kind == .leftMouseUp ? 0 : 1))
+    }
+    var events = [try event(.leftMouseDown, start)]
+    if let end {
+      for step in 1...5 {
+        let part = CGFloat(step) / 5
+        events.append(
+          try event(.leftMouseDragged, CGPoint(x: start.x + (end.x - start.x) * part, y: start.y)))
+      }
+    }
+    events.append(try event(.leftMouseUp, end ?? start))
+    for event in events { NSApp.postEvent(event, atStart: false) }
+    while let next = NSApp.nextEvent(
+      matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp], until: nil, inMode: .default,
+      dequeue: true)
+    {
+      NSApp.sendEvent(next)
+    }
+    // Two drags in one place are no double click.
+    try await Task.sleep(for: .milliseconds(700))
+  }
+
+  @Test
   func besideNodTheMessageBoxGetsTheKeyboardBack() async throws {
+    let nod = try await showNod()
+    let hasBox = { [window] in Self.hasBox(window) }
+
+    nod.send(.sidebar(.search(.asked)))
+    #expect(await eventually { KeyboardKeeper.holds(self.window.firstResponder) })
+    try await type("release")
+    #expect(await eventually { nod.sidebar.search.text == "release" })
+    try await escape()
+    try await escape()
+    #expect(await eventually(hasBox))
+    try await type("hi")
+    #expect(nod.sidebar.search.text.isEmpty)
+    #expect((window.firstResponder as? NSTextView)?.string == "hi")
+  }
+
+  private static func hasBox(_ window: NSWindow) -> Bool {
+    (window.firstResponder as? NodComposerTextView.ComposerTextView)?.keepsKeyboard == false
+  }
+
+  private func showNod() async throws -> StoreOf<LoopWorkspaceFeature> {
     var state = SidebarBench.state(SidebarBench.graph())
     var chat = NodChatFeature.State(
       nodeID: state.node.id, stateDirectory: URL(fileURLWithPath: "/tmp/none"),
@@ -184,21 +361,9 @@ final class SidebarKeyboardTests {
     window.close()
     window = SidebarBench.window(BesideNod(store: nod), CGSize(width: 1100, height: 800))
     nod.send(.sidebar(.keyboardLeft))
-    let hasBox = { [window] in
-      (window.firstResponder as? NodComposerTextView.ComposerTextView)?.keepsKeyboard == false
-    }
-    #expect(await eventually(hasBox))
-
-    nod.send(.sidebar(.search(.asked)))
-    #expect(await eventually { KeyboardKeeper.holds(self.window.firstResponder) })
-    try await type("release")
-    #expect(await eventually { nod.sidebar.search.text == "release" })
-    try await escape()
-    try await escape()
-    #expect(await eventually(hasBox))
-    try await type("hi")
-    #expect(nod.sidebar.search.text.isEmpty)
-    #expect((window.firstResponder as? NSTextView)?.string == "hi")
+    let isReady = await eventually { Self.hasBox(self.window) }
+    #expect(isReady)
+    return nod
   }
 
   private struct BesideNod: View {
@@ -230,5 +395,15 @@ final class SidebarKeyboardTests {
     window.sendEvent(try event(.leftMouseDown))
     window.sendEvent(up)
     try await Task.sleep(for: .milliseconds(100))
+  }
+}
+
+extension NSView {
+  fileprivate var firstMessageText: SidebarMessageTextView? {
+    if let text = self as? SidebarMessageTextView { return text }
+    for child in subviews {
+      if let found = child.firstMessageText { return found }
+    }
+    return nil
   }
 }
