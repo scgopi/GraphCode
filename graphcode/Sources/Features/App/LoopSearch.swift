@@ -75,6 +75,10 @@ final class LoopSearch {
       return (matches.indices.filter { !cut.contains($0) }.map { matches[$0] }, cut.count)
     }
 
+    func titleMarks(of match: Match) -> [Range<String.Index>] {
+      LoopSearch.marks(query, in: candidates[match.index].title)
+    }
+
     func line(of match: Match) -> Line? {
       guard let index = match.text else { return nil }
       let text = candidates[match.index].texts[index]
@@ -93,12 +97,13 @@ final class LoopSearch {
     loops = candidates.map(Folded.init)
   }
 
-  func find(_ typed: String) -> Found {
+  /// - Parameter forgives: false if the words were found somewhere else, so they are no mistake.
+  func find(_ typed: String, forgives: Bool = true) -> Found {
     let words = Self.fold(typed).split(whereSeparator: \.isWhitespace).map(String.init)
     let query = Query(words.map { [$0] })
     guard !words.isEmpty else { return Found(matches: [], query: query, candidates: candidates) }
     let found = ranked(query)
-    guard found.isEmpty, let forgiven = forgiving(words) else {
+    guard forgives, found.isEmpty, let forgiven = forgiving(words) else {
       return Found(matches: found, query: query, candidates: candidates)
     }
     return Found(matches: ranked(forgiven), query: forgiven, candidates: candidates)
@@ -253,6 +258,8 @@ extension LoopSearch {
 
 extension LoopSearch {
   private static let before = 24
+  /// A match this near the beginning is seen without cutting anything off.
+  private static let seen = 40
   private static let length = 160
   /// How far apart words may stand and still be seen in one line.
   private static let window = 70
@@ -267,7 +274,7 @@ extension LoopSearch {
   private static func excerpt(_ query: Query, _ text: String) -> String {
     guard let hit = bestHit(query, text) else { return String(text.prefix(length)) }
     var start = text.startIndex
-    if text.distance(from: start, to: hit) > before {
+    if text.distance(from: start, to: hit) > seen {
       start = text.index(hit, offsetBy: -before)
       if let space = text[start..<hit].firstIndex(of: " ") { start = text.index(after: space) }
     }
@@ -296,7 +303,7 @@ extension LoopSearch {
     return best?.at
   }
 
-  private static func marks(_ query: Query, in text: String) -> [Range<String.Index>] {
+  fileprivate static func marks(_ query: Query, in text: String) -> [Range<String.Index>] {
     let all = query.words.flatMap { ranges(of: $0, in: text, limit: length) }
       .sorted { $0.lowerBound < $1.lowerBound }
     return all.reduce(into: []) { marks, range in

@@ -41,12 +41,12 @@ struct JumpPaletteMailTests {
   func fourMessagesAreShownAndOneRowForTheRest() {
     let mail = JumpPalette.mail(
       query: "release", graphs: [(graph("a", [1, 2, 3, 4, 5]), "/a")])
-    let rows = JumpPalette.rows(loops: [], mail: mail, showsAllMail: false)
+    let rows = JumpPalette.rows(loops: .init(), mail: mail, showsAllMail: false)
     #expect(rows.count == 5)
     #expect(rows.last == .allMail(5))
-    #expect(JumpPalette.rows(loops: [], mail: mail, showsAllMail: true).count == 5)
+    #expect(JumpPalette.rows(loops: .init(), mail: mail, showsAllMail: true).count == 5)
     #expect(
-      JumpPalette.rows(loops: [], mail: Array(mail.prefix(4)), showsAllMail: false).count == 4)
+      JumpPalette.rows(loops: .init(), mail: Array(mail.prefix(4)), showsAllMail: false).count == 4)
   }
 
   @Test

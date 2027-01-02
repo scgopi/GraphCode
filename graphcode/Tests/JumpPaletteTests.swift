@@ -25,18 +25,24 @@ struct JumpPaletteTests {
     ]
   }
 
+  private func results(query: String, graphs: [Source], attention: Set<UUID>)
+    -> [JumpPalette.Result]
+  {
+    JumpPalette.loops(query: query, graphs: graphs, attention: attention).shown
+  }
+
   @Test
   func aTitlePrefixOutranksASubstringWhichOutranksTheFolderName() {
     let prefix = LoopNode(title: "token trimmer")
     let substring = LoopNode(title: "trim the tokens")
     let byProject = LoopNode(title: "unrelated")
 
-    let results = JumpPalette.results(
+    let found = results(
       query: "token",
       graphs: graphs([substring, byProject, prefix], project: "tokens"),
       attention: [])
 
-    #expect(results.map(\.title) == ["token trimmer", "trim the tokens", "unrelated"])
+    #expect(found.map(\.title) == ["token trimmer", "trim the tokens", "unrelated"])
   }
 
   @Test
@@ -45,10 +51,10 @@ struct JumpPaletteTests {
     let timed = LoopNode(title: "beta", loopType: .timeBased)
 
     #expect(
-      JumpPalette.results(query: "running", graphs: graphs([running, timed]), attention: [])
+      results(query: "running", graphs: graphs([running, timed]), attention: [])
         .map(\.title) == ["alpha"])
     #expect(
-      JumpPalette.results(query: "timed", graphs: graphs([running, timed]), attention: [])
+      results(query: "timed", graphs: graphs([running, timed]), attention: [])
         .map(\.title) == ["beta"])
   }
 
@@ -57,14 +63,14 @@ struct JumpPaletteTests {
     let quiet = LoopNode(title: "aaa quiet match", state: .running)
     let asking = LoopNode(title: "zzz asking match", state: .awaitingInput)
 
-    let empty = JumpPalette.results(
+    let empty = results(
       query: "", graphs: graphs([quiet, asking]), attention: [asking.id])
     #expect(empty.map(\.title) == ["zzz asking match", "aaa quiet match"])
     #expect(empty.first?.needsHuman == true)
 
     // Within one rank: both are substring matches, and the one asking a question wins
     // despite sorting later alphabetically.
-    let tied = JumpPalette.results(
+    let tied = results(
       query: "match", graphs: graphs([quiet, asking]), attention: [asking.id])
     #expect(tied.first?.title == "zzz asking match")
   }
@@ -77,24 +83,24 @@ struct JumpPaletteTests {
     let named = LoopNode(title: "matcher", state: .running)
     let asking = LoopNode(title: "zzz match", state: .awaitingInput)
 
-    let results = JumpPalette.results(
+    let found = results(
       query: "match", graphs: graphs([asking, named]), attention: [asking.id])
 
-    #expect(results.map(\.title) == ["matcher", "zzz match"])
+    #expect(found.map(\.title) == ["matcher", "zzz match"])
   }
 
   @Test
   func nothingTypedListsEveryLoopRatherThanNone() {
     // The palette opens before a keystroke, and an empty list would read as "no loops".
-    let results = JumpPalette.results(
+    let found = results(
       query: "  ", graphs: graphs([LoopNode(title: "a"), LoopNode(title: "b")]), attention: [])
-    #expect(results.count == 2)
+    #expect(found.count == 2)
   }
 
   @Test
   func aQueryMatchingNothingReturnsNothing() {
     #expect(
-      JumpPalette.results(
+      results(
         query: "kumquat", graphs: graphs([LoopNode(title: "a")]), attention: []
       ).isEmpty)
   }
@@ -102,16 +108,16 @@ struct JumpPaletteTests {
   @Test
   func searchIsCaseInsensitiveAndIgnoresSurroundingSpace() {
     let node = LoopNode(title: "Token Trimmer")
-    let results = JumpPalette.results(
+    let found = results(
       query: "  TOKEN ", graphs: graphs([node]), attention: [])
 
-    #expect(results.map(\.title) == ["Token Trimmer"])
+    #expect(found.map(\.title) == ["Token Trimmer"])
   }
 
   @Test
   func aResultCarriesTheFolderItBelongsToSoReturnHasSomewhereToGo() {
     let node = LoopNode(title: "alpha")
-    let result = JumpPalette.results(query: "alpha", graphs: graphs([node]), attention: []).first
+    let result = results(query: "alpha", graphs: graphs([node]), attention: []).first
 
     #expect(result?.projectPath == "/tmp/graphcode")
     #expect(result?.nodeID == node.id)
@@ -124,8 +130,8 @@ struct JumpPaletteTests {
     // `sorted` is not stable, so without a final tiebreak two equally-ranked loops could
     // swap places between keystrokes — the highlight would move under the fingers.
     let nodes = ["delta match", "alpha match", "charlie match"].map { LoopNode(title: $0) }
-    let results = JumpPalette.results(query: "match", graphs: graphs(nodes), attention: [])
+    let found = results(query: "match", graphs: graphs(nodes), attention: [])
 
-    #expect(results.map(\.title) == ["alpha match", "charlie match", "delta match"])
+    #expect(found.map(\.title) == ["alpha match", "charlie match", "delta match"])
   }
 }

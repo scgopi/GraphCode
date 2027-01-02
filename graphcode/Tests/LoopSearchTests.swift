@@ -139,6 +139,12 @@ struct LoopSearchTests {
   }
 
   @Test
+  func aTextWithItsMatchNearTheBeginningIsNotCut() {
+    let goal = "Join the five parts and run all tests"
+    #expect(line("tests", [loop("A", goal: goal)])?.text == goal)
+  }
+
+  @Test
   func theLineShowsThePlaceWhereTheWordsAreTogether() {
     let text =
       "The road is wet. " + String(repeating: "Dig the bed. ", count: 60) + "Draw the road map."

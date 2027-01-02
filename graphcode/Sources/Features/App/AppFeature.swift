@@ -117,6 +117,7 @@ struct AppFeature {
     var isJumpPresented = false
     var jumpQuery = ""
     var jumpSelection = 0
+    var jumpShowsAllLoops = false
     var jumpShowsAllMail = false
 
     /// Check for Updates — see `AppFeature+Updates.swift`. `availableUpdate` is the
@@ -226,7 +227,7 @@ struct AppFeature {
     case jumpMailSelected(JumpPalette.Mail)
     /// Once a loop of the message's project is open.
     case jumpMailShown(projectPath: String, id: Int)
-    case jumpAllMailShown
+    case jumpAllLoopsShown, jumpAllMailShown
     /// Whether a note from the sidebar is on the board. See `SidebarApp`.
     case sidebarNoteAnswered(projectPath: String, text: String, arrived: Bool)
     /// ⇧⌘] / ⇧⌘[ — step the open workspace to the next/previous loop in sidebar order,
@@ -534,7 +535,7 @@ struct AppFeature {
       // `AppFeature+JumpPalette.swift` — listed here only so this switch stays exhaustive.
       case .jumpPaletteRequested, .jumpPaletteDismissed, .jumpQueryChanged,
         .jumpSelectionMoved, .jumpItemSelected, .jumpMailSelected, .jumpMailShown,
-        .jumpAllMailShown:
+        .jumpAllLoopsShown, .jumpAllMailShown:
         return .none
 
       case .selectNextLoop:

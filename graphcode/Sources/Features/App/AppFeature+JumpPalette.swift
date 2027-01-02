@@ -21,6 +21,7 @@ extension AppFeature {
         // you were looking for a minute ago rather than asking what you want now.
         state.jumpQuery = ""
         state.jumpSelection = 0
+        state.jumpShowsAllLoops = false
         state.jumpShowsAllMail = false
         state.isJumpPresented = true
         return .none
@@ -34,6 +35,7 @@ extension AppFeature {
         // Back to the top: the highlight belongs on the best match for what is typed
         // *now*, and holding an index across a changed list points it at a stranger.
         state.jumpSelection = 0
+        state.jumpShowsAllLoops = false
         state.jumpShowsAllMail = false
         return .none
 
@@ -47,6 +49,13 @@ extension AppFeature {
         state.isJumpPresented = false
         return .send(
           .projects(.element(id: result.projectPath, action: .nodeTapped(result.nodeID))))
+
+      case .jumpAllLoopsShown:
+        let before = state.jumpRows
+        state.jumpShowsAllLoops = true
+        // To the first loop that was not there, which need not be where "Show all" was.
+        state.jumpSelection = zip(before, state.jumpRows).prefix { $0 == $1 }.count
+        return .none
 
       case .jumpAllMailShown:
         // The highlight stays on its row, where the first of the other messages now is.
@@ -78,19 +87,13 @@ extension AppFeature {
 extension AppFeature.State {
   /// What the palette is showing, ranked — see `JumpPalette`. Derived, like every other
   /// list in this state, so it can't drift from the graphs it searches.
-  var jumpResults: [JumpPalette.Result] {
-    JumpPalette.results(
-      query: jumpQuery,
-      graphs: projects.map { (graph: $0.graph, path: $0.id) },
-      attention: Set(attentionItems.map(\.nodeID)))
-  }
-
   var jumpRows: [JumpPalette.Row] {
+    let graphs = projects.map { (graph: $0.graph, path: $0.id) }
     let isMailOn = SettingsModel.shared.settings.mailroomEnabled
-    let mail =
-      isMailOn
-      ? JumpPalette.mail(
-        query: jumpQuery, graphs: projects.map { (graph: $0.graph, path: $0.id) }) : []
-    return JumpPalette.rows(loops: jumpResults, mail: mail, showsAllMail: jumpShowsAllMail)
+    let mail = isMailOn ? JumpPalette.mail(query: jumpQuery, graphs: graphs) : []
+    let loops = JumpPalette.loops(
+      query: jumpQuery, graphs: graphs, attention: Set(attentionItems.map(\.nodeID)),
+      showsAll: jumpShowsAllLoops, forgives: mail.isEmpty)
+    return JumpPalette.rows(loops: loops, mail: mail, showsAllMail: jumpShowsAllMail)
   }
 }
