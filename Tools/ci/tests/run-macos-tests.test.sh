@@ -103,10 +103,26 @@ check "puts the longest suites first, each in the emptiest group" \
   "SlowTests|MediumTests|" "$(split --groups 3 | tr '\n' '|')"
 check "an app suite leaves the last group only when it is timed" \
   "SlowTests|MediumTests|TimedScreenTests|QuickTests|" "$(split --groups 5 | tr '\n' '|')"
+printf '#if os(macOS)\n  @Suite\n  struct InsideTests {\n    struct Helper {}\n    @Test func one() {}\n  }\n#endif\n' \
+  >"$work/tests/Inside.swift"
+check "finds the suite of a file that is inside #if" \
+  "SlowTests|MediumTests|TimedScreenTests|QuickTests|InsideTests|" "$(split --groups 6 | tr '\n' '|')"
+rm "$work/tests/Inside.swift"
+printf '90 ScreenTests stays\n' >>"$work/seconds"
+check "a suite that stays is never in a named group" 0 "$(split --groups 4 | grep -c '\bScreenTests\b')"
+check "and its time keeps others out of the last group" \
+  "SlowTests QuickTests|MediumTests TimedScreenTests|" "$(split --groups 3 | tr '\n' '|')"
+printf '9 QuickTests later\n' >"$work/unreadable"
+check "a mark it does not know stops it" 1 "$(split --seconds "$work/unreadable" >/dev/null 2>&1; echo $?)"
 check "stops when there are more groups than suites" 1 "$(split --groups 9 >/dev/null 2>&1; echo $?)"
 printf 'Suite SlowTests passed after 7.25 seconds.\nSuite QuickTests passed after 0.5 seconds.\n' >"$work/run.log"
 check "measures the slow suites of a run" "7.2 SlowTests" \
   "$(python3 "$here/../split-macos-tests.py" --measure "$work/run.log")"
+printf 'Suite %s passed after 5.0 seconds.\n' ScreenTests TimedScreenTests QuickTests NewScreenTests >"$work/run.log"
+suite NewScreenTests 1 '@testable import graphcode' >"$work/tests/NewScreen.swift"
+check "a measured app suite stays until the file lets it go" \
+  "5.0 NewScreenTests stays|5.0 QuickTests|5.0 ScreenTests stays|5.0 TimedScreenTests|" \
+  "$(split --measure "$work/run.log" | tr '\n' '|')"
 
 echo "run-macos-tests: $passed passed, $failed failed"
 [[ $failed -eq 0 ]]

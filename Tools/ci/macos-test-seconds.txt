@@ -1,66 +1,163 @@
 # How many seconds each slow macOS test suite takes, for split-macos-tests.py. It only
 # balances the time: a missing or outdated line costs speed, never coverage.
+# `stays` keeps a suite of the app in the last process. Take it off only after reading that
+# the suite shares no settings, clipboard, fixed path or port, and needs no keyboard focus.
 # From the logs of a run: split-macos-tests.py --measure .build/test-logs/*.log
-131.8 HubPassageTests
-109.9 HostLinkTests
-102.9 HostTunnelTests
-80.6 HandoverEngineTests
-72.6 HandoverWholeTests
-72.6 HangingProjectTests
-57.6 CodespaceDialScheduleTests
-50.2 ProjectHubCommandTests
-50.0 ZmxUnknownLivenessTests
-46.4 HostUpdateWholeTests
-45.3 RemoteCLIShimTests
-43.7 HostToHostTests
-38.7 RemoteInstallerExecutionTests
-37.8 HostLinkRelayTests
-35.5 ProjectHubTests
-34.6 RemoteRestartTests
-33.2 CodespaceSelectionTests
-27.1 RemoteSendScriptTests
-27.0 MessageDeliveryTests
-24.0 HostSupplyLinkTests
-18.6 SubGraphProjectPathTests
-14.5 HostLoopDeletionTests
-14.1 StartOverPromptTests
-12.5 HostTunnelCodespaceTests
-11.3 HostAutoUpdateTests
-10.7 HostArrivalTests
-9.9 CodexReadinessGateTests
+432.2 NodWindowSizeTests stays
+329.8 LeftSidebarWindowTests stays
+144.1 NodWindowSettlesTests stays
+118.5 HubPassageTests
+92.9 HostLinkTests
+91.1 HostTunnelTests
+82.0 GitLookTests
+66.8 HandoverWholeTests
+64.7 HangingProjectTests
+63.2 ZmxUnknownLivenessTests
+60.3 LostSessionGuardTests
+58.7 DelegatedSocketTests
+57.1 CodespaceDialScheduleTests
+53.5 HandoverEngineTests
+51.0 SideGitRepositoryTests
+50.8 HostToHostTests
+48.5 HostUpdateWholeTests
+47.4 ProjectHubCommandTests
+46.8 RemoteCLIShimTests
+43.2 HostBoardTests
+42.3 RemoteRestartTests
+40.5 RemoteSendScriptTests
+35.9 HostLinkRelayTests
+35.5 SearchIndexTests
+34.6 RemoteInstallerExecutionTests
+33.9 CodespaceSelectionTests
+28.4 ProjectHubTests
+26.9 HostSupplyLinkTests
+26.9 NewLoopPageLookTests stays
+24.5 NodWorkRenderTests stays
+22.7 BlankingTests
+21.9 SideDiffTests
+21.7 MessageDeliveryTests
+20.3 NodHostWholeTests
+18.7 SubGraphProjectPathTests
+17.6 NodContextRenderTests stays
+16.6 SidebarLongMailTests stays
+15.5 CodexReadinessGateTests
+15.2 HostLoopDeletionTests
+14.9 MailroomBudgetTests
+14.6 SideFilePageTests stays
+13.3 HostTunnelCodespaceTests
+12.9 TerminalClipboardTests stays
+12.2 HostAutoUpdateTests
+11.8 SidebarKeyboardTests stays
+11.7 NodMessageListTests stays
+11.2 NodHostedChatTests stays
+11.2 PlanRelayTests
+10.8 StartOverPromptTests
+10.7 NodStatesRenderTests stays
 9.8 GraphStoreSettleTests
-9.8 HubNamesLinkTests
-9.3 BroadcastMessageTests
-9.3 RemoteHostReleaseTests
-8.9 HandoverLeftoversTests
-8.8 MailroomBudgetTests
-8.2 SendAcknowledgementTests
-8.0 HostPaneTests
-7.1 HostedExportTests
-6.8 NodGraphActionsTests
-6.8 UnattendedFollowUpDeliveryTests
-6.5 SummaryBoardPTYTests
-6.2 HandoverGateTests
-6.2 RespawnOnSendTests
-5.5 RelayReceiverTests
-5.4 NodComposerHeightTests
-5.4 OwnReplyTests
-5.2 HandoverDaemonTests
+9.1 BroadcastMessageTests
+8.7 HostPaneTests
+8.3 HandoverLeftoversTests
+8.3 SendAcknowledgementTests
+8.2 HubNamesLinkTests
+7.8 HostAttendedLoopTests stays
+7.7 WorktreeSizesTests stays
+7.5 NodEngineOffersTests stays
+7.3 RemoteHostReleaseTests
+7.3 UnattendedFollowUpDeliveryTests
+6.6 KeptConversationOnHostTests
+6.6 SummaryBoardPTYTests
+6.3 HandoverGateTests
+6.3 SidebarPictureTests stays
+6.1 NodAnsweringModelTests stays
+6.0 NodComposerHeightTests
+6.0 RespawnOnSendTests
+5.9 NodChatRenderTests stays
+5.7 CLISessionBackendTests
+5.6 NodSelectionTests stays
+5.5 WaitingForSessionTests
+5.2 NodPasteTests stays
+5.1 NodControlSocketTests stays
+5.1 SavedMailTests
 5.1 ZmxSendOutcomeTests
-4.9 SubGraphAddressingTests
+5.0 NodChatTabRenderTests stays
+5.0 NodMarkdownTests stays
+5.0 SubGraphAddressingTests
+4.8 RelayReceiverTests
+4.7 OwnReplyTests
 4.6 HostRenderTests
-4.4 HostRelayTests
-3.9 HandoverCallTests
-3.5 RebootRecoveryTests
-3.4 OutboundChannelReviewTests
-3.4 RelayStoreTests
-3.3 CopilotUntouchedLogTests
-3.3 RemoteSessionLaunchTests
-3.2 DelegatedProjectsTests
-2.7 ConcurrentConnectionReliabilityTests
-2.7 PTYProcessSessionTests
-2.7 RemoteEnsureArgumentLimitTests
-2.6 HandoverFilesTests
-2.3 HandoverRelayedTests
+4.6 NodModelDefaultsTests stays
+4.3 HostArrivalTests
+4.2 HandoverDaemonTests
+4.1 NodRenewalTests
+3.9 LeftSidebarPictureTests stays
+3.8 CrashedLoopTests
+3.8 HandoverCallTests
+3.8 HostRelayTests
+3.7 ChatGPTSignInTests
+3.7 NodFilesRenderTests stays
+3.7 SideFilePageLookTests stays
+3.6 JumpPalettePictureTests stays
+3.6 SidePanelRenderTests stays
+3.5 HandoverRelayedTests
+3.4 NewChatLookTests stays
+3.2 LoopLimitTests
+3.2 NodMessageLookTests stays
+3.2 RemoteSessionLaunchTests
+3.1 ChatSearchTests stays
+3.1 OutboundChannelReviewTests
+3.0 NodInstructionChoiceTests stays
+3.0 NodTableDragTests stays
+2.9 NodChatReplayTests stays
+2.8 NodToolServerTests stays
+2.8 QuickChatCareTests
+2.8 RemoteEnsureArgumentLimitTests
+2.7 NodDirectStartTests stays
+2.7 SideGitRenderTests stays
+2.7 SidebarSpokenTests stays
+2.6 HostedExportTests
+2.4 ActivityFeedTests stays
+2.4 CopilotUntouchedLogTests
+2.4 NewChatTests stays
+2.4 NodPickerPanelTests stays
+2.4 NodSmallLooksTests stays
 2.3 HostFileCacheTests
-2.3 HostHandoverTests
+2.2 MailroomPersistenceTests
+2.2 OrchestratorClientTests stays
+2.2 TitleRowMenuEntryTests stays
+2.1 HandoverFilesTests
+2.1 RemoteDialReapTests
+2.0 CompositeFollowUpTests
+1.9 ChatGPTRefreshTests
+1.9 RelayStoreTests
+1.8 LeftSidebarSpeedTests stays
+1.7 OwnershipCheckTests
+1.6 CopilotAutoCloseTests
+1.5 ConcurrentConnectionReliabilityTests
+1.5 RebootRecoveryTests
+1.4 NodAlwaysTests stays
+1.3 RemoteSessionResumeTests
+1.3 SideBrowserTests stays
+1.2 HostHandoverTests
+1.2 NodGraphActionsTests
+1.2 NodSideChatSplitTests stays
+1.1 LinuxReadinessTests
+1.1 PTYProcessSessionTests
+0.9 CopilotRenameTests stays
+0.8 NodActivityTests stays
+0.7 RemoteRepositoryTests stays
+0.6 HandoverCallOffTests stays
+0.5 AppFeatureTests stays
+0.4 AppFeatureCloseTests stays
+0.4 BackendActivityTests
+0.4 DaemonBootstrapTests
+0.2 TemplatePickerTests stays
+0.1 AccountDeskTests
+0.1 CreatedByLoopTests
+0.1 HostSupplierTests
+0.1 SummaryRailTests
+0.1 SummaryStoreTests
+0.1 WorktreeSweepFeatureTests stays
+0.0 MailroomCommandTests
+0.0 MermaidTableParserTests
+0.0 NodSettingsTests
+0.0 SideFilePageEndTests stays
