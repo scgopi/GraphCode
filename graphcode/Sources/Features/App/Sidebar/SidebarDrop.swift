@@ -1,6 +1,7 @@
 import ComposableArchitecture
 import GraphcodeKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// What letting go of a loop over this row would do.
 enum SidebarDropMark: Equatable {
@@ -105,6 +106,62 @@ struct SidebarDropDelegate: DropDelegate {
 
   private func send(_ action: ProjectFeature.Action) {
     store.send(.projects(.element(id: target.projectPath, action: action)))
+  }
+}
+
+/// Chats are only put in order, so a drag of one means nothing outside of this list.
+@MainActor
+enum ChatDrag {
+  static var current: UUID?
+
+  static func begin(_ id: UUID) -> NSItemProvider {
+    current = id
+    LoopDragSession.current = nil
+    let provider = NSItemProvider()
+    provider.registerDataRepresentation(
+      forTypeIdentifier: UTType.graphcodeLoop.identifier, visibility: .ownProcess
+    ) { done in
+      done(Data(), nil)
+      return nil
+    }
+    return provider
+  }
+}
+
+/// A chat let go over a pinned one takes the place above or below it.
+@MainActor
+struct ChatDropDelegate: DropDelegate {
+  let chat: ChatList.Chat
+  let store: StoreOf<AppFeature>
+  @Binding var mark: SidebarDropMark?
+
+  private func currentMark(_ info: DropInfo) -> SidebarDropMark? {
+    guard chat.isPinned, LoopDragSession.current == nil, let dragged = ChatDrag.current,
+      dragged != chat.id
+    else { return nil }
+    return info.location.y < LeftSidebarStyle.row / 2 ? .before : .after
+  }
+
+  func validateDrop(info: DropInfo) -> Bool { currentMark(info) != nil }
+  func dropEntered(info: DropInfo) { mark = currentMark(info) }
+
+  func dropUpdated(info: DropInfo) -> DropProposal? {
+    let next = currentMark(info)
+    if mark != next { mark = next }
+    return DropProposal(operation: next == nil ? .forbidden : .move)
+  }
+
+  func dropExited(info: DropInfo) { mark = nil }
+
+  func performDrop(info: DropInfo) -> Bool {
+    let last = currentMark(info)
+    let dragged = ChatDrag.current
+    mark = nil
+    ChatDrag.current = nil
+    guard let last, let dragged else { return false }
+    let pinned = ChatList.pinned(store.quickChats).map(\.id)
+    store.send(.sidebar(.pinsOrdered(SidebarReorder.moving(dragged, last, chat.id, in: pinned))))
+    return true
   }
 }
 

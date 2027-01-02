@@ -20,19 +20,40 @@ public struct QuickChat: Identifiable, Codable, Equatable, Sendable {
   public var backend: CLISessionBackendKind
   public var createdAt: Date
   public var activity: QuickChatActivity?
+  /// The place among the pinned chats, from 0. Nil for one that is not pinned.
+  public var pinnedPlace: Int?
+  /// When a message was last sent in it or answered, not when it was last looked at.
+  public var lastUsedAt: Date?
+  /// Its title is a stand-in until the first message names it.
+  public var awaitsName: Bool?
 
   public init(
     id: UUID = UUID(),
     title: String,
     backend: CLISessionBackendKind = .claudeCode,
     createdAt: Date = Date(),
-    activity: QuickChatActivity? = nil
+    activity: QuickChatActivity? = nil,
+    pinnedPlace: Int? = nil,
+    lastUsedAt: Date? = nil,
+    awaitsName: Bool? = nil
   ) {
     self.id = id
     self.title = title
     self.backend = backend
     self.createdAt = createdAt
     self.activity = activity
+    self.pinnedPlace = pinnedPlace
+    self.lastUsedAt = lastUsedAt
+    self.awaitsName = awaitsName
+  }
+
+  public static let keptRunningFor: TimeInterval = 7 * 24 * 60 * 60
+
+  /// Whether the daemon brings its session back by itself. An older chat starts again when a
+  /// person opens it. This never ends a session.
+  public func isKeptRunning(at now: Date = Date()) -> Bool {
+    guard let lastUsedAt else { return true }
+    return now.timeIntervalSince(lastUsedAt) <= Self.keptRunningFor
   }
 }
 
@@ -132,7 +153,53 @@ public struct QuickChatStore: Sendable {
   }
 
   public func rename(id: UUID, title: String) throws -> QuickChat? {
-    try change(id) { $0["title"] = title }
+    try change(id) {
+      $0["title"] = title
+      $0["awaitsName"] = nil
+    }
+  }
+
+  /// Gives a new chat its name. Nil when it has one already, also one that a person gave in
+  /// another program meanwhile.
+  public func name(id: UUID, title: String) throws -> QuickChat? {
+    var isNamed = false
+    let chat = try change(id) {
+      guard $0["awaitsName"] as? Bool == true else { return }
+      $0["title"] = title
+      $0["awaitsName"] = nil
+      isNamed = true
+    }
+    return isNamed ? chat : nil
+  }
+
+  public func noteUse(id: UUID, at now: Date = Date()) throws -> QuickChat? {
+    let value = try Self.json(now)
+    return try change(id) { $0["lastUsedAt"] = value }
+  }
+
+  /// A chat from before this was written down counts as used now.
+  public func noteUseOfUndated(at now: Date = Date()) throws {
+    guard try records()?.contains(where: { $0["lastUsedAt"] == nil }) == true else { return }
+    let value = try Self.json(now)
+    try locked {
+      var records = try records() ?? []
+      for index in records.indices where records[index]["lastUsedAt"] == nil {
+        records[index]["lastUsedAt"] = value
+      }
+      try write(records)
+    }
+  }
+
+  /// Pins exactly these, in this order.
+  public func pin(_ order: [UUID]) throws {
+    try locked {
+      var records = try records() ?? []
+      for index in records.indices {
+        let place = Self.id(records[index]).flatMap(order.firstIndex(of:))
+        records[index]["pinnedPlace"] = place
+      }
+      try write(records)
+    }
   }
 
   public func delete(id: UUID) throws -> QuickChat? {
@@ -213,7 +280,7 @@ public struct QuickChatStore: Sendable {
 
   private static func json(_ value: some Encodable) throws -> Any {
     guard let data = try? JSONEncoder().encode(value),
-      let json = try? JSONSerialization.jsonObject(with: data)
+      let json = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
     else { throw QuickChatStoreError.encodingFailed }
     return json
   }

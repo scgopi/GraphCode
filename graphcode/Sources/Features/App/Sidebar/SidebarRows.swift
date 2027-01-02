@@ -386,6 +386,7 @@ struct ChatRow: View, Equatable {
   let store: StoreOf<AppFeature>
 
   @State private var isHovering = false
+  @State private var drop: SidebarDropMark?
 
   static func == (one: Self, other: Self) -> Bool {
     one.chat == other.chat && one.look == other.look
@@ -404,7 +405,7 @@ struct ChatRow: View, Equatable {
       }
       if isHovering {
         Menu {
-          SidebarChatMenu(id: chat.id, store: store)
+          SidebarChatMenu(chat: chat, store: store)
         } label: {
           Image(systemName: "ellipsis").foregroundStyle(NodStyle.secondary)
         }
@@ -412,13 +413,30 @@ struct ChatRow: View, Equatable {
         .menuIndicator(.hidden)
         .frame(width: 18)
         .focusable(false)
-        .help("Rename or delete")
+        .help(chat.isPinned ? "Unpin, rename or delete" : "Pin, rename or delete")
+      }
+      if chat.needsYou {
+        HStack(spacing: 7) {
+          SidebarDot(tone: .attention)
+          NeedsYouWords(isNarrow: look.isNarrow)
+        }
+      } else if chat.isWriting {
+        SidebarDot(tone: .working).help("Writing an answer")
       }
     }
     .sidebarRow(look, isHovering: isHovering)
     .onHover { isHovering = $0 }
     .onTapGesture(perform: open)
     .sidebarSpoken(chat.spoken, isOpen: look.isOpen, open: open)
-    .contextMenu { SidebarChatMenu(id: chat.id, store: store) }
+    .accessibilityAction(named: chat.isPinned ? "Unpin" : "Pin") {
+      store.send(.sidebar(.pinToggled(chat.id)))
+    }
+    .sidebarDropMark(drop)
+    .onDrag { ChatDrag.begin(chat.id) }
+    .onDrop(
+      of: [.graphcodeLoop],
+      delegate: ChatDropDelegate(chat: chat, store: store, mark: $drop)
+    )
+    .contextMenu { SidebarChatMenu(chat: chat, store: store) }
   }
 }

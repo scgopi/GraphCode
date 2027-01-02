@@ -75,13 +75,18 @@ struct SidebarLoopMenu: View {
 }
 
 struct SidebarChatMenu: View {
-  let id: UUID
+  let chat: ChatList.Chat
   let store: StoreOf<AppFeature>
 
   var body: some View {
-    Button("Rename…") { store.send(.quickChatRenameRequested(id)) }
+    Button(chat.isPinned ? "Unpin" : "Pin", systemImage: chat.isPinned ? "pin.slash" : "pin") {
+      store.send(.sidebar(.pinToggled(chat.id)))
+    }
+    Button("Rename…", systemImage: "pencil") { store.send(.quickChatRenameRequested(chat.id)) }
     Divider()
-    Button("Delete Chat…", role: .destructive) { store.send(.quickChatDeleteRequested(id)) }
+    Button("Delete…", systemImage: "trash", role: .destructive) {
+      store.send(.quickChatDeleteRequested(chat.id))
+    }
   }
 }
 

@@ -103,6 +103,7 @@ public actor ProjectRegistry {
     (@Sendable (LoopNode, String?) async -> Result<CLISessionStartOutcome, CLISessionError>)?
   private let terminateQuickChat:
     (@Sendable (LoopNode, String?) async -> Result<Void, CLISessionError>)?
+  private var chatPresence: [UUID: PresenceReading] = [:]
   private let quickChatExists: (@Sendable (LoopNode, String?) async -> Bool)?
   private let enumerateQuickChatSessions: (@Sendable () async -> [UUID])?
   private let evaluatePredicate: (@Sendable (ShellPredicate) async -> Bool)?
@@ -488,7 +489,8 @@ public actor ProjectRegistry {
   }
 
   private func quickChatRound() async {
-    for chat in savedQuickChats() ?? [] {
+    try? quickChatStore.noteUseOfUndated()
+    for chat in savedQuickChats() ?? [] where chat.isKeptRunning() {
       guard savedQuickChats()?.contains(where: { $0.id == chat.id }) == true,
         !quickChatsBeingDeleted.contains(chat.id)
       else { continue }
@@ -598,7 +600,10 @@ public actor ProjectRegistry {
   }
 
   private func presencePollDelay() async -> Duration {
-    var running = 0
+    // A chat in use says within seconds that it writes, or asks something.
+    var running = (savedQuickChats() ?? []).count {
+      Date().timeIntervalSince($0.lastUsedAt ?? .distantPast) < 3600
+    }
     for store in stores.values { running += await store.runningLoopCount() }
     return Self.presencePollDelay(runningLoops: running)
   }
@@ -1109,7 +1114,36 @@ public actor ProjectRegistry {
     for store in stores.values {
       await store.pollPresence()
     }
+    await readQuickChats()
     await ZmxSessionLauncher.SessionListing.shared.endPass()
+  }
+
+  /// What each chat is doing, told when it changed. A chat at work is a chat in use.
+  func readQuickChats() async {
+    guard let readPresence else { return }
+    for chat in savedQuickChats() ?? [] {
+      let node = quickChatNode(chat)
+      var reading = await readPresence(node, nil)
+      // Copilot says the same when it has finished an answer and when it asks something.
+      if chat.backend == .copilotCLI, reading.presence == .awaitingInput,
+        await !CopilotSessionLog.awaitingDecision(of: node, projectPath: nil)
+      {
+        reading.presence = .idle
+      }
+      guard reading.presence != .unknown, !quickChatsBeingDeleted.contains(chat.id) else {
+        continue
+      }
+      let before = chatPresence.updateValue(reading, forKey: chat.id)
+      let wasAtWork = before?.presence == .busy
+      let isAtWork = reading.presence == .busy
+      let isLongAgo = Date().timeIntervalSince(chat.lastUsedAt ?? .distantPast) > 600
+      if isAtWork != wasAtWork || (isAtWork && isLongAgo) {
+        _ = try? quickChatStore.noteUse(id: chat.id)
+      }
+      guard before != reading else { continue }
+      _ = await updateQuickChatActivity(
+        id: chat.id, text: chat.activity?.text, presence: reading)
+    }
   }
 
   // MARK: - Commands

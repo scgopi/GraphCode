@@ -22,7 +22,7 @@ struct AppSidebarView: View {
   var body: some View {
     VStack(spacing: 8) {
       SidebarTabsView(
-        tab: store.sidebar.tab, waiting: store.attentionItems.isEmpty ? [] : [.code]
+        tab: store.sidebar.tab, waiting: store.state.waitingTabs
       ) { store.send(.sidebar(.tabTapped($0))) }
       // Both stay, so that each keeps its place in the list.
       ZStack {

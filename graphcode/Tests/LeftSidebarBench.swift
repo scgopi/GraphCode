@@ -76,12 +76,28 @@ enum LeftSidebarBench {
       ("Mac Mini storage for the upgrade", .nod), ("Plan for the weekend build", .nod),
       ("Regex for version numbers", .codex), ("What a good changelog has", .nod),
       ("Email to the beta testers", .nod), ("Why ps shows no start time", .copilotCLI),
-      ("Colors that read well on dark", .nod),
+      ("Colors that read well on dark", .nod), ("Draft: talk about loops", .nod),
+      ("SwiftUI toolbar on macOS 26", .nod), ("Ideas for the icon", .nod),
+      ("Git worktrees in short", .claudeCode),
     ].enumerated().map { index, chat in
       QuickChat(
         title: chat.0, backend: chat.1,
-        createdAt: now.addingTimeInterval(-Double(index) * 3600))
+        createdAt: now.addingTimeInterval(-Double(index) * 3600),
+        activity: index == 0 ? doing(.busy) : index == 4 ? doing(.awaitingInput) : nil)
     }
+  }
+
+  static var pinnedChats: [QuickChat] {
+    [
+      "Names for the next release", "Questions for the docs page",
+      "Words in the app, plain English",
+    ]
+    .enumerated().map { QuickChat(title: $1, backend: .nod, createdAt: now, pinnedPlace: $0) }
+  }
+
+  static func doing(_ presence: Presence) -> QuickChatActivity {
+    QuickChatActivity(
+      sequence: 1, presence: PresenceReading(presence: presence, confidence: .reported))
   }
 
   static func state() -> AppFeature.State {
@@ -91,7 +107,7 @@ enum LeftSidebarBench {
       folder("looping", [(loop("One", hours: 2), nil), (loop("Two", hours: 3), nil)]),
       folder("supacode", []),
     ]
-    state.quickChats = IdentifiedArray(uniqueElements: chats)
+    state.quickChats = IdentifiedArray(uniqueElements: pinnedChats + chats)
     state.sidebar.folds.folders = ["/tmp/left/looping"]
     state.sidebar.folds.openLoops = Set(state.projects.flatMap { $0.graph.nodes.map(\.id) })
     return state

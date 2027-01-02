@@ -286,18 +286,15 @@ struct ChatListView: View {
             symbol: "magnifyingglass", title: "Search", keys: "⌘K", look: look(.search, nil)
           ) { store.send(.jumpPaletteRequested) }
           .id(SidebarItem.search)
-          if list.recents.isEmpty {
+          if !list.pinned.isEmpty {
+            SidebarGroupHeading(title: "Pinned") { EmptyView() }
+            rows(list.pinned, opened)
+          }
+          if list.recents.isEmpty, list.pinned.isEmpty {
             empty
-          } else {
+          } else if !list.recents.isEmpty {
             SidebarGroupHeading(title: "Recents") { EmptyView() }
-            ForEach(list.recents) { chat in
-              let item = SidebarItem.chat(chat.id)
-              ChatRow(
-                chat: chat, look: look(item, opened.map(SidebarItem.chat)), store: store
-              )
-              .equatable()
-              .id(item)
-            }
+            rows(list.recents, opened)
             if list.hasMore {
               Button("Show more") { showsAll = true }
                 .buttonStyle(.plain)
@@ -315,6 +312,15 @@ struct ChatListView: View {
         SidebarKeys(
           items: list.items, marked: $marked, hasKeyboard: $hasKeyboard,
           scroll: { reader.scrollTo($0) }, open: open))
+    }
+  }
+
+  private func rows(_ chats: [ChatList.Chat], _ opened: UUID?) -> some View {
+    ForEach(chats) { chat in
+      let item = SidebarItem.chat(chat.id)
+      ChatRow(chat: chat, look: look(item, opened.map(SidebarItem.chat)), store: store)
+        .equatable()
+        .id(item)
     }
   }
 

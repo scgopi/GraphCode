@@ -36,6 +36,8 @@ struct GhosttyTerminalView: NSViewRepresentable {
   /// Where a Nod loop came from — its brief and whether it runs unattended — so a pane that
   /// starts the session launches it exactly as `graphcoded` would.
   var lineage: LoopLineage?
+  /// See `LoopWorkspaceFeature.State.waitsForDaemon`.
+  var waitsForDaemon = false
   /// The loop, when the pane may start its Nod session.
   var nodLoop: LoopNode?
   /// The prompt this surface's Claude Code session should start with — a time-based
@@ -462,7 +464,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
       // unattended session, and the same one the Codex pane makes for every launch. An
       // attended loop keeps the fresh launch: no daemon will ever start one, so a pane
       // that waited for it would wait out its whole minute.
-      if loopType.runsUnattended {
+      if loopType.runsUnattended || waitsForDaemon {
         return ZmxSessionLauncher.waitingAttachCommand(
           zmxPath: zmx, sessionName: sessionName, agent: nil,
           logFragment: DialLog.fragment(session: sessionName, dial: "open", event: "await-daemon"))

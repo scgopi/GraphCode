@@ -28,6 +28,7 @@ struct QuickChatsCanvasTests {
     } withDependencies: {
       $0.quickChatStore = QuickChatStore(baseDirectory: directory)
       $0.terminalLayoutStore = TerminalLayoutStore(baseDirectory: directory)
+      $0.orchestratorClient.send = { _ in }
     }
     store.exhaustivity = .off
     return store

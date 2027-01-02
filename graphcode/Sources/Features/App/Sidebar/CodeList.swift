@@ -261,38 +261,61 @@ struct CodeList: Equatable {
   }
 }
 
-/// The tab Chats, newest first.
+/// The tab Chats: the pinned ones, then the last used on top.
 struct ChatList: Equatable {
   struct Chat: Equatable, Identifiable {
     let id: UUID
     let title: String
     /// Nothing for a Nod chat.
     let terminalAgent: String?
+    let isPinned: Bool
+    let isWriting: Bool
+    let needsYou: Bool
+
+    init(_ chat: QuickChat) {
+      id = chat.id
+      title = chat.title
+      terminalAgent = chat.backend == .nod ? nil : chat.backend.displayName
+      isPinned = chat.pinnedPlace != nil
+      isWriting = chat.isWriting
+      needsYou = chat.needsYou
+    }
 
     var spoken: String {
-      [title, terminalAgent.map { "in a terminal, \($0)" }].compactMap { $0 }
-        .joined(separator: ", ")
+      [
+        title, terminalAgent.map { "in a terminal, \($0)" }, isPinned ? "pinned" : nil,
+        needsYou ? "needs you" : isWriting ? "writing an answer" : nil,
+      ].compactMap { $0 }.joined(separator: ", ")
     }
   }
 
   static let shownAtFirst = 30
 
+  let pinned: [Chat]
   let recents: [Chat]
   let hasMore: Bool
 
   init(_ chats: IdentifiedArrayOf<QuickChat>, open: UUID?, showsAll: Bool) {
-    let sorted = chats.sorted { $0.createdAt > $1.createdAt }
+    pinned = Self.pinned(chats).map(Chat.init)
+    let sorted = chats.filter { $0.pinnedPlace == nil }.sorted(by: Self.isNewer)
     let place = sorted.firstIndex { $0.id == open } ?? 0
     let count = showsAll ? sorted.count : max(Self.shownAtFirst, place + 1)
-    recents = sorted.prefix(count).map {
-      Chat(
-        id: $0.id, title: $0.title,
-        terminalAgent: $0.backend == .nod ? nil : $0.backend.displayName)
-    }
+    recents = sorted.prefix(count).map(Chat.init)
     hasMore = sorted.count > count
   }
 
-  var items: [SidebarItem] { [.new, .search] + recents.map { .chat($0.id) } }
+  var items: [SidebarItem] { [.new, .search] + (pinned + recents).map { .chat($0.id) } }
+
+  static func pinned(_ chats: IdentifiedArrayOf<QuickChat>) -> [QuickChat] {
+    chats.filter { $0.pinnedPlace != nil }.sorted {
+      ($0.pinnedPlace ?? 0, $0.createdAt) < ($1.pinnedPlace ?? 0, $1.createdAt)
+    }
+  }
+
+  private static func isNewer(_ one: QuickChat, _ other: QuickChat) -> Bool {
+    (one.lastUsedAt ?? one.createdAt, one.createdAt)
+      > (other.lastUsedAt ?? other.createdAt, other.createdAt)
+  }
 }
 
 /// A row of the sidebar that can be chosen.

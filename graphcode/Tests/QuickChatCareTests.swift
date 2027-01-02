@@ -70,6 +70,7 @@ struct QuickChatCareTests {
 
   private func withRegistry(
     _ chats: Chats, saved: [QuickChat],
+    presence: (@Sendable (LoopNode, String?) async -> PresenceReading)? = nil,
     _ body: (ProjectRegistry, QuickChatStore, URL) async throws -> Void
   ) async throws {
     let folder = FileManager.default.temporaryDirectory
@@ -83,7 +84,8 @@ struct QuickChatCareTests {
       terminateSession: { _, _ in }, restartSession: nil, evaluatePredicate: { _ in false },
       checkPredicate: nil, deliverMessage: nil, awaitRenameWindow: nil, captureScript: nil,
       readUsage: nil, readGoalVerdict: nil, readActivity: nil, readSummary: nil,
-      readSessionTitle: nil, readCurrentSessionTitle: nil, readPresence: nil, sessionAlive: nil,
+      readSessionTitle: nil, readCurrentSessionTitle: nil, readPresence: presence,
+      sessionAlive: nil,
       sessionLiveness: nil, composeBoard: nil,
       startQuickChat: { node, _ in
         await chats.note(node.sessionPrompt)
@@ -310,5 +312,67 @@ struct QuickChatCareTests {
         return nil
       })
     #expect(none.isEmpty)
+  }
+
+  /// A chat that nobody used for a week is only not started again. Its session is not ended.
+  @Test func onlyChatsUsedInTheLastSevenDaysAreStartedAgain() async throws {
+    func chat(_ title: String, days: Double?, pinned: Int? = nil) -> QuickChat {
+      QuickChat(
+        title: title, pinnedPlace: pinned,
+        lastUsedAt: days.map { Date().addingTimeInterval(-$0 * 86400) })
+    }
+    let saved = [
+      chat("six days", days: 6), chat("eight days", days: 8), chat("no date yet", days: nil),
+      chat("eight days and pinned", days: 8, pinned: 0),
+    ]
+    let chats = Chats(live: saved.map(\.id))
+    try await withRegistry(chats, saved: saved) { registry, store, _ in
+      let client = Client()
+      await registry.addConnection(id: client.id, connection: client)
+      try await until { await chats.rounds == 1 }
+      #expect(await chats.started == [saved[0].id, saved[2].id])
+      #expect(store.load().allSatisfy { $0.lastUsedAt != nil })
+
+      await registry.handle(.openQuickChat(id: saved[1].id), connectionID: client.id)
+      #expect(await chats.started.last == saved[1].id)
+      #expect(await chats.ended.isEmpty)
+    }
+  }
+
+  @Test func whatAChatDoesIsToldWhenItChanges() async throws {
+    let now = LockedPresence()
+    let chat = QuickChat(title: "asks", lastUsedAt: Date().addingTimeInterval(-3 * 86400))
+    try await withRegistry(Chats(), saved: [chat], presence: { _, _ in now.reading }) {
+      registry, store, _ in
+      let client = Client()
+      await registry.addConnection(id: client.id, connection: client)
+      func told() -> Int { client.text.components(separatedBy: "quickChatActivity").count - 1 }
+      await registry.readQuickChats()
+      #expect(told() == 1)
+      await registry.readQuickChats()
+      #expect(told() == 1, "the same is not told twice")
+      #expect(store.load()[0].lastUsedAt == chat.lastUsedAt, "being looked at is no use")
+
+      now.set(.busy)
+      await registry.readQuickChats()
+      #expect(told() == 2)
+      let used = try #require(store.load()[0].lastUsedAt)
+      #expect(used > Date().addingTimeInterval(-60))
+      now.set(.awaitingInput)
+      await registry.readQuickChats()
+      #expect(store.load()[0].activity?.presence?.presence == .awaitingInput)
+      now.set(.unknown)
+      await registry.readQuickChats()
+      #expect(told() == 3, "a session that gave no answer changes nothing")
+    }
+  }
+
+  private final class LockedPresence: @unchecked Sendable {
+    private let lock = NSLock()
+    private var presence = Presence.idle
+    func set(_ next: Presence) { lock.withLock { presence = next } }
+    var reading: PresenceReading {
+      lock.withLock { PresenceReading(presence: presence, confidence: .reported) }
+    }
   }
 }

@@ -17,7 +17,8 @@ extension AppFeature {
       case .newQuickChatTapped:
         let chat = QuickChat(
           title: "Chat — \(Date().formatted(.dateTime.month(.abbreviated).day()))",
-          backend: GraphcodeSettingsStore.load().defaultBackend)
+          backend: GraphcodeSettingsStore.load().defaultBackend, lastUsedAt: Date(),
+          awaitsName: true)
         let known = Array(state.quickChats)
         // One that is not in the file would have its session ended as nobody's.
         guard
@@ -40,9 +41,8 @@ extension AppFeature {
       case .quickChatTapped(let id):
         guard let chat = state.quickChats[id: id] else { return .none }
         guard state.openLoop?.node.id != id else { return .none }
-        openQuickChat(chat, &state)
         recordVisit(.quickChat(id: id), &state)
-        return .none
+        return reopenQuickChat(chat, &state)
 
       case .quickChatRenameRequested(let id):
         guard let chat = state.quickChats[id: id] else { return .none }
@@ -72,6 +72,7 @@ extension AppFeature {
             })
         else { return .none }
         state.quickChats[id: id]?.title = trimmed
+        state.quickChats[id: id]?.awaitsName = nil
         // The open workspace carries a synthetic copy of this chat, so its header would
         // otherwise keep the old name until the chat was reopened.
         if state.openLoop?.node.id == id {
@@ -135,6 +136,16 @@ extension AppFeature {
     }
   }
 
+  /// Opens a chat that was there before. Its session may have ended, with the Mac or because it
+  /// was not used for days: the daemon brings the conversation back, and the pane waits for that.
+  func reopenQuickChat(_ chat: QuickChat, _ state: inout State) -> Effect<Action> {
+    openQuickChat(chat, &state)
+    state.openLoop?.waitsForDaemon = true
+    // The page of a Nod chat asks by itself once it is there.
+    guard chat.backend != .nod else { return .none }
+    return .run { _ in try? await orchestratorClient.send(.openQuickChat(id: chat.id)) }
+  }
+
   /// Opens a chat in the same terminal workspace a loop gets, via a synthetic node.
   /// `.composite` is the one loop type whose `sessionPrompt` is nil, which is exactly
   /// what a chat wants: the backend starts bare, with nothing pre-typed into it. The
@@ -156,6 +167,7 @@ extension AppFeature {
       layout: layout,
       projectPath: NSHomeDirectory(),
       projectName: "Quick Chat")
+    state.openLoop?.isQuickChat = true
     // Quick Chats is what this workspace came from, so it's what closing it falls back
     // to — the same rule a loop follows with its folder.
     state.detailSelection = .quickChats

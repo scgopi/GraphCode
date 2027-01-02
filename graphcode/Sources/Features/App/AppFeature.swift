@@ -149,7 +149,7 @@ struct AppFeature {
     /// Cross-project on purpose — a human with four projects open has one attention
     /// queue, not four.
     var attentionItems: [AttentionItem] {
-      AttentionRollup.fullRollup(across: projects.map(\.graph))
+      AttentionRollup.fullRollup(across: projects.map(\.graph)) + waitingChats
     }
 
     /// The loop a "Delete Loop…" confirmation is currently up for, and which project it
@@ -317,7 +317,8 @@ struct AppFeature {
   @Dependency(\.remoteHostClient) var remoteHostClient
 
   var body: some ReducerOf<Self> {
-    AppSidebarReducer(base: SidebarApp(base: SideFilePageEnd(base: HostGuard(base: online))))
+    AppSidebarReducer(
+      base: ChatUseReducer(base: SidebarApp(base: SideFilePageEnd(base: HostGuard(base: online)))))
   }
 
   @ReducerBuilder<State, Action>
@@ -521,6 +522,7 @@ struct AppFeature {
         // The rollup's whole purpose is getting a human to the loop, so it routes
         // through the same open-the-loop path a sidebar tap does rather than merely
         // selecting its project.
+        guard !state.isQuickChat(item.nodeID) else { return .send(.quickChatTapped(item.nodeID)) }
         return .send(
           .projects(.element(id: item.projectPath, action: .nodeTapped(item.nodeID))))
 

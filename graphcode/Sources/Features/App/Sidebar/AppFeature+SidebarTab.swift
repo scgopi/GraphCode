@@ -54,6 +54,8 @@ struct AppSidebar: Equatable {
     case folderToggled(String)
     case groupToggled(CodeList.Group)
     case loopToggled(UUID)
+    case pinToggled(UUID)
+    case pinsOrdered([UUID])
   }
 
   var tab: SidebarTab = .code
@@ -66,6 +68,10 @@ struct AppSidebar: Equatable {
 extension AppFeature.State {
   /// The tab of the sidebar on the left.
   var sidebarTab: SidebarTab { sidebar.tab }
+
+  var waitingTabs: Set<SidebarTab> {
+    Set(attentionItems.map { $0.projectPath == QuickChat.place ? .chats : .code })
+  }
 }
 
 /// The tab follows whatever is opened, from wherever: a search, Back, "need you".
@@ -74,6 +80,7 @@ where Base.State == AppFeature.State, Base.Action == AppFeature.Action {
   let base: Base
 
   @Dependency(\.sidebarMemory) var memory
+  @Dependency(\.quickChatStore) var quickChatStore
 
   func reduce(into state: inout AppFeature.State, action: AppFeature.Action)
     -> Effect<AppFeature.Action>
@@ -150,8 +157,25 @@ where Base.State == AppFeature.State, Base.Action == AppFeature.Action {
     case .folderToggled(let path): state.sidebar.folds.folders.formSymmetricDifference([path])
     case .groupToggled(let group): state.sidebar.folds.groups.formSymmetricDifference([group])
     case .loopToggled(let id): state.sidebar.folds.openLoops.formSymmetricDifference([id])
+
+    case .pinToggled(let id):
+      let pinned = ChatList.pinned(state.quickChats).map(\.id)
+      pin(pinned.contains(id) ? pinned.filter { $0 != id } : pinned + [id], &state)
+    case .pinsOrdered(let order): pin(order, &state)
     }
     return .none
+  }
+
+  private func pin(_ order: [UUID], _ state: inout AppFeature.State) {
+    do {
+      try quickChatStore.pin(order)
+    } catch {
+      state.welcome.errorMessage = "The pinned chats could not be saved."
+      return
+    }
+    var chats = state.quickChats
+    for id in chats.ids { chats[id: id]?.pinnedPlace = order.firstIndex(of: id) }
+    state.quickChats = chats
   }
 
   /// What was last open in this tab, if it is still there.

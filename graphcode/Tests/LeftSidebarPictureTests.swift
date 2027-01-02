@@ -32,7 +32,7 @@ struct LeftSidebarPictureTests {
     switch picture {
     case .chats12, .narrowChats:
       state.sidebar.tab = .chats
-      let chat = state.quickChats[1]
+      let chat = state.quickChats[2]
       state.openLoop = LoopWorkspaceFeature.State(
         node: LoopNode(id: chat.id, title: chat.title), layout: .defaultLayout(forNode: chat.id),
         projectPath: "/tmp", projectName: "Quick Chats")
