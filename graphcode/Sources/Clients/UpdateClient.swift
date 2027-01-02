@@ -7,6 +7,8 @@ import GraphcodeKit
 /// any release, any installed version, and any channel without a network or a real
 /// bundle or defaults.
 struct UpdateClient: Sendable {
+  /// This Mac's macOS, as `LSMinimumSystemVersion` writes one: "15.7.1".
+  var systemVersion: @Sendable () -> String = { UpdateClient.currentSystem }
   var latestRelease: @Sendable () async throws -> UpdateRelease
   var allReleases: @Sendable () async throws -> [UpdateRelease]
   var currentVersion: @Sendable () -> String
@@ -33,6 +35,11 @@ enum UpdateCheckFailure: Error, LocalizedError, Equatable {
 }
 
 extension UpdateClient: DependencyKey {
+  static var currentSystem: String {
+    let system = ProcessInfo.processInfo.operatingSystemVersion
+    return "\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)"
+  }
+
   static let liveValue = UpdateClient(
     latestRelease: {
       // `releases/latest` excludes drafts and prereleases by definition, which matches

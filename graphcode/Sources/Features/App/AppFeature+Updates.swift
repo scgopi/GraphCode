@@ -50,11 +50,40 @@ extension AppFeature {
         message: "GraphCode \(current) is the newest release.")
     }
 
+    static func systemTooOld(
+      version: String, needs: String, has: String, current: String
+    ) -> UpdateNotice {
+      UpdateNotice(
+        title: "GraphCode \(version) needs macOS \(needs)",
+        message: "This Mac has macOS \(has). GraphCode \(current) stays installed.")
+    }
+
     static func checkFailed(_ reason: String) -> UpdateNotice {
       UpdateNotice(
         title: "Couldn't check for updates",
         message: "\(reason)\n\nCheck your connection and try again in a while.")
     }
+  }
+
+  /// The newest release of this install's channel. Of several betas, the newest that opens on
+  /// this Mac; one that does not is only answered when there is no other.
+  private func newestUpdate() async throws -> AvailableUpdate? {
+    let current = updateClient.currentVersion()
+    switch UpdateChannel.channel(for: current, override: updateClient.channelOverride()) {
+    case .stable:
+      return AppUpdate.available(
+        current: current, release: try await updateClient.latestRelease())
+    case .beta:
+      let releases = try await updateClient.allReleases()
+      let system = updateClient.systemVersion()
+      let fitting = releases.filter { SystemRequirement.isMet($0.minimumSystem, by: system) }
+      return AppUpdate.available(current: current, releases: fitting)
+        ?? AppUpdate.available(current: current, releases: releases)
+    }
+  }
+
+  private func runsHere(_ update: AvailableUpdate) -> Bool {
+    SystemRequirement.isMet(update.minimumSystem, by: updateClient.systemVersion())
   }
 
   var updatesReducer: some ReducerOf<Self> {
@@ -72,19 +101,7 @@ extension AppFeature {
         state.isCheckingForUpdates = true
         return .run { send in
           do {
-            let current = updateClient.currentVersion()
-            let update: AvailableUpdate?
-            switch UpdateChannel.channel(
-              for: current, override: updateClient.channelOverride())
-            {
-            case .stable:
-              update = AppUpdate.available(
-                current: current, release: try await updateClient.latestRelease())
-            case .beta:
-              update = AppUpdate.available(
-                current: current, releases: try await updateClient.allReleases())
-            }
-            await send(.updateCheckCompleted(.success(update)))
+            await send(.updateCheckCompleted(.success(try await newestUpdate())))
           } catch {
             await send(.updateCheckCompleted(.failure(error)))
           }
@@ -102,19 +119,9 @@ extension AppFeature {
         guard state.workspaces.managesUpdates else { return .none }
         state.isCheckingForUpdates = true
         return .run { send in
-          let current = updateClient.currentVersion()
           let update: AvailableUpdate?
           do {
-            switch UpdateChannel.channel(
-              for: current, override: updateClient.channelOverride())
-            {
-            case .stable:
-              update = AppUpdate.available(
-                current: current, release: try await updateClient.latestRelease())
-            case .beta:
-              update = AppUpdate.available(
-                current: current, releases: try await updateClient.allReleases())
-            }
+            update = try await newestUpdate()
           } catch {
             // A launch-time check that can't reach GitHub says nothing — no banner,
             // no alert. The menu item is there for a deliberate retry.
@@ -127,7 +134,7 @@ extension AppFeature {
         state.isCheckingForUpdates = false
         // Only ever *raise* the banner, never lower it on a transient nil: a flaky
         // launch check must not clear an offer an earlier check already found.
-        if let update { state.offeredUpdate = update }
+        if let update, runsHere(update) { state.offeredUpdate = update }
         return .none
 
       case .updateBannerTapped:
@@ -139,7 +146,12 @@ extension AppFeature {
 
       case .updateCheckCompleted(.success(let update)):
         state.isCheckingForUpdates = false
-        if let update {
+        if let update, let needs = update.minimumSystem, !runsHere(update) {
+          state.offeredUpdate = nil
+          state.updateNotice = .systemTooOld(
+            version: update.version, needs: needs, has: updateClient.systemVersion(),
+            current: update.currentVersion)
+        } else if let update {
           state.availableUpdate = update
           state.offeredUpdate = update
         } else {
@@ -202,20 +214,8 @@ extension AppFeature {
           // the user asked for an install, and the slightly-stale version they were
           // shown beats an error they weren't.
           var chosen = update
-          let current = updateClient.currentVersion()
-          let fresher: AvailableUpdate? = await {
-            switch UpdateChannel.channel(
-              for: current, override: updateClient.channelOverride())
-            {
-            case .stable:
-              guard let release = try? await updateClient.latestRelease() else { return nil }
-              return AppUpdate.available(current: current, release: release)
-            case .beta:
-              guard let releases = try? await updateClient.allReleases() else { return nil }
-              return AppUpdate.available(current: current, releases: releases)
-            }
-          }()
-          if let fresher, fresher != chosen {
+          let fresher = try? await newestUpdate()
+          if let fresher, fresher != chosen, runsHere(fresher) {
             chosen = fresher
             await send(.updateInstallResolved(fresher))
           }
@@ -257,6 +257,15 @@ extension AppFeature {
 
       case .updateInstallFinished(.failure(let error)):
         state.updateInstallProgress = nil
+        if case UpdateInstallFailure.systemTooOld(let needs, let has) = error,
+          let update = state.offeredUpdate
+        {
+          // Not the failure alert: its browser download would end in the same app.
+          state.offeredUpdate = nil
+          state.updateNotice = .systemTooOld(
+            version: update.version, needs: needs, has: has, current: update.currentVersion)
+          return .none
+        }
         state.updateInstallFailure = error.localizedDescription
         return .none
 

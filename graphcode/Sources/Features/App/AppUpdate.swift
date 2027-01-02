@@ -84,11 +84,26 @@ struct UpdateRelease: Equatable, Sendable, Decodable {
   var tagName: String
   var htmlURL: URL
   var assets: [Asset]
+  var body: String?
 
   enum CodingKeys: String, CodingKey {
     case tagName = "tag_name"
     case htmlURL = "html_url"
     case assets
+    case body
+  }
+
+  /// The macOS the notes ask for, from a line that says only that: "Requires macOS 26 or
+  /// later". A sentence about one feature must not hold back the whole update.
+  var minimumSystem: String? {
+    guard let body else { return nil }
+    for line in body.split(whereSeparator: \.isNewline) {
+      let words = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t*_-."))
+      if let match = words.wholeMatch(of: /(?i)requires macOS ([0-9]+(\.[0-9]+)*)( or later)?/) {
+        return String(match.1)
+      }
+    }
+    return nil
   }
 
   /// The DMG this release ships — the exact name `release-dmg` uploads, falling back
@@ -111,6 +126,16 @@ struct AvailableUpdate: Equatable, Sendable {
   var currentVersion: String
   var downloadURL: URL
   var releaseNotesURL: URL
+  var minimumSystem: String?
+}
+
+enum SystemRequirement {
+  /// An update that does not say what it needs, or says it unreadably, is let through.
+  static func isMet(_ minimum: String?, by system: String) -> Bool {
+    guard let minimum, let needed = AppVersion(minimum), let present = AppVersion(system)
+    else { return true }
+    return present >= needed
+  }
 }
 
 enum AppUpdate {
@@ -126,7 +151,8 @@ enum AppUpdate {
       version: release.displayVersion,
       currentVersion: current,
       downloadURL: release.dmgDownloadURL ?? release.htmlURL,
-      releaseNotesURL: release.htmlURL)
+      releaseNotesURL: release.htmlURL,
+      minimumSystem: release.minimumSystem)
   }
 
   /// The beta-channel decision: the newest of all releases — prereleases included —
