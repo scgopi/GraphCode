@@ -58,27 +58,82 @@ struct SidebarLongMailTests {
     return (SidebarBench.state(full, seen: 0), SidebarArrivals(full.mailroom), graph)
   }
 
+  /// Where the messages in view stand, by their numbers. A picture would also show the scroll
+  /// bar, which does move.
+  private func places(_ window: NSWindow) throws -> [String: CGFloat] {
+    let app = AXUIElementCreateApplication(getpid())
+    AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    func value(_ element: AXUIElement, _ name: String) -> AnyObject? {
+      var value: AnyObject?
+      AXUIElementCopyAttributeValue(element, name as CFString, &value)
+      return value
+    }
+    func frame(_ element: AXUIElement) -> CGRect {
+      var rect = CGRect.zero
+      if let value = value(element, "AXFrame"), CFGetTypeID(value) == AXValueGetTypeID() {
+        AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgRect, &rect)
+      }
+      return rect
+    }
+    let windows = value(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    let own = try #require(
+      windows.first { value($0, kAXTitleAttribute) as? String == window.title })
+    let shown = frame(own)
+    var places: [String: CGFloat] = [:]
+    func walk(_ element: AXUIElement) {
+      if let label = value(element, kAXDescriptionAttribute) as? String,
+        let number = label.firstMatch(of: /Message (\d+)\./), shown.contains(frame(element))
+      {
+        places[String(number.1)] = frame(element).minY - shown.minY
+      }
+      for child in value(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] { walk(child) }
+    }
+    walk(own)
+    return places
+  }
+
   @Test
   func mailThatArrivesDoesNotMoveWhatIsRead() async throws {
     let (state, arrivals, graph) = bench()
     let store = SidebarBench.store(state)
     let window = SidebarBench.window(
       SidebarBenchView(store: store, width: 420, arrived: arrivals), Self.size)
+    window.title = "long-mail-\(UUID().uuidString)"
     defer { window.close() }
     try await settle(window)
     let list = try list(window)
-    let atTheTop = try picture(window)
-    list.contentView.scroll(to: CGPoint(x: 0, y: 2000))
-    list.reflectScrolledClipView(list.contentView)
-    try await settle(window)
-    let before = try picture(window)
-    #expect(before != atTheTop)
+    func scroll(to y: CGFloat) async throws {
+      list.contentView.scroll(to: CGPoint(x: 0, y: y))
+      list.reflectScrolledClipView(list.contentView)
+      try await settle(window)
+    }
+    func moved(_ before: [String: CGFloat]) throws -> [String: CGFloat] {
+      let now = try places(window)
+      return before.reduce(into: [:]) { moved, old in
+        let by = (now[old.key] ?? .infinity) - old.value
+        if abs(by) > 1 { moved[old.key] = by }
+      }
+    }
+    try await scroll(to: 1950)
+    let earlier = try places(window)
+    try await scroll(to: 2000)
+    #expect(try !moved(earlier).isEmpty, "a list that moves is noticed")
+
+    let before = try places(window)
+    #expect(before.count > 4)
     let place = list.contentView.bounds.minY
+    let pictureBefore = try picture(window)
     for id in 601...605 {
       arrivals.posts += posts(graph, id...id)
       try await settle(window)
+      let moves = try moved(before)
+      #expect(moves.isEmpty, "after message \(id), by points: \(moves)")
+      if !moves.isEmpty {
+        Attachment.record(pictureBefore, named: "before.tiff")
+        Attachment.record(try picture(window), named: "after-\(id).tiff")
+        break
+      }
     }
-    #expect(try picture(window) == before)
     #expect(list.contentView.bounds.minY > place + 100, "the new messages are over what is read")
     #expect(window.frame.size == Self.size)
   }

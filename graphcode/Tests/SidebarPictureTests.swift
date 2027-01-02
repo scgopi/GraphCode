@@ -1,5 +1,8 @@
 import AppKit
+import ComposableArchitecture
 import GraphcodeKit
+import IdentifiedCollections
+import MailroomKit
 import SwiftUI
 import Testing
 
@@ -63,6 +66,43 @@ struct SidebarPictureTests {
     let window = SidebarBench.window(
       SidebarBenchView(store: SidebarBench.store(state(picture)), width: width), size)
     defer { window.close() }
+    try await write(window, picture.rawValue)
+  }
+
+  @Test
+  func drawQuickSearch() async throws {
+    var supacode = LoopGraph(
+      project: ProjectRef(path: "/tmp/supacode", name: "supacode"),
+      nodes: [LoopNode(title: "Release notes", state: .succeeded)])
+    supacode.mailroom = []
+    var looping = LoopGraph(
+      project: ProjectRef(path: "/tmp/looping", name: "looping"),
+      nodes: [
+        LoopNode(title: "looper", state: .running), LoopNode(title: "Nesting", state: .running),
+      ])
+    looping.mailroom = [
+      MailroomPost(
+        id: 1, at: SidebarBench.now.addingTimeInterval(-86_400 * 2),
+        authorID: looping.nodes[0].id, author: "looper", topic: "direct",
+        body: "@Nesting: wait for the next release before you start.", kind: .letter,
+        wasWritten: true)
+    ]
+    var state = AppFeature.State()
+    for graph in [SidebarBench.graph(), supacode, looping] {
+      state.projects.append(ProjectFeature.State(graph: graph))
+    }
+    state.jumpQuery = "release"
+    let store = Store(initialState: state) { AppFeature() }
+    let size = CGSize(width: 640, height: 386)
+    let window = SidebarBench.window(
+      JumpPaletteView(store: store, now: SidebarBench.now)
+        .frame(width: size.width, height: size.height, alignment: .top), size)
+    defer { window.close() }
+    try await write(window, "21-quick-search")
+  }
+
+  private func write(_ window: NSWindow, _ name: String) async throws {
+    let size = window.frame.size
     let host = try #require(window.contentView)
     for _ in 0..<4 {
       host.layoutSubtreeIfNeeded()
@@ -71,7 +111,7 @@ struct SidebarPictureTests {
     #expect(window.frame.size == size)
     let rep = try #require(
       NSBitmapImageRep(
-        bitmapDataPlanes: nil, pixelsWide: Int(width) * 2, pixelsHigh: Int(height) * 2,
+        bitmapDataPlanes: nil, pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2,
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
     rep.size = size
@@ -80,6 +120,6 @@ struct SidebarPictureTests {
     let folder = NodSetupRenderTests.directory.appending(path: "sidebar")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     try #require(rep.representation(using: .png, properties: [:]))
-      .write(to: folder.appending(path: "\(picture.rawValue).png"))
+      .write(to: folder.appending(path: "\(name).png"))
   }
 }
