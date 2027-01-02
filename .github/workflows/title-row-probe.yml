@@ -1,0 +1,46 @@
+name: Title row probe
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: title-row-probe
+  cancel-in-progress: true
+jobs:
+  probe:
+    name: probe ${{ matrix.code }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [ec1725301550d2a77b913884415574c20d5739da, 0ced45dce]
+    env:
+      MISE_EXEC_AUTO_INSTALL: "false"
+      GRAPHCODE_COMPILATION_CACHE: ${{ github.workspace }}/.build/compilation-cache
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Take the code to measure, and add the probe
+        run: |
+          cp Tools/probe/probe.swift.txt "$RUNNER_TEMP/probe.swift"
+          git checkout --detach ${{ matrix.code }}
+          cat "$RUNNER_TEMP/probe.swift" >> graphcode/Tests/NodWindowSizeTests.swift
+          brew install mise
+          mise install tuist xcbeautify
+      - uses: ./.github/actions/macos-swift-cache
+        id: swift-cache
+      - uses: ./.github/actions/macos-third-party
+      - name: Build
+        run: |
+          mise exec -- tuist install
+          mise exec -- make test-ci-build -o build-ghostty
+      - name: Measure
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building -xctestrun .build/xcode/Build/Products/*.xctestrun \
+            -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO \
+            '-only-testing:graphcodeTests/NodWindowSizeTests/probeQuiet(_:_:)' > probe.log 2>&1 || true
+          grep -a "PROBE\|recorded an issue\|Test run with" probe.log

@@ -1,0 +1,79 @@
+
+// MARK: Probe: is the title row laid out again and again while nothing happens?
+
+private final class LayoutCount: @unchecked Sendable {
+  static let shared = LayoutCount()
+  private let lock = NSLock()
+  private var count = 0
+  private var label = ""
+  private var isOn = false
+
+  func add() { lock.withLock { count += 1 } }
+  func now() -> Int { lock.withLock { count } }
+  func name(_ text: String) { lock.withLock { label = text } }
+
+  /// Prints from a thread of its own, so also while the main thread is stuck.
+  func start() {
+    guard !lock.withLock({ let was = isOn; isOn = true; return was }) else { return }
+    let type = NSClassFromString("NSToolbarView") as! NSView.Type
+    let selector = #selector(NSView.layout)
+    let method = class_getInstanceMethod(type, selector)!
+    let old = unsafeBitCast(
+      method_getImplementation(method), to: (@convention(c) (NSView, Selector) -> Void).self)
+    let block: @convention(block) (NSView) -> Void = {
+      LayoutCount.shared.add()
+      old($0, selector)
+    }
+    class_replaceMethod(
+      type, selector, imp_implementationWithBlock(block), method_getTypeEncoding(method))
+    Thread.detachNewThread {
+      var last = 0
+      while true {
+        Thread.sleep(forTimeInterval: 1)
+        let (total, label) = self.lock.withLock { (self.count, self.label) }
+        if total - last > 20 { print("PROBE busy \(label): \(total - last) layouts in 1 s") }
+        last = total
+      }
+    }
+  }
+}
+
+extension NodWindowSizeTests {
+  enum Frame: String, CaseIterable { case alone, sidebar, noSidebar }
+
+  @Test(.timeLimit(.minutes(12)), arguments: Frame.allCases, [640, 820])
+  func probeQuiet(_ frame: Frame, _ width: Int) async throws {
+    LayoutCount.shared.start()
+    var worst = 0
+    for round in 0..<8 {
+      let started = ContinuousClock.now
+      let bench = try await open(
+        Self.answer("Done."), in: folder(), beside: .sideChat,
+        size: CGSize(width: width, height: 760), isAlone: frame == .alone,
+        hidesSidebar: frame == .noSidebar, waiting: frame == .alone ? 0 : 3
+      ) { $0.isSideFocused = true }
+      for step in ["open", "second", "back"] {
+        LayoutCount.shared.name("\(frame.rawValue)-\(width)-\(round)-\(step)")
+        let first = bench.store.splitChat?.id
+        if step == "second" { bench.store.send(.side(.newChatOpened)) }
+        if step == "back", let tab = bench.store.layout.side.tabs.first?.id ?? first {
+          bench.store.send(.side(.tabSelected(tab)))
+        }
+        try await bench.settle()
+        try await Task.sleep(for: .milliseconds(1200))
+        let before = LayoutCount.shared.now()
+        try await Task.sleep(for: .milliseconds(1500))
+        let quiet = LayoutCount.shared.now() - before
+        worst = max(worst, quiet)
+        if quiet > 0 {
+          print("PROBE \(frame.rawValue)-\(width)-\(round)-\(step): \(quiet) layouts while quiet")
+        }
+      }
+      bench.window.close()
+      print(
+        "PROBE \(frame.rawValue)-\(width)-\(round) done in \(ContinuousClock.now - started), all layouts \(LayoutCount.shared.now())"
+      )
+    }
+    print("PROBE RESULT \(frame.rawValue)-\(width): most layouts in 1.5 quiet seconds \(worst)")
+  }
+}
