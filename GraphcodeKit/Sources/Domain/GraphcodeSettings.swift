@@ -531,6 +531,9 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
   /// without being asked (`HostAutoUpdate`).
   public var keepsLinuxHostsUpToDate: Bool
 
+  /// Whether ⌘K also looks in the chats of this Mac. Off, their index is deleted.
+  public var searchesChats: Bool
+
   // There is deliberately no window-opacity setting here any more. graphcode used to own
   // one and apply it as `NSWindow.alphaValue`, which fades the whole window — terminal
   // text included — rather than only the background behind it. Ghostty already has
@@ -560,6 +563,7 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
     mailroomEnabled: Bool = true,
     keepsMacAwakeWhileLoopsRun: Bool = false,
     keepsLinuxHostsUpToDate: Bool = true,
+    searchesChats: Bool = true,
     endsResolvedSessionsAfterMinutes: Int = 10,
     worktreePolicies: [String: WorktreeHygienePolicy] = [:]
   ) {
@@ -585,6 +589,7 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
     self.mailroomEnabled = mailroomEnabled
     self.keepsMacAwakeWhileLoopsRun = keepsMacAwakeWhileLoopsRun
     self.keepsLinuxHostsUpToDate = keepsLinuxHostsUpToDate
+    self.searchesChats = searchesChats
     self.worktreePolicies = worktreePolicies
   }
 
@@ -661,6 +666,7 @@ public struct GraphcodeSettings: Codable, Equatable, Sendable {
       try container.decodeIfPresent(Bool.self, forKey: .keepsMacAwakeWhileLoopsRun) ?? false
     keepsLinuxHostsUpToDate =
       try container.decodeIfPresent(Bool.self, forKey: .keepsLinuxHostsUpToDate) ?? true
+    searchesChats = try container.decodeIfPresent(Bool.self, forKey: .searchesChats) ?? true
     worktreePolicies =
       try container.decodeIfPresent(
         [String: WorktreeHygienePolicy].self, forKey: .worktreePolicies) ?? [:]

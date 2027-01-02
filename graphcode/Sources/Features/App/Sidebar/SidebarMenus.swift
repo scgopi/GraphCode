@@ -53,7 +53,7 @@ struct SidebarLoopMenu: View {
     Button("Open Terminal") { send(.nodeTapped(loop.id)) }
     if !loop.isResolved {
       Button("New Child Node…") {
-        // The form opens over the folder's canvas.
+        // The folder first: it is what Escape goes back to.
         store.send(.projectHeaderTapped(loop.path))
         send(.newChildLoopTapped(loop.id))
       }
@@ -75,7 +75,7 @@ struct SidebarLoopMenu: View {
 }
 
 struct SidebarChatMenu: View {
-  let chat: ChatList.Chat
+  let chat: SidebarChats.Chat
   let store: StoreOf<AppFeature>
 
   var body: some View {

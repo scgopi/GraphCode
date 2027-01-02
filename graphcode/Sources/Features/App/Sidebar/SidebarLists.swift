@@ -275,7 +275,7 @@ struct ChatListView: View {
   var body: some View {
     let opened: UUID? =
       if case .chat(let id) = AppSidebar.Place(store.state) { id } else { nil }
-    let list = ChatList(store.quickChats, open: opened, showsAll: showsAll)
+    let list = SidebarChats(store.quickChats, open: opened, showsAll: showsAll)
     ScrollViewReader { reader in
       ScrollView {
         LazyVStack(spacing: 0) {
@@ -317,7 +317,7 @@ struct ChatListView: View {
     }
   }
 
-  private func rows(_ chats: [ChatList.Chat], _ opened: UUID?) -> some View {
+  private func rows(_ chats: [SidebarChats.Chat], _ opened: UUID?) -> some View {
     ForEach(chats) { chat in
       let item = SidebarItem.chat(chat.id)
       ChatRow(chat: chat, look: look(item, opened.map(SidebarItem.chat)), store: store)

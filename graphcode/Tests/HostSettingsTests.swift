@@ -10,6 +10,7 @@ struct HostSettingsTests {
   private static let staysOnTheMac: Set<String> = [
     "defaultModelTier", "worktreePolicies", "showsActivityStrip", "betaUpdates",
     "keepsMacAwakeWhileLoopsRun", "keepsLinuxHostsUpToDate",
+    "searchesChats",
   ]
   private static let nodStaysOnTheMac: Set<String> = [
     "engine", "olderEngine", "tokenCap", "shellAllowlist", "projectAllowlists",

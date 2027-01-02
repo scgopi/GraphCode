@@ -27,6 +27,7 @@ struct JumpPaletteContentsTests {
     var state = AppFeature.State()
     state.projects.append(ProjectFeature.State(graph: graph))
     state.jumpQuery = query
+    state.jumpChats = ChatAnswer(typed: query)
     return state
   }
 
@@ -66,7 +67,7 @@ struct JumpPaletteContentsTests {
     let rows = store.state.jumpRows
     #expect(rows.count == 8)
     #expect(rows[6] == .allLoops(9))
-    #expect(rows[7].isMail)
+    #expect(rows[7].group == .mail)
 
     await store.send(.jumpSelectionMoved(6))
     await store.send(.jumpAllLoopsShown)
@@ -94,6 +95,6 @@ struct JumpPaletteContentsTests {
     let node = LoopNode(title: "Shed", firstInstruction: "Trim the hedge")
     #expect(state(graph([node]), query: "wedge").jumpRows.count == 1)
     let withMail = state(graph([node], mail: ["Use the wedge"]), query: "wedge").jumpRows
-    #expect(withMail.map(\.isMail) == [true])
+    #expect(withMail.map(\.group) == [.mail])
   }
 }

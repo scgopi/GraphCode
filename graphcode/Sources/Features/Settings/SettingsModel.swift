@@ -25,10 +25,13 @@ final class SettingsModel {
   var settings: GraphcodeSettings {
     didSet {
       guard settings != oldValue else { return }
-      GraphcodeSettingsStore.save(settings)
+      GraphcodeSettingsStore.save(settings, to: file)
       nodReceipts.follow(settings.nod)
+      if oldValue.searchesChats, !settings.searchesChats { chatSearchTurnedOff() }
     }
   }
+
+  @ObservationIgnored var chatSearchTurnedOff: () -> Void = {}
 
   @ObservationIgnored private var nodReceipts = NodRuleReceipts()
 
@@ -71,8 +74,11 @@ final class SettingsModel {
   /// is opened by `OpensRequestedSettings` and turns to it; `SettingsView` clears it.
   var requestedPane: SettingsPane?
 
-  private init() {
-    let loaded = GraphcodeSettingsStore.loadOwn()
+  @ObservationIgnored private let file: URL
+
+  init(file: URL = GraphcodeSettingsStore.url) {
+    self.file = file
+    let loaded = GraphcodeSettingsStore.loadOwn(from: file)
     let mailroom = Self.resolvesMailroom(
       loaded: loaded.mailroomEnabled,
       explicitChoice:
@@ -84,7 +90,7 @@ final class SettingsModel {
     // The assignment above is this property's initial value, so no observer ran: the
     // ramp-resolved bit is saved by hand, and only when it differs from the file.
     if mailroom.fileNeedsWrite {
-      GraphcodeSettingsStore.save(booted)
+      GraphcodeSettingsStore.save(booted, to: file)
     }
     mailroomEnabled = mailroom.enabled
     let version =

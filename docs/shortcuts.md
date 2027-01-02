@@ -17,7 +17,7 @@ Two things in GraphCode are called a workspace, and this page keeps them apart. 
 
 | Shortcut | Does |
 |---|---|
-| ⌘K | Search loops and mail across every open project. ↑/↓ to choose, ⏎ to open |
+| ⌘K | Search loops, chats and mail across every open project. ↑/↓ to choose, ⏎ to open |
 | ⌘⇧R | Review what needs you — works the attention queue oldest-first, from anywhere |
 | ⌥⌘← / ⌥⌘→ | Back / forward through the loops you have opened, in the order you opened them |
 | ⌘⇧] / ⌘⇧[ | Next / previous loop, in sidebar order across projects |

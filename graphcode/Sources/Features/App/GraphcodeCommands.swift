@@ -19,12 +19,12 @@ import SwiftUI
 struct GraphcodeCommands: Commands {
   let store: StoreOf<AppFeature>
 
-  private var hasWorkspace: Bool { store.openLoop != nil }
+  private var hasWorkspace: Bool { store.loopInFront != nil }
 
   /// Whether the open loop has a panel to toggle — the same rule the toolbar button is
   /// gated on, so the menu can't offer something the toolbar says doesn't exist.
   private var hasRail: Bool {
-    guard let open = store.openLoop else { return false }
+    guard let open = store.loopInFront else { return false }
     return LoopWorkspaceRail.hasContent(node: open.node, graph: open.graph)
   }
 
@@ -126,7 +126,7 @@ struct GraphcodeCommands: Commands {
     }
 
     CommandMenu("Terminal") {
-      Button(store.openLoop?.newTabTitle ?? "New Tab") {
+      Button(store.loopInFront?.newTabTitle ?? "New Tab") {
         store.send(.openLoop(.newTabButtonTapped))
       }
       .keyboardShortcut("t", modifiers: .command)
@@ -140,16 +140,20 @@ struct GraphcodeCommands: Commands {
       // renames itself to "Close Tab" collides with the item below it, and a menu with
       // the same words twice teaches nobody which key does what.
       Button("Close Pane") {
-        if let open = store.openLoop, let tab = open.focusedSideTab {
+        if let path = store.newLoopPath {
+          store.send(.projects(.element(id: path, action: .newNodeFormPutAside)))
+          return
+        }
+        if let open = store.loopInFront, let tab = open.focusedSideTab {
           store.send(.openLoop(.side(.tabClosed(tab.id))))
           return
         }
-        guard let layout = store.openLoop?.layout, let focused = layout.focusedSurface
+        guard let layout = store.loopInFront?.layout, let focused = layout.focusedSurface
         else { return }
         store.send(.openLoop(.paneClosed(tabID: layout.selectedTabID, surfaceID: focused.id)))
       }
       .keyboardShortcut("w", modifiers: .command)
-      .disabled(!hasWorkspace)
+      .disabled(!hasWorkspace && store.newLoopPath == nil)
       // Every pane of the tab at once. Unbound on purpose: ⌘W already closes a tab that
       // isn't split, which is nearly every tab here, and the shortcut this used to carry
       // is spent on Close Window below — the one ⌘W has to give back.
@@ -175,7 +179,7 @@ struct GraphcodeCommands: Commands {
 
       Button("Toggle Side Panel") { store.send(.openLoop(.side(.toggled))) }
         .keyboardShortcut("b", modifiers: [.command, .option])
-        .disabled(store.openLoop?.hasSidePanel != true)
+        .disabled(store.loopInFront?.hasSidePanel != true)
 
       Divider()
 
@@ -198,7 +202,7 @@ struct GraphcodeCommands: Commands {
   /// and only a local folder, since the global graph and a remote project have nothing
   /// on this disk to sweep.
   private var focusedFolderPath: String? {
-    let candidate = store.openLoop?.projectPath ?? store.selectedProjectPath
+    let candidate = store.newLoopPath ?? store.loopInFront?.projectPath ?? store.selectedProjectPath
     guard let candidate, AppWorktreesReducer.tracksWorktrees(candidate),
       store.projects[id: candidate] != nil
     else { return nil }
@@ -207,18 +211,18 @@ struct GraphcodeCommands: Commands {
 
   /// A chat is not a node in any graph, so there is nothing for the daemon to restart.
   private var hasRestartableLoop: Bool {
-    guard let open = store.openLoop else { return false }
+    guard let open = store.loopInFront else { return false }
     return store.quickChats[id: open.node.id] == nil
   }
 
   private var railTitle: String {
-    (store.openLoop?.showsLoopPanel ?? false) ? "Hide Loop Panel" : "Show Loop Panel"
+    (store.loopInFront?.showsLoopPanel ?? false) ? "Hide Loop Panel" : "Show Loop Panel"
   }
 
-  private var isChatInFront: Bool { store.openLoop?.isChatInFront == true }
+  private var isChatInFront: Bool { store.loopInFront?.isChatInFront == true }
 
   private var isSplit: Bool {
-    guard let open = store.openLoop else { return false }
+    guard let open = store.loopInFront else { return false }
     if open.splitChat != nil || (open.hasSidePanel && open.layout.side.isVisible) { return true }
     let layout = open.layout
     return layout.tabs[id: layout.selectedTabID]?.isSplit ?? false
@@ -226,6 +230,6 @@ struct GraphcodeCommands: Commands {
 
   /// Harmless when no workspace is open: every item that uses it is disabled.
   private var selectedTabID: UUID {
-    store.openLoop?.layout.selectedTabID ?? UUID()
+    store.loopInFront?.layout.selectedTabID ?? UUID()
   }
 }

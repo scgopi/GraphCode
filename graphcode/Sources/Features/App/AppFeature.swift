@@ -118,7 +118,8 @@ struct AppFeature {
     var jumpQuery = ""
     var jumpSelection = 0
     var jumpShowsAllLoops = false
-    var jumpShowsAllMail = false
+    var jumpShowsAll = JumpPalette.ShowsAll()
+    var jumpChats = ChatAnswer()
 
     /// Check for Updates — see `AppFeature+Updates.swift`. `availableUpdate` is the
     /// offer alert's presentation; `offeredUpdate` is the same update kept past the
@@ -229,7 +230,9 @@ struct AppFeature {
     case jumpMailSelected(JumpPalette.Mail)
     /// Once a loop of the message's project is open.
     case jumpMailShown(projectPath: String, id: Int)
-    case jumpAllLoopsShown, jumpAllMailShown
+    case jumpAllLoopsShown, jumpAllMailShown, jumpAllChatsShown, chatSearchDue
+    case jumpChatSelected(UUID)
+    case jumpChatsFound(ChatAnswer)
     /// Whether a note from the sidebar is on the board. See `SidebarApp`.
     case sidebarNoteAnswered(projectPath: String, text: String, arrived: Bool)
     /// ⇧⌘] / ⇧⌘[ — step the open workspace to the next/previous loop in sidebar order,
@@ -317,6 +320,7 @@ struct AppFeature {
   @Dependency(\.terminalSurfaceClient) var terminalSurfaceClient
   @Dependency(\.loopHistoryStore) var loopHistoryStore
   @Dependency(\.remoteHostClient) var remoteHostClient
+  @Dependency(\.chatSearch) var chatSearch
 
   var body: some ReducerOf<Self> {
     AppSidebarReducer(
@@ -333,6 +337,7 @@ struct AppFeature {
     // section, a canvas, and two dialogs) that has nothing to do with projects or graphs.
     quickChatsReducer
     jumpPaletteReducer
+    chatSearchReducer
     updatesReducer
     historyReducer
     loopSessionsReducer
@@ -540,7 +545,8 @@ struct AppFeature {
       // `AppFeature+JumpPalette.swift` — listed here only so this switch stays exhaustive.
       case .jumpPaletteRequested, .jumpPaletteDismissed, .jumpQueryChanged,
         .jumpSelectionMoved, .jumpItemSelected, .jumpMailSelected, .jumpMailShown,
-        .jumpAllLoopsShown, .jumpAllMailShown:
+        .jumpAllLoopsShown, .jumpAllMailShown, .jumpAllChatsShown, .jumpChatSelected,
+        .jumpChatsFound, .chatSearchDue:
         return .none
 
       case .selectNextLoop:
@@ -975,26 +981,5 @@ extension AppFeature {
     if state.selectedProjectPath == path {
       state.selectedProjectPath = state.projects.first?.id
     }
-  }
-}
-
-/// What the alert for a refused loop tap says — built at the moment of refusal, so it
-/// can name the upstream loops the graph is actually waiting on. Top-level rather than
-/// nested in `AppFeature`, which is at swiftlint's body-length limit.
-struct BlockedLoopNotice: Equatable {
-  var title: String
-  var message: String
-
-  init(node: LoopNode, graph: LoopGraph?) {
-    title = "“\(node.title)” is waiting its turn"
-    let upstream = graph?.unfiredUpstreamTitles(of: node.id) ?? []
-    let waitingOn =
-      upstream.isEmpty
-      ? "a hand-off that hasn't fired yet"
-      : upstream.map { "“\($0)”" }.joined(separator: " and ") + " to finish"
-    // "Released", not "its session starts": firing unblocks the loop and stages the
-    // hand-off nudge, but the daemon relaunches a dead unattended session at boot and
-    // on the liveness sweep, not at the moment of firing — don't promise more.
-    message = "It's waiting on \(waitingOn) — the hand-off will release it automatically."
   }
 }

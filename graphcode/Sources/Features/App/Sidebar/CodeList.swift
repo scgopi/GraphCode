@@ -263,7 +263,7 @@ struct CodeList: Equatable {
 }
 
 /// The tab Chats: the pinned ones, then the last used on top.
-struct ChatList: Equatable {
+struct SidebarChats: Equatable {
   struct Chat: Equatable, Identifiable {
     let id: UUID
     let title: String

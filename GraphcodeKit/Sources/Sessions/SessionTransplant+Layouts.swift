@@ -49,6 +49,19 @@ extension SessionTransplant {
     return String(resolved.map { $0.isLetter || $0.isNumber ? $0 : "-" })
   }
 
+  /// Every transcript by its session's id, for who needs many of them.
+  public static func claudeTranscripts() -> [String: URL] {
+    let fileManager = FileManager.default
+    func inside(_ directory: URL) -> [URL] {
+      (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+    }
+    let files = inside(claudeProjectsRoot).flatMap(inside).filter { $0.pathExtension == "jsonl" }
+    return Dictionary(files.map { ($0.deletingPathExtension().lastPathComponent, $0) }) {
+      first, _ in
+      first
+    }
+  }
+
   static func findClaudeTranscript(sessionID: String) -> URL? {
     // Found by id across every project directory rather than by reconstructing which
     // directory the session ran in — a loop bound to a worktree recorded its

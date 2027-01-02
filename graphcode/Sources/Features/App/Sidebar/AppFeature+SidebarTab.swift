@@ -73,6 +73,8 @@ extension AppFeature.State {
 
   /// The folder whose New loop page fills the window.
   var newLoopPath: String? { projects.first(where: \.isFormOnScreen)?.id }
+  /// What the menus act on. Behind the New loop page a loop is open and cannot be seen.
+  var loopInFront: LoopWorkspaceFeature.State? { newLoopPath == nil ? openLoop : nil }
   fileprivate var newLoopPaths: [String] { projects.filter(\.isFormOnScreen).map(\.id) }
 
   var waitingTabs: Set<SidebarTab> {
@@ -126,7 +128,7 @@ where Base.State == AppFeature.State, Base.Action == AppFeature.Action {
   private func leavesPage(_ action: AppFeature.Action) -> Bool {
     switch action {
     case .projectHeaderTapped, .quickChatsTapped, .quickChatTapped, .newQuickChatTapped,
-      .projects(.element(_, .nodeTapped)):
+      .jumpMailShown, .projects(.element(_, .nodeTapped)):
       true
     default: false
     }
@@ -172,7 +174,7 @@ where Base.State == AppFeature.State, Base.Action == AppFeature.Action {
       return .send(.sidebar(.newLoopTapped(in: path)))
 
     case .newLoopTapped(let path):
-      // The folder first: the form opens over its canvas.
+      // The folder first: it is what Escape goes back to.
       return .concatenate(
         .send(.projectHeaderTapped(path)),
         .send(.projects(.element(id: path, action: .addNodeButtonTapped(parentBackend: nil)))))
@@ -191,7 +193,7 @@ where Base.State == AppFeature.State, Base.Action == AppFeature.Action {
     case .loopToggled(let id): state.sidebar.folds.openLoops.formSymmetricDifference([id])
 
     case .pinToggled(let id):
-      let pinned = ChatList.pinned(state.quickChats).map(\.id)
+      let pinned = SidebarChats.pinned(state.quickChats).map(\.id)
       pin(pinned.contains(id) ? pinned.filter { $0 != id } : pinned + [id], &state)
     case .pinsOrdered(let order): pin(order, &state)
     }

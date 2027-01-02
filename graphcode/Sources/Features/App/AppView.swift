@@ -98,7 +98,7 @@ struct AppView: View {
       // The centre of the titlebar is on screen whatever pane is showing, and that reach is
       // worth spending on a queue with something in it, not on standing counts. Over a loop the
       // chip is beside the buttons, see `LoopWorkspaceView`.
-      TitleRowMiddle(waiting: store.openLoop == nil ? store.attentionItems.count : 0) {
+      TitleRowMiddle(waiting: store.loopInFront == nil ? store.attentionItems.count : 0) {
         store.send(.reviewAttentionTapped)
       }
     }
@@ -120,6 +120,15 @@ struct AppView: View {
       JumpPaletteView(store: store)
     }
     .task { await store.send(.task).finish() }
+    // Well after the window is up, and then now and again: without news it takes a tenth of a second.
+    .task(id: SettingsModel.shared.settings.searchesChats, priority: .background) {
+      guard SettingsModel.shared.settings.searchesChats else { return }
+      try? await Task.sleep(for: .seconds(20))
+      while !Task.isCancelled {
+        store.send(.chatSearchDue)
+        try? await Task.sleep(for: .seconds(120))
+      }
+    }
     .modifier(WorkspaceDialogs(store: store))
     .confirmationDialog(
       // Naming the loop matters here in a way it didn't on the canvas: from the sidebar

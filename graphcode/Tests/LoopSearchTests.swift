@@ -284,4 +284,57 @@ struct LoopSearchTests {
   func aSearchWithWordsThatAreNotInTheNameFindsTheLoopFirst(_ query: String, _ name: String) {
     #expect(titles(query, garden).first == name)
   }
+
+  // MARK: - Chats
+
+  private func chatting(_ title: String, _ said: String? = nil, rank: Int = 0, goal: String = "")
+    -> LoopSearch.Candidate
+  {
+    LoopSearch.Candidate(
+      title: title, attributes: [], project: "roses",
+      texts: [.init(place: .goal, text: goal)], needsHuman: false, createdAt: .distantPast,
+      said: said.map { .init(text: .init(place: .person, text: $0), rank: rank) })
+  }
+
+  @Test
+  func whatWasSaidComesAfterTheLoopsOwnWordsInTheOrderOfTheIndex() {
+    let found = LoopSearch([
+      chatting("A"), chatting("B", "about roses", rank: 1), chatting("C", "Roses first"),
+      chatting("D", goal: "Cut the roses"), chatting("Roses"),
+    ]).find("roses")
+    #expect(found.matches.map(\.index) == [4, 3, 2, 1, 0])
+    #expect(found.matches.map(\.step) == [.nameStart, .contents, .chat, .chat, .project])
+    #expect(found.line(of: found.matches[2])?.place == .person)
+    #expect(found.line(of: found.matches[2])?.text == "Roses first")
+  }
+
+  @Test
+  func chatsAndContentsAreCutTogether() {
+    let all =
+      (0..<5).map { chatting("G\($0)", goal: "tulips") }
+      + (0..<5).map { chatting("C\($0)", "tulips", rank: $0) }
+    let (shown, hidden) = LoopSearch(all).find("tulips").shown(all: false)
+    #expect(shown.count == 6)
+    #expect(hidden == 4)
+  }
+
+  @Test
+  func nothingIsForgivenWhenAChatHoldsTheWord() {
+    let found = LoopSearch([chatting("Notarization"), chatting("B", "notarisation")])
+      .find("notarisation")
+    #expect(found.matches.map(\.index) == [1])
+  }
+
+  @Test
+  func theExcerptOfALongMessageShowsTheWords() {
+    let long = String(repeating: "green ", count: 500) + "the blue-roses stand " + after
+    let excerpt = LoopSearch.excerpt(of: long, for: "ROSES blue")
+    #expect(excerpt.count < 170)
+    #expect(excerpt.contains("blue-roses"))
+    #expect(LoopSearch.holds(excerpt, "blue ros"))
+    #expect(!LoopSearch.holds(excerpt, "blue roads"))
+    #expect(!LoopSearch.holds(excerpt, " "))
+  }
+
+  private var after: String { String(repeating: "red ", count: 500) }
 }

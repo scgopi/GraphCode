@@ -12,6 +12,11 @@ import GraphcodeKit
 /// The ranking is in `LoopSearch`. Pure functions over the graphs, so it is checkable without a
 /// keystroke.
 enum JumpPalette {
+  struct ShowsAll: Equatable {
+    var mail = false
+    var chats = false
+  }
+
   struct Result: Identifiable, Equatable {
     let nodeID: UUID
     let projectPath: String
@@ -34,6 +39,14 @@ enum JumpPalette {
     }
   }
 
+  struct Chat: Identifiable, Equatable {
+    let id: UUID
+    let title: String
+    let lastUsed: Date
+    var titleMarks: [Range<String.Index>] = []
+    var line: LoopSearch.Line?
+  }
+
   struct Mail: Identifiable, Equatable {
     let message: SidebarMessage
     let projectPath: String
@@ -52,6 +65,8 @@ enum JumpPalette {
     case loop(Result)
     /// How many loops were found in all.
     case allLoops(Int)
+    case chat(Chat)
+    case allChats(Int)
     case mail(Mail)
     case allMail(Int)
 
@@ -59,25 +74,42 @@ enum JumpPalette {
       switch self {
       case .loop(let result): "loop-\(result.projectPath)#\(result.nodeID)"
       case .allLoops: "all-loops"
+      case .chat(let chat): "chat-\(chat.id)"
+      case .allChats: "all-chats"
       case .mail(let mail): mail.id
       case .allMail: "all-mail"
       }
     }
 
-    var isMail: Bool {
+    enum Group: String {
+      case loops = "Loops"
+      case chats = "Chats"
+      case mail = "Mail"
+    }
+
+    var group: Group {
       switch self {
-      case .loop, .allLoops: false
-      case .mail, .allMail: true
+      case .loop, .allLoops: .loops
+      case .chat, .allChats: .chats
+      case .mail, .allMail: .mail
       }
     }
   }
 
   static let mailShownAtFirst = 4
 
-  static func rows(loops: Loops, mail: [Mail], showsAllMail: Bool) -> [Row] {
+  static func rows(
+    loops: Loops, chats: Chats = Chats(), chatsFirst: Bool = false, mail: [Mail],
+    showsAllMail: Bool
+  ) -> [Row] {
     let cuts = !showsAllMail && mail.count > mailShownAtFirst
-    return loops.shown.map(Row.loop)
+    let ofLoops =
+      loops.shown.map(Row.loop)
       + (loops.hidden > 0 ? [.allLoops(loops.shown.count + loops.hidden)] : [])
+    let ofChats =
+      chats.shown.map(Row.chat)
+      + (chats.hidden > 0 ? [.allChats(chats.shown.count + chats.hidden)] : [])
+    return (chatsFirst ? ofChats + ofLoops : ofLoops + ofChats)
       + (cuts ? Array(mail.prefix(mailShownAtFirst)) : mail).map(Row.mail)
       + (cuts ? [.allMail(mail.count)] : [])
   }
@@ -106,6 +138,38 @@ enum JumpPalette {
     return (near + graph.nodes).first(where: \.opensOnHumanTap)
   }
 
+  struct Chats: Equatable {
+    var shown: [Chat] = []
+    var hidden = 0
+  }
+
+  /// Nothing typed lists them all, the last used first.
+  static func chats(
+    query: String, chats: [QuickChat], said: [UUID: LoopSearch.Said] = [:], showsAll: Bool = true,
+    forgives: Bool = true
+  ) -> Chats {
+    let all = chats.map {
+      Chat(id: $0.id, title: $0.title, lastUsed: $0.lastUsedAt ?? $0.createdAt)
+    }
+    .sorted { $0.lastUsed > $1.lastUsed }
+    guard !query.allSatisfy(\.isWhitespace) else { return Chats(shown: all) }
+    let found = LoopSearch(
+      all.map {
+        LoopSearch.Candidate(
+          title: $0.title, attributes: [], project: "", texts: [], needsHuman: false,
+          createdAt: $0.lastUsed, said: said[$0.id])
+      }
+    ).find(query, forgives: forgives)
+    let (matches, hidden) = found.shown(all: showsAll)
+    let shown = matches.map { match in
+      var chat = all[match.index]
+      chat.titleMarks = found.titleMarks(of: match)
+      chat.line = found.line(of: match)
+      return chat
+    }
+    return Chats(shown: shown, hidden: hidden)
+  }
+
   struct Loops: Equatable {
     var shown: [Result] = []
     var hidden = 0
@@ -115,7 +179,7 @@ enum JumpPalette {
   /// - Parameter forgives: whether one wrong letter may be overlooked when no loop is found.
   static func loops(
     query: String, graphs: [(graph: LoopGraph, path: String)], attention: Set<UUID>,
-    showsAll: Bool = true, forgives: Bool = true
+    said: [UUID: LoopSearch.Said] = [:], showsAll: Bool = true, forgives: Bool = true
   ) -> Loops {
     let nodes = graphs.flatMap { entry in
       entry.graph.nodes.map { (node: $0, graph: entry.graph, path: entry.path) }
@@ -130,7 +194,7 @@ enum JumpPalette {
       return Loops(shown: all.filter(\.needsHuman) + all.filter { !$0.needsHuman })
     }
     let search = LoopSearch(
-      zip(nodes, all).map { LoopSearch.Candidate($0.node, shownAs: $1) })
+      zip(nodes, all).map { LoopSearch.Candidate($0.node, shownAs: $1, said: said[$0.node.id]) })
     let found = search.find(query, forgives: forgives)
     let (matches, hidden) = found.shown(all: showsAll)
     let shown = matches.map { match in
@@ -144,7 +208,7 @@ enum JumpPalette {
 }
 
 extension LoopSearch.Candidate {
-  init(_ node: LoopNode, shownAs result: JumpPalette.Result) {
+  init(_ node: LoopNode, shownAs result: JumpPalette.Result, said: LoopSearch.Said? = nil) {
     var texts: [LoopSearch.PlacedText] = []
     func add(_ place: LoopSearch.Place, _ text: String?) {
       guard let text, !text.isEmpty else { return }
@@ -160,6 +224,6 @@ extension LoopSearch.Candidate {
       title: node.title,
       attributes: [node.loopType.displayName, node.state.displayWord(for: node.loopType)],
       project: result.projectName, texts: texts, needsHuman: result.needsHuman,
-      createdAt: node.createdAt)
+      createdAt: node.createdAt, said: said)
   }
 }

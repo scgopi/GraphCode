@@ -204,6 +204,8 @@ struct SettingsView: View {
         .foregroundStyle(.secondary)
       }
 
+      SearchInChatsSection()
+
       Section {
         Picker(
           "End a finished loop's session",
@@ -294,4 +296,25 @@ private struct SettingsWindowResizability: NSViewRepresentable {
 
 #Preview {
   SettingsView()
+}
+
+struct SearchInChatsSection: View {
+  @Bindable private var model = SettingsModel.shared
+
+  static func words(isNodOn: Bool) -> String {
+    "Lets Quick Search (⌘K) find loops and chats by what was written in them, with "
+      + (isNodOn ? "Nod and " : "") + "Claude Code. The words are kept in a file on this Mac that "
+      + "only you can read, without the passwords and keys GraphCode recognizes. Off, the file is "
+      + "deleted."
+  }
+
+  var body: some View {
+    Section {
+      Toggle("Search in chats", isOn: $model.settings.searchesChats)
+    } footer: {
+      Text(Self.words(isNodOn: FeatureRamps.isEnabled(.nod)))
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+    }
+  }
 }

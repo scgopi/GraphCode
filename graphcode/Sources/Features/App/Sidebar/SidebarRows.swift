@@ -396,7 +396,7 @@ struct CodeLoopRow: View, Equatable {
 // MARK: Chats
 
 struct ChatRow: View, Equatable {
-  let chat: ChatList.Chat
+  let chat: SidebarChats.Chat
   let look: SidebarRowLook
   let store: StoreOf<AppFeature>
 

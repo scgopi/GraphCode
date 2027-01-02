@@ -187,7 +187,7 @@ struct LeftSidebarListTests {
   }
 
   @Test func chatsAreRecentsWithTheNewestOnTop() {
-    let list = ChatList(
+    let list = SidebarChats(
       IdentifiedArray(uniqueElements: Bench.chats.reversed()), open: nil, showsAll: false)
     #expect(list.recents.map(\.title) == Bench.chats.map(\.title))
     #expect(list.recents[0].terminalAgent == "Claude Code")
@@ -200,10 +200,10 @@ struct LeftSidebarListTests {
       uniqueElements: (0..<500).map {
         QuickChat(title: "\($0)", createdAt: Bench.now.addingTimeInterval(-Double($0)))
       })
-    #expect(ChatList(chats, open: nil, showsAll: false).recents.count == 30)
-    #expect(ChatList(chats, open: nil, showsAll: false).hasMore)
-    #expect(ChatList(chats, open: nil, showsAll: true).recents.count == 500)
-    #expect(ChatList(chats, open: chats[44].id, showsAll: false).recents.count == 45)
+    #expect(SidebarChats(chats, open: nil, showsAll: false).recents.count == 30)
+    #expect(SidebarChats(chats, open: nil, showsAll: false).hasMore)
+    #expect(SidebarChats(chats, open: nil, showsAll: true).recents.count == 500)
+    #expect(SidebarChats(chats, open: chats[44].id, showsAll: false).recents.count == 45)
   }
 
   // MARK: Dragging

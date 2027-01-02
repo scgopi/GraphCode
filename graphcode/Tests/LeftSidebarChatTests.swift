@@ -39,7 +39,7 @@ final class LeftSidebarChatTests {
   }
 
   private func titles(_ app: TestStoreOf<AppFeature>, pinned: Bool = false) -> [String] {
-    let list = ChatList(app.state.quickChats, open: nil, showsAll: true)
+    let list = SidebarChats(app.state.quickChats, open: nil, showsAll: true)
     return (pinned ? list.pinned : list.recents).map(\.title)
   }
 
@@ -147,7 +147,7 @@ final class LeftSidebarChatTests {
     #expect(app.state.waitingTabs.isEmpty)
     await app.send(.daemonEvent(.quickChatActivity(id: chats[1].id, activity: Bench.doing(.busy))))
     #expect(titles(app) == ["1", "0"])
-    #expect(ChatList(app.state.quickChats, open: nil, showsAll: true).recents[0].isWriting)
+    #expect(SidebarChats(app.state.quickChats, open: nil, showsAll: true).recents[0].isWriting)
 
     await app.send(
       .daemonEvent(.quickChatActivity(id: chats[0].id, activity: Bench.doing(.awaitingInput))))
@@ -186,7 +186,7 @@ final class LeftSidebarChatTests {
   }
 
   @Test func arrowKeysGoThroughThePinnedOnesFirst() {
-    let list = ChatList(Bench.state().quickChats, open: nil, showsAll: false)
+    let list = SidebarChats(Bench.state().quickChats, open: nil, showsAll: false)
     #expect(list.items.prefix(3) == [.new, .search, .chat(list.pinned[0].id)])
     #expect(list.items.count == 2 + list.pinned.count + list.recents.count)
   }

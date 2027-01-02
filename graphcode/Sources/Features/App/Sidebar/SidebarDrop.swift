@@ -131,7 +131,7 @@ enum ChatDrag {
 /// A chat let go over a pinned one takes the place above or below it.
 @MainActor
 struct ChatDropDelegate: DropDelegate {
-  let chat: ChatList.Chat
+  let chat: SidebarChats.Chat
   let store: StoreOf<AppFeature>
   @Binding var mark: SidebarDropMark?
 
@@ -159,7 +159,7 @@ struct ChatDropDelegate: DropDelegate {
     mark = nil
     ChatDrag.current = nil
     guard let last, let dragged else { return false }
-    let pinned = ChatList.pinned(store.quickChats).map(\.id)
+    let pinned = SidebarChats.pinned(store.quickChats).map(\.id)
     store.send(.sidebar(.pinsOrdered(SidebarReorder.moving(dragged, last, chat.id, in: pinned))))
     return true
   }
