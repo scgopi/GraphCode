@@ -67,16 +67,36 @@ struct SidebarLongMailTests {
     defer { window.close() }
     try await settle(window)
     let list = try list(window)
+    let atTheTop = try picture(window)
     list.contentView.scroll(to: CGPoint(x: 0, y: 2000))
     list.reflectScrolledClipView(list.contentView)
     try await settle(window)
     let before = try picture(window)
+    #expect(before != atTheTop)
+    let place = list.contentView.bounds.minY
     for id in 601...605 {
       arrivals.posts += posts(graph, id...id)
       try await settle(window)
     }
     #expect(try picture(window) == before)
+    #expect(list.contentView.bounds.minY > place + 100, "the new messages are over what is read")
     #expect(window.frame.size == Self.size)
+  }
+
+  @Test
+  func aMessageFromQuickSearchComesIntoViewFromFarDown() async throws {
+    let (state, arrivals, _) = bench()
+    let store = SidebarBench.store(state)
+    let window = SidebarBench.window(
+      SidebarBenchView(store: store, width: 420, arrived: arrivals), Self.size)
+    defer { window.close() }
+    try await settle(window)
+    let list = try list(window)
+    #expect(list.contentView.bounds.minY <= 4)
+    store.send(.sidebar(.messageShown(302)))
+    try await settle(window)
+    #expect(list.contentView.bounds.minY > 2000)
+    #expect(store.sidebar.openMessage == 302)
   }
 
   @Test
