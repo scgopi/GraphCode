@@ -226,12 +226,13 @@ struct LoopTopBar: View {
       row([.folderName, .stateWord, .progress])
       row([.folderName, .stateWord])
       row([.stateWord])
+      row([.stateWord], shortensName: true)
       row([])
     }
     .frame(width: width, alignment: .leading)
   }
 
-  private func row(_ parts: Set<Part>) -> some View {
+  private func row(_ parts: Set<Part>, shortensName: Bool = false) -> some View {
     HStack(spacing: 8) {
       HStack(spacing: 6) {
         Image(systemName: content.isRemote ? "network" : "folder")
@@ -246,7 +247,7 @@ struct LoopTopBar: View {
         .font(.system(size: 9, weight: .semibold))
         .foregroundStyle(NodStyle.muted)
         .accessibilityHidden(true)
-      name
+      name(isShort: shortensName)
       state(showsWord: parts.contains(.stateWord)).fixedSize()
       if let goal = content.goal, parts.contains(.stateWord) { Text(goal).fixedSize() }
       if parts.contains(.doing), let doing = content.doing {
@@ -272,13 +273,14 @@ struct LoopTopBar: View {
     .lineLimit(1)
   }
 
-  private var name: some View {
+  private func name(isShort: Bool) -> some View {
     Button(action: onName) {
       HStack(spacing: 5) {
         Text(content.title)
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(NodStyle.ink)
           .truncationMode(.tail)
+          .frame(minWidth: isShort ? 60 : nil, idealWidth: isShort ? 60 : nil, alignment: .leading)
         Image(systemName: isOpen ? "chevron.up" : "chevron.down")
           .font(.system(size: 8, weight: .semibold))
           .foregroundStyle(NodStyle.secondary)
