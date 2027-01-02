@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Commands } from "../src/processes";
 import { folder, type Person } from "./engineChat";
 import { until } from "./fakeEngine";
 import { standInAgy, type AgyStandIn } from "./standInAgy";
@@ -309,6 +310,9 @@ describe("a program that Nod ends right after a command", () => {
     writeFileSync(join(at, "ps"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
     process.env.PATH = `${at}:${lastPath}`;
   };
+  /** Several looks run at once, so the calls are counted by lines added: a number written back could be lost. */
+  const counted = (calls: number) => `echo >> "$0.n"; [ "$(wc -l < "$0.n")" -gt ${calls} ]`;
+  const noAgeUntil = (test: string) => `${test} && exec /bin/ps "$@"; /bin/ps "$@" | awk '{ $NF = "441077234-00:00:00"; print }'`;
   /** The command changes Nod's own settings, for which the program has to end at once, and leaves something running. */
   const ended = async () => {
     const c = agy({ turn: async ({ tool, sleep, cwd, home }) => {
@@ -325,21 +329,66 @@ describe("a program that Nod ends right after a command", () => {
   };
   const changed = expect.stringContaining("nod/gate.sh");
 
-  for (const [what, script] of [
+  test.each([
     ["is slow", 'sleep 0.5; exec /bin/ps "$@"'],
     // As on Linux, for a process that began while it looked.
-    ["gives no age at first", `n=$(cat "$0.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$0.n"; [ "$n" -ge 3 ] && exec /bin/ps "$@"; /bin/ps "$@" | awk '{ $NF = "441077234-00:00:00"; print }'`],
-  ] as const) {
-    // Off on Linux for now: a command was left running there once, which is being looked into.
-    const isOff = process.platform === "linux" && what === "gives no age at first";
-    test.skipIf(isOff)(`leaves no command behind where ps ${what}`, async () => {
-      ps(script);
-      const { c, pid, failures } = await ended();
-      await until(() => !isRunning(pid), 8000);
-      await c.runtime.close();
-      expect(failures()).toEqual([changed]);
-    }, 20_000);
-  }
+    ["gives no age at first", noAgeUntil(counted(3))],
+  ])("leaves no command behind where ps %s", async (_, script) => {
+    ps(script);
+    const { c, pid, failures } = await ended();
+    await until(() => !isRunning(pid), 8000);
+    await c.runtime.close();
+    expect(failures()).toEqual([changed]);
+  }, 20_000);
+
+  test("ends a command it knows, though ps gives no age for a while", async () => {
+    const program = spawn("/bin/sh", ["-c", "sleep 60 & echo $!; wait"], { stdio: ["ignore", "pipe", "ignore"] });
+    const pid = Number(await new Promise((resolve) => program.stdout.once("data", resolve)));
+    pids.push(pid);
+    const commands = new Commands(program.pid!);
+    commands.watch();
+    await commands.lastLook();
+    program.kill("SIGKILL");
+    // Longer than the four times one look asks.
+    const told = join(folder(), "told");
+    ps(noAgeUntil(`[ -e "${told}" ]`));
+    setTimeout(() => writeFileSync(told, ""), 1000);
+    expect(await commands.end(3000)).toBe(true);
+    expect(isRunning(pid)).toBe(false);
+  }, 20_000);
+
+  test.each([
+    ["ends the commands whose age it saw, though ps then says nothing more", "exit 1", false],
+    ["ends nothing by what ps said long ago: the number can be another program's by now", "{ sleep 3.5; exit 1; }", true],
+  ])("%s", async (_, then, isLeft) => {
+    const program = spawn("/bin/sh", ["-c", "sleep 60 & a=$!; sleep 60 & echo $a $!; wait"], { stdio: ["ignore", "pipe", "ignore"] });
+    const [ageless, aged] = String(await new Promise((resolve) => program.stdout.once("data", resolve))).split(" ").map(Number) as [number, number];
+    pids.push(ageless, aged);
+    const commands = new Commands(program.pid!);
+    commands.watch();
+    await commands.lastLook();
+    program.kill("SIGKILL");
+    const silent = join(folder(), "silent");
+    ps(`[ -e "${silent}" ] && ${then}; /bin/ps "$@" | awk '$1 == ${ageless} { $NF = "441077234-00:00:00" } { print }'`);
+    setTimeout(() => writeFileSync(silent, ""), 1000);
+    expect(await commands.end(3000)).toBe(false);
+    expect([ageless, aged].map(isRunning)).toEqual([true, isLeft]);
+  }, 20_000);
+
+  test("does not wait long for a ps that never gives an age", async () => {
+    const program = spawn("/bin/sh", ["-c", "sleep 60 & echo $!; wait"], { stdio: ["ignore", "pipe", "ignore"] });
+    const pid = Number(await new Promise((resolve) => program.stdout.once("data", resolve)));
+    pids.push(pid);
+    const commands = new Commands(program.pid!);
+    commands.watch();
+    await commands.lastLook();
+    program.kill("SIGKILL");
+    ps(noAgeUntil("false"));
+    const from = performance.now();
+    expect(await commands.end()).toBe(false);
+    expect(performance.now() - from).toBeLessThan(4000);
+    expect(isRunning(pid)).toBe(true);
+  }, 20_000);
 
   test("does not wait for a ps that hangs", async () => {
     ps("exec sleep 5");
