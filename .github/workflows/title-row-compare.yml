@@ -1,0 +1,50 @@
+name: Title row compare
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: beta2 and beta3 in turn on one Mac
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      MISE_EXEC_AUTO_INSTALL: "false"
+      GRAPHCODE_COMPILATION_CACHE: ${{ github.workspace }}/.build/compilation-cache
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Tools
+        run: |
+          cp -R Tools/probe "$RUNNER_TEMP/probe"
+          git checkout --detach ec2a55dc2
+          brew install mise
+          mise install tuist xcbeautify
+      - uses: ./.github/actions/macos-swift-cache
+        id: swift-cache
+      - uses: ./.github/actions/macos-third-party
+      - name: Build three
+        run: |
+          bash "$RUNNER_TEMP/probe/build.sh" beta2 0.1.96-beta2
+          bash "$RUNNER_TEMP/probe/build.sh" beta3 ec2a55dc2
+          bash "$RUNNER_TEMP/probe/build.sh" beta3-noentry ec2a55dc2
+      - name: Only the title row, in turn
+        run: |
+          for round in 1 2 3; do
+            for name in beta2 beta3 beta3-noentry; do
+              bash "$RUNNER_TEMP/probe/measure.sh" "$round" "$name" NodWindowSizeTests/theBarOverALoopStaysInTheTitleRow
+            done
+          done
+      - name: After the other window tests, in one process
+        run: |
+          for name in beta2 beta3; do
+            bash "$RUNNER_TEMP/probe/measure.sh" aged "$name" NodWindowSizeTests
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: logs
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore

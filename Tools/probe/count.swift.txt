@@ -1,0 +1,53 @@
+
+// MARK: Probe: what one step of the title row costs
+
+@MainActor enum TitleRowCount {
+  static var layouts = 0
+  static var made = 0
+  static var menus = 0
+  private static var isOn = false
+
+  static var megabytes: Int {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(
+      MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+      }
+    }
+    return result == KERN_SUCCESS ? Int(info.phys_footprint >> 20) : -1
+  }
+
+  static func start() {
+    guard !isOn else { return }
+    isOn = true
+    wrap("NSToolbarView", "layout") { layouts += 1 }
+    wrap("NSToolbarItemViewer", "viewDidMoveToWindow") { made += 1 }
+    let name = NSSelectorFromString("setMenuFormRepresentation:")
+    guard let method = class_getInstanceMethod(NSToolbarItem.self, name) else { return }
+    typealias Set = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+    let old = unsafeBitCast(method_getImplementation(method), to: Set.self)
+    let new: @convention(block) (AnyObject, AnyObject?) -> Void = { item, menu in
+      MainActor.assumeIsolated { menus += 1 }
+      old(item, name, menu)
+    }
+    method_setImplementation(method, imp_implementationWithBlock(new))
+  }
+
+  private static func wrap(_ type: String, _ name: String, _ count: @escaping @MainActor () -> Void) {
+    let selector = NSSelectorFromString(name)
+    guard let owner = NSClassFromString(type), let method = class_getInstanceMethod(owner, selector)
+    else { return print("PROBE no \(type) \(name)") }
+    typealias Call = @convention(c) (AnyObject, Selector) -> Void
+    let old = unsafeBitCast(method_getImplementation(method), to: Call.self)
+    let new: @convention(block) (AnyObject) -> Void = { view in
+      MainActor.assumeIsolated { count() }
+      old(view, selector)
+    }
+    let code = imp_implementationWithBlock(new)
+    if !class_addMethod(owner, selector, code, method_getTypeEncoding(method)) {
+      method_setImplementation(method, code)
+    }
+  }
+}
