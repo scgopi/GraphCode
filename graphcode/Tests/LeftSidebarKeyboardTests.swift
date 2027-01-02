@@ -148,7 +148,7 @@ final class LeftSidebarKeyboardTests {
   }
 
   @Test func arrowsMoveAndOnlyReturnOpens() async throws {
-    // The folder graphcode: below the two commands, Overview and the heading.
+    // The folder graphcode: below the two commands, Graph and the heading.
     try await click(CGPoint(x: 90, y: 800 - 1 - 90 - 40 - 15))
     #expect(sent.opened == [.folder("/tmp/left/graphcode")])
     #expect(!(window.firstResponder is GhosttyTerminalNSView))

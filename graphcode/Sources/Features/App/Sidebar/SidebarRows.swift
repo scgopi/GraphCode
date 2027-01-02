@@ -152,11 +152,10 @@ struct LoopTypeSquare: View {
 struct SidebarRowSymbol: View {
   let symbol: String
   var tint = NodStyle.secondary
-  var size: CGFloat = 13
 
   var body: some View {
     Image(systemName: symbol)
-      .font(.system(size: size))
+      .font(.system(size: 13))
       .symbolRenderingMode(.monochrome)
       .foregroundStyle(tint)
       .frame(width: 16)
@@ -217,8 +216,7 @@ struct CodeFolderRow: View, Equatable {
 
   var body: some View {
     HStack(spacing: 10) {
-      // The Overview's is wider than the rest at the same size.
-      SidebarRowSymbol(symbol: folder.glyph, tint: folder.tint, size: folder.isGraph ? 11 : 13)
+      SidebarRowSymbol(symbol: folder.glyph, tint: folder.tint)
       Text(folder.name).frame(maxWidth: .infinity, alignment: .leading)
       SidebarHandover(path: folder.path, store: store)
       if folder.waitingMessages > 0 {
