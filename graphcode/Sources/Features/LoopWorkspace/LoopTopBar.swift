@@ -180,8 +180,15 @@ enum LoopTopBarRoom {
   /// The window's three buttons, the sidebar's tabs and its button, when no sidebar is under them.
   /// Measured on macOS 27 only, with 10 to spare. Before it this is a careful guess.
   private static let windowButtons: CGFloat = if #available(macOS 27.0, *) { 216 } else { 306 }
-  /// Between the sidebar's button and the bar, which macOS puts side by side.
-  static func inset(leading: CGFloat) -> CGFloat { sharesRow(leading: leading) ? 8 : 0 }
+  /// Before the bar's first word. macOS puts the bar right beside the sidebar or its button.
+  static func inset(leading: CGFloat, width: CGFloat) -> CGFloat {
+    sharesRow(leading: leading) ? (width >= 300 ? 25 : 8) : (width >= 200 ? 13 : 0)
+  }
+  /// Beside the hidden sidebar's tabs macOS 27 wants more free room than it uses, about 50. A
+  /// state may reach into it: only a wider item would put a button into the » menu.
+  static func overhang(leading: CGFloat) -> CGFloat {
+    if #available(macOS 27.0, *) { sharesRow(leading: leading) ? 36 : 0 } else { 0 }
+  }
   /// The ends of the row with the gaps between its parts, one button, and the chip without its
   /// digits. macOS 27 sets all of them closer together than macOS 26.
   private static let (edges, button, chip): (CGFloat, CGFloat, CGFloat) = {
@@ -213,6 +220,8 @@ struct LoopTopBar: View {
   let width: CGFloat
   /// Of `width`, what stays free before the first word.
   var inset: CGFloat = 0
+  /// How far the last words may reach past `width`.
+  var overhang: CGFloat = 0
   /// Whether what the name opens is on screen.
   let isOpen: Bool
   let onName: () -> Void
@@ -231,6 +240,7 @@ struct LoopTopBar: View {
       row([])
     }
     .padding(.leading, inset)
+    .frame(width: width + overhang, alignment: .leading)
     .frame(width: width, alignment: .leading)
   }
 
@@ -249,7 +259,8 @@ struct LoopTopBar: View {
         .font(.system(size: 9, weight: .semibold))
         .foregroundStyle(NodStyle.muted)
         .accessibilityHidden(true)
-      name(isShort: shortensName)
+      // Its ground, seen while it is open, reaches into the gaps.
+      name(isShort: shortensName).padding(.horizontal, -4)
       state(showsWord: parts.contains(.stateWord)).fixedSize()
       if let goal = content.goal, parts.contains(.stateWord) { Text(goal).fixedSize() }
       if parts.contains(.doing), let doing = content.doing {
@@ -305,6 +316,7 @@ struct LoopTopBar: View {
       Circle().fill(content.tone.dot).frame(width: 7, height: 7)
       if showsWord { Text(content.state).foregroundStyle(content.tone.ink) }
     }
+    .help(content.state)
     .accessibilityElement()
     .accessibilityLabel(content.state)
   }

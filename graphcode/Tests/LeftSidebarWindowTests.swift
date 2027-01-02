@@ -87,6 +87,8 @@ struct LeftSidebarWindowTests {
 
   private func click(_ view: NSView, at part: CGFloat = 0.5) throws {
     let window = try #require(view.window)
+    // In the active program macOS takes the first click on a window behind another for itself.
+    if NSApp.isActive { window.makeKey() }
     let place = CGPoint(x: view.bounds.minX + view.bounds.width * part, y: view.bounds.midY)
     let point = view.convert(place, to: nil)
     func event(_ kind: NSEvent.EventType) throws -> NSEvent {
@@ -163,6 +165,129 @@ struct LeftSidebarWindowTests {
     #expect(store.sidebar.tab == .code)
     #expect(store.detailSelection == .project("/tmp/left/looping"))
     #expect(isGone(pane) == hidesSidebar, "a tab opens no sidebar")
+  }
+
+  @Test func aClickBetweenTheIconsAndTheButtonDoesNothing() async throws {
+    var state = Bench.state()
+    state.sidebar.tab = .code
+    let store = store(state)
+    let window = try await open(store, CGSize(width: 1000, height: 700))
+    defer { window.close() }
+    let split = try #require(splitView(in: window.contentView))
+    let pane = try #require((split.delegate as? NSSplitViewController)?.splitViewItems.first)
+    let item = try sidebarItem(in: window)
+    let middle = SidebarTabsPill.size.width + SidebarTabsPill.gap / 2
+    try click(item, at: middle / item.bounds.width)
+    try await settle(window)
+    #expect(store.sidebar.tab == .code)
+    #expect(!pane.isCollapsed)
+  }
+
+  @Test(.needsUnlockedScreen)
+  func theIconsAndTheButtonAreSpokenApart() async throws {
+    var state = Bench.state()
+    state.sidebar.tab = .code
+    let window = try await open(state, CGSize(width: 1000, height: 700))
+    defer { window.close() }
+    let spoken = try await SidebarBench.spoken(window)
+    for words in ["Chats, something needs you", "Graphs", "Hide the sidebar"] {
+      #expect(spoken.contains { $0.contains(words) }, "nothing says \(words)")
+    }
+  }
+
+  /// An earlier version let the sidebar be 200 wide, and macOS keeps the width.
+  @Test(arguments: [CGFloat(200), 212, 223, 300])
+  func aWidthSavedByAnEarlierVersionHasRoomForTheIcons(_ saved: CGFloat) async throws {
+    let window = try await open(Bench.state(), CGSize(width: 1000, height: 700))
+    defer { window.close() }
+    let split = try #require(splitView(in: window.contentView))
+    let pane = try #require((split.delegate as? NSSplitViewController)?.splitViewItems.first)
+    // A name of its own, and read from a domain that is never written: the test host shares its
+    // settings with the app.
+    let name = "left-sidebar-test-\(UUID().uuidString)"
+    let key = "NSSplitView Subview Frames \(name)"
+    let before = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+    var with = before
+    with[key] = [
+      "0.000000, 0.000000, \(saved), 700.000000, NO, NO",
+      "\(saved + 1), 0.000000, \(999 - saved), 700.000000, NO, NO",
+    ]
+    UserDefaults.standard.setVolatileDomain(with, forName: UserDefaults.argumentDomain)
+    defer {
+      split.autosaveName = nil
+      UserDefaults.standard.setVolatileDomain(before, forName: UserDefaults.argumentDomain)
+      UserDefaults.standard.removeObject(forKey: key)
+    }
+    split.autosaveName = name
+    try await settle(window)
+    let width = pane.viewController.view.frame.width
+    #expect(abs(width - max(saved, LeftSidebarStyle.least)) <= 1, "300 shows that it is read")
+    _ = try sidebarItem(in: window)
+  }
+
+  /// Beside what takes the keyboard for itself, slowly and with quick clicks.
+  @Test(arguments: [false, true])
+  func theSidebarHidesOnEveryClickBesideAnOpenLoop(_ isChat: Bool) async throws {
+    let path = "/tmp/left/graphcode"
+    var node = Bench.loop("SearchContents", .running, hours: 1)
+    if isChat {
+      node = LoopNode(
+        title: "Monetization", loopType: .goalBased, checkDescription: "", backend: .nod)
+    }
+    var loop = LoopWorkspaceFeature.State(
+      node: node, layout: .defaultLayout(forNode: node.id), projectPath: path,
+      projectName: "graphcode")
+    if isChat {
+      var chat = NodChatFeature.State(
+        nodeID: node.id, stateDirectory: URL(fileURLWithPath: "/tmp/none"),
+        loopTitle: "Monetization", loopType: .goalBased, goal: "Every paid route")
+      chat.transcript = NodLog.monetization.transcript
+      loop.nodChat = chat
+    }
+    let surfaces = loop.layout.tabs.flatMap(\.surfaces).map(\.id)
+    for surface in surfaces where !isChat {
+      _ = TerminalSurfaceStore.shared.surface(for: surface) {
+        GhosttyTerminalNSView(
+          command: ["/bin/sh", "-c", "exec cat"], workingDirectory: nil, environment: [:])
+      }
+    }
+    defer { TerminalSurfaceStore.shared.retire(surfaces) }
+    var state = Bench.state()
+    state.openLoop = loop
+    let window = try await open(state, CGSize(width: 766, height: 700))
+    defer { window.close() }
+    let split = try #require(splitView(in: window.contentView))
+    let pane = try #require((split.delegate as? NSSplitViewController)?.splitViewItems.first)
+    for round in 1...10 {
+      try click(try sidebarItem(in: window), at: Self.toggle)
+      try await settle(window)
+      #expect(isGone(pane) == !round.isMultiple(of: 2), "click \(round)")
+    }
+    for _ in 1...5 {
+      try click(try sidebarItem(in: window), at: Self.toggle)
+      try await Task.sleep(for: .milliseconds(30))
+    }
+    try await settle(window)
+    #expect(isGone(pane), "after five quick clicks")
+  }
+
+  /// At the sidebar's right edge, and beside the window's own three while it is hidden.
+  @Test func theIconsFollowTheSidebarsEdge() async throws {
+    guard #available(macOS 26.0, *) else { return }
+    let window = try await open(Bench.state(), CGSize(width: 1000, height: 700))
+    defer { window.close() }
+    let split = try #require(splitView(in: window.contentView))
+    for width in [CGFloat(320), 280, 240, LeftSidebarStyle.least] {
+      split.setPosition(width, ofDividerAt: 0)
+      try await settle(window)
+      let item = try sidebarItem(in: window)
+      let gap = width - item.convert(item.bounds, to: nil).maxX
+      #expect((0...12).contains(gap), "\(gap) to the edge at \(width)")
+    }
+    try click(try sidebarItem(in: window), at: Self.toggle)
+    try await settle(window)
+    let item = try sidebarItem(in: window)
+    #expect(item.convert(item.bounds, to: nil).minX < 110)
   }
 
   enum TitleRow: String, CaseIterable {

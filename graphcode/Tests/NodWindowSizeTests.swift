@@ -476,7 +476,7 @@ extension NodWindowSizeTests {
   /// What does not fit in the title row goes into the » menu, the loop's name first of all.
   @Test(
     arguments: [
-      (640.0, "Notes"), (760, "SearchContents"), (820, "Notes"),
+      (640.0, "Notes"), (766, "SearchContents"), (820, "Notes"),
       (1100, "Move every invoice from the old billing service"),
       (1500, "Move every invoice from the old billing service to the new one, and check each sum"),
     ], Loop.allCases)
@@ -627,13 +627,15 @@ extension NodWindowSizeTests {
     if next.minX - bar.maxX > kept {
       problems.append("the bar leaves room unused")
     }
-    problems += try drawn(in: window, bar: bar, chip: chip, button: first)
+    let reach = row.hidesSidebar ? LoopTopBarRoom.overhang(leading: 0) : 0
+    if next.minX - bar.maxX < reach + 8 { problems.append("the last words touch what follows") }
+    problems += try drawn(in: window, bar: bar, reach: reach, chip: chip, button: first)
     return (problems, report.joined(separator: " | "))
   }
 
   /// An item's frame says nothing of words that are wider than it, so this looks at the pixels.
   private func drawn(
-    in window: NSWindow, bar: CGRect, chip: CGRect, button: CGRect
+    in window: NSWindow, bar: CGRect, reach: CGFloat, chip: CGRect, button: CGRect
   ) throws -> [String] {
     let picture = try picture(of: window)
     let scale = CGFloat(picture.pixelsWide) / window.frame.width
@@ -650,7 +652,7 @@ extension NodWindowSizeTests {
     }
     var found: [String] = []
     if !hasWords(bar.minX, bar.maxX) { found.append("the bar is empty") }
-    if hasWords(bar.maxX + 2, min(chip.minX, button.minX) - 2)
+    if hasWords(bar.maxX + reach + 2, min(chip.minX, button.minX) - 2)
       || hasWords(max(bar.maxX, chip.maxX) + 2, button.minX - 2)
     {
       found.append("words outside the bar")

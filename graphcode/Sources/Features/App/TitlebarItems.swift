@@ -88,6 +88,10 @@ struct SidebarTitleRow<Tabs: View>: ViewModifier {
       .toolbar(removing: .sidebarToggle)
       .toolbar {
         if #available(macOS 26.0, *) {
+          // To the sidebar's right edge. Without a sidebar it would push the loop's name away.
+          if columns != .detailOnly {
+            ToolbarSpacer(.flexible, placement: .primaryAction)
+          }
           ToolbarItem(placement: .primaryAction) { both }.sharedBackgroundVisibility(.hidden)
         } else {
           ToolbarItem(placement: .primaryAction) { both }
