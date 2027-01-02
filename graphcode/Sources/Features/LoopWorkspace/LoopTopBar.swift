@@ -150,13 +150,14 @@ enum LoopBarButton: String, CaseIterable, Identifiable {
 /// How wide the bar's words may be. A title-row item that does not fit is not made smaller:
 /// macOS moves it into the » menu, so this leaves room for everything beside it.
 enum LoopTopBarRoom {
-  static let least: CGFloat = 110
+  /// At 640 points macOS 26 has 103 left beside a chip of two digits and two buttons.
+  static let least: CGFloat = if #available(macOS 27.0, *) { 110 } else { 96 }
   /// The window's three buttons and the sidebar's two, when no sidebar is under them.
   private static let windowButtons: CGFloat = 216
   /// The ends of the row with the gaps between its parts, one button, and the chip without its
-  /// digits. Measured on macOS 27, which needs 54 points free after the bar. macOS 15 was not.
+  /// digits. macOS 27 sets all of them closer together than macOS 26.
   private static let (edges, button, chip): (CGFloat, CGFloat, CGFloat) = {
-    if #available(macOS 26.0, *) { (76, 40, 90) } else { (128, 46, 112) }
+    if #available(macOS 27.0, *) { (76, 40, 90) } else { (128, 46, 112) }
   }()
 
   static func width(pane: CGFloat, leading: CGFloat, buttons: Int, waiting: Int) -> CGFloat {

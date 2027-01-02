@@ -600,7 +600,9 @@ extension NodWindowSizeTests {
     // `LoopTopBarRoom` keeps free is the gap macOS needs, and the sidebar's buttons where
     // there are any.
     let next = row.waiting > 0 ? chip : first
-    if next.minX - bar.maxX > 90 + (row.hidesSidebar ? 86 : 0) {
+    var kept: CGFloat = row.hidesSidebar ? 86 : 0
+    if #available(macOS 27.0, *) { kept += 90 } else { kept += 130 + 8 * CGFloat(buttons.count) }
+    if next.minX - bar.maxX > kept {
       problems.append("the bar leaves room unused")
     }
     problems += try drawn(in: window, bar: bar, chip: chip, button: first)
