@@ -286,6 +286,7 @@ extension LoopWorkspaceView {
       width: LoopTopBarRoom.width(
         pane: totalWidth, leading: leadingEdge, buttons: barButtons.count,
         waiting: waitingLoops),
+      inset: LoopTopBarRoom.inset(leading: leadingEdge),
       isOpen: opensGoal ? store.nodChat?.isGoalExpanded == true : showsDetails
     ) {
       if opensGoal { store.send(.nodChat(.goalHeaderToggled)) } else { showsDetails.toggle() }

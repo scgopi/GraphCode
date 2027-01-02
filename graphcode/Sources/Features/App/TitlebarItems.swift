@@ -77,7 +77,8 @@ struct TitleRowMiddle: ToolbarContent {
 /// The sidebar's part of the title row: its tabs, and the button that hides it. Both stay when it
 /// is hidden.
 ///
-/// macOS adds a button of its own only beside another item of the sidebar, and where it likes.
+/// One item and not two: beside a hidden sidebar macOS keeps only the first, and moves the next
+/// into the » menu, where the sidebar could not be brought back from.
 struct SidebarTitleRow<Tabs: View>: ViewModifier {
   @Binding var columns: NavigationSplitViewVisibility
   @ViewBuilder let tabs: Tabs
@@ -87,22 +88,44 @@ struct SidebarTitleRow<Tabs: View>: ViewModifier {
       .toolbar(removing: .sidebarToggle)
       .toolbar {
         if #available(macOS 26.0, *) {
-          // Glass of its own, so that the two do not share one.
-          ToolbarItem(placement: .primaryAction) { tabs }.sharedBackgroundVisibility(.hidden)
+          ToolbarItem(placement: .primaryAction) { both }.sharedBackgroundVisibility(.hidden)
         } else {
-          ToolbarItem(placement: .primaryAction) { tabs }
+          ToolbarItem(placement: .primaryAction) { both }
         }
-        ToolbarItem(placement: .primaryAction) { toggle }
       }
   }
 
-  private var toggle: some View {
-    Button {
-      withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
-    } label: {
-      Label("Sidebar", systemImage: "sidebar.left")
+  private var both: some View {
+    HStack(spacing: SidebarTabsPill.gap) {
+      tabs
+      SidebarToggleButton(isHidden: columns == .detailOnly) {
+        withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+      }
     }
-    .help(columns == .detailOnly ? "Show the sidebar" : "Hide the sidebar")
+  }
+}
+
+private struct SidebarToggleButton: View {
+  let isHidden: Bool
+  let action: () -> Void
+
+  @State private var isHovering = false
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: "sidebar.left")
+        .font(.system(size: 15))
+        .foregroundStyle(NodStyle.ink)
+        .frame(width: SidebarTabsPill.size.height, height: SidebarTabsPill.size.height)
+        .background(Circle().fill(.white.opacity(isHovering ? 0.1 : 0)))
+        .contentShape(Circle())
+    }
+    .buttonStyle(.plain)
+    .focusable(false)
+    .modifier(TitleRowGlass())
+    .onHover { isHovering = $0 }
+    .help(isHidden ? "Show the sidebar" : "Hide the sidebar")
+    .accessibilityLabel(isHidden ? "Show the sidebar" : "Hide the sidebar")
   }
 }
 

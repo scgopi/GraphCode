@@ -12,8 +12,9 @@ enum LeftSidebarStyle {
   static let outside: CGFloat = 8
   static let inside: CGFloat = 10
   static let narrowBelow: CGFloat = 240
-  /// Less has no room for the window's buttons, the tabs and the sidebar's own button.
-  static let least: CGFloat = 220
+  /// The window's three buttons, and the tabs with the sidebar's own button. Measured on macOS 27:
+  /// with 4 less, both go into the » menu.
+  static let least: CGFloat = 224
   static let text = Font.system(size: 13)
   static let small = Font.system(size: 12)
 }

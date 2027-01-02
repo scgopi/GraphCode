@@ -177,12 +177,11 @@ enum LoopBarButton: String, CaseIterable, Identifiable {
 enum LoopTopBarRoom {
   /// At 640 points macOS 26 has 103 left beside a chip of two digits and two buttons.
   static let least: CGFloat = if #available(macOS 27.0, *) { 110 } else { 96 }
-  /// The window's three buttons, the sidebar's one and its tabs, when no sidebar is under them.
-  /// Measured on macOS 27 only; before it there is room for one more.
-  private static let windowButtons: CGFloat = {
-    let tabs = SidebarTabsPill.size.width + 8
-    return if #available(macOS 27.0, *) { 176 + tabs } else { 216 + tabs }
-  }()
+  /// The window's three buttons, the sidebar's tabs and its button, when no sidebar is under them.
+  /// Measured on macOS 27 only, with 10 to spare. Before it this is a careful guess.
+  private static let windowButtons: CGFloat = if #available(macOS 27.0, *) { 216 } else { 306 }
+  /// Between the sidebar's button and the bar, which macOS puts side by side.
+  static func inset(leading: CGFloat) -> CGFloat { sharesRow(leading: leading) ? 8 : 0 }
   /// The ends of the row with the gaps between its parts, one button, and the chip without its
   /// digits. macOS 27 sets all of them closer together than macOS 26.
   private static let (edges, button, chip): (CGFloat, CGFloat, CGFloat) = {
@@ -212,6 +211,8 @@ enum LoopTopBarRoom {
 struct LoopTopBar: View {
   let content: LoopTopBarContent
   let width: CGFloat
+  /// Of `width`, what stays free before the first word.
+  var inset: CGFloat = 0
   /// Whether what the name opens is on screen.
   let isOpen: Bool
   let onName: () -> Void
@@ -229,6 +230,7 @@ struct LoopTopBar: View {
       row([.stateWord], shortensName: true)
       row([])
     }
+    .padding(.leading, inset)
     .frame(width: width, alignment: .leading)
   }
 

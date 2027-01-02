@@ -476,12 +476,13 @@ extension NodWindowSizeTests {
   /// What does not fit in the title row goes into the » menu, the loop's name first of all.
   @Test(
     arguments: [
-      (640.0, "Notes"), (820, "Notes"), (1100, "Move every invoice from the old billing service"),
+      (640.0, "Notes"), (760, "SearchContents"), (820, "Notes"),
+      (1100, "Move every invoice from the old billing service"),
       (1500, "Move every invoice from the old billing service to the new one, and check each sum"),
     ], Loop.allCases)
   func theBarOverALoopStaysInTheTitleRow(_ window: (Double, String), _ loop: Loop) async throws {
     for hidesSidebar in [false, true] {
-      for waiting in [0, 12] {
+      for waiting in [0, 3, 12] {
         try await checkTheBar(
           TitleRowCase(loop: loop, hidesSidebar: hidesSidebar, waiting: waiting),
           width: window.0, title: window.1)
@@ -617,11 +618,11 @@ extension NodWindowSizeTests {
     // `LoopTopBarRoom` keeps free is the gap macOS needs, and the sidebar's buttons where
     // there are any.
     let next = row.waiting > 0 ? chip : first
-    var kept: CGFloat = row.hidesSidebar ? 46 : 0
+    let kept: CGFloat
     if #available(macOS 27.0, *) {
-      kept += 90
+      kept = 90
     } else {
-      kept += 130 + 8 * CGFloat(buttons.count) + (row.hidesSidebar ? 86 : 0)
+      kept = 130 + 8 * CGFloat(buttons.count) + (row.hidesSidebar ? 132 : 0)
     }
     if next.minX - bar.maxX > kept {
       problems.append("the bar leaves room unused")

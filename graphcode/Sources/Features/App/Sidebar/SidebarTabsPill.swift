@@ -5,6 +5,8 @@ import SwiftUI
 /// hidden.
 struct SidebarTabsPill: View {
   static let size = CGSize(width: 82, height: 36)
+  /// To the button that hides the sidebar.
+  static let gap: CGFloat = 8
 
   let tab: SidebarTab
   /// Something in this tab waits for a person.
@@ -21,7 +23,7 @@ struct SidebarTabsPill: View {
     }
     .padding(3)
     .frame(width: Self.size.width, height: Self.size.height)
-    .modifier(PillGlass())
+    .modifier(TitleRowGlass())
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Sidebar")
   }
@@ -70,7 +72,8 @@ private struct SidebarTabIcon: View {
   }
 }
 
-private struct PillGlass: ViewModifier {
+/// The glass of the title row, and a plain gray before macOS 26.
+struct TitleRowGlass: ViewModifier {
   func body(content: Content) -> some View {
     if #available(macOS 26.0, *) {
       content.glassEffect(.regular, in: .capsule)

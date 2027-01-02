@@ -31,6 +31,8 @@ struct AppSidebarView: View {
           deleteFolder: { deletingFolder = store.projects[id: $0] })
       }
     }
+    // A list that touches the title row is drawn under it, with a blur of the system's own.
+    .padding(.top, 1)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .onGeometryChange(for: Bool.self) {
       $0.size.width < LeftSidebarStyle.narrowBelow
