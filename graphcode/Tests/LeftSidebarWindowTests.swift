@@ -33,7 +33,7 @@ struct LeftSidebarWindowTests {
       rootView: AppView(store: store).environment(\.colorScheme, .dark)
         // Behind a locked screen nothing moves, and the sidebar would stay where it is.
         .transaction { $0.animation = nil })
-    let window = NSWindow(contentViewController: controller)
+    let window = WindowWithoutATitle(contentViewController: controller)
     window.isReleasedWhenClosed = false
     window.styleMask.insert(.fullSizeContentView)
     window.titlebarAppearsTransparent = true
@@ -43,6 +43,12 @@ struct LeftSidebarWindowTests {
     window.setFrame(NSRect(origin: .zero, size: size), display: false)
     window.orderBack(nil)
     try await settle(window)
+    // Beside an open loop macOS 26 keeps the click that makes the window the key one, from a plain
+    // toolbar button as well. Only a click after it is a test of these buttons.
+    if NSApp.isActive {
+      window.makeKey()
+      try await settle(window)
+    }
     return window
   }
 
@@ -228,9 +234,9 @@ struct LeftSidebarWindowTests {
     split.autosaveName = name
     try await settle(window)
     let width = pane.viewController.view.frame.width
-    // macOS 26 counts the 8 points around the sidebar too.
+    // macOS 26 counts the 8 points around the sidebar, or leaves them out.
     let more = width - max(saved, LeftSidebarStyle.least)
-    #expect((-1...9).contains(more), "\(more): 300 shows that it is read")
+    #expect((-9...9).contains(more), "\(more): 300 shows that it is read")
     _ = try sidebarItem(in: window)
   }
 
@@ -286,11 +292,14 @@ struct LeftSidebarWindowTests {
     let window = try await open(Bench.state(), CGSize(width: 1000, height: 700))
     defer { window.close() }
     let split = try #require(splitView(in: window.contentView))
+    let pane = try #require((split.delegate as? NSSplitViewController)?.splitViewItems.first)
     for width in [CGFloat(320), 280, 240, LeftSidebarStyle.least] {
       split.setPosition(width, ofDividerAt: 0)
       try await settle(window)
       let item = try sidebarItem(in: window)
-      let gap = width - item.convert(item.bounds, to: nil).maxX
+      let side = pane.viewController.view
+      let edge = side.convert(side.bounds, to: nil).maxX
+      let gap = edge - item.convert(item.bounds, to: nil).maxX
       #expect((0...12).contains(gap), "\(gap) to the edge at \(width)")
     }
     try click(try sidebarItem(in: window), at: Self.toggle)
@@ -349,5 +358,81 @@ struct LeftSidebarWindowTests {
     let pane = try #require(controller.splitViewItems.first)
     #expect(isGone(pane) == row.rawValue.contains("hidden"))
     try write(window, row.rawValue)
+  }
+}
+
+/// The app's window style keeps the title hidden. In a window made here macOS 26 shows it again, and
+/// then it takes its room from the title row.
+private final class WindowWithoutATitle: NSWindow {
+  override var titleVisibility: NSWindow.TitleVisibility {
+    get { super.titleVisibility }
+    set { super.titleVisibility = .hidden }
+  }
+}
+
+/// Nothing of the title row may be in the » menu, whatever is shown and however wide it all is.
+extension LeftSidebarWindowTests {
+  enum Shown: String, CaseIterable { case loop, chatLoop, canvas, quietCanvas, newChat, newLoop }
+
+  @Test(arguments: Shown.allCases, [CGFloat(640), 700, 766, 860, 1000])
+  func nothingIsInTheMenuOfTheTitleRow(_ shown: Shown, _ width: CGFloat) async throws {
+    let window = try await open(try state(shown), CGSize(width: width, height: 700))
+    defer { window.close() }
+    let split = try #require(splitView(in: window.contentView))
+    let pane = try #require((split.delegate as? NSSplitViewController)?.splitViewItems.first)
+    for sidebar in [LeftSidebarStyle.least, 240, 320] {
+      split.setPosition(sidebar, ofDividerAt: 0)
+      try await settle(window)
+      _ = try sidebarItem(in: window)
+      try click(try sidebarItem(in: window), at: Self.toggle)
+      try await settle(window)
+      #expect(isGone(pane))
+      _ = try sidebarItem(in: window)
+      try click(try sidebarItem(in: window), at: Self.toggle)
+      try await settle(window)
+      #expect(!pane.isCollapsed)
+    }
+  }
+
+  private func state(_ shown: Shown) throws -> AppFeature.State {
+    var state = Bench.state()
+    state.sidebar.tab = shown == .newChat ? .chats : .code
+    let path = "ssh://dev@build-box/srv/graphcode"
+    switch shown {
+    case .canvas: state.detailSelection = .project("/tmp/left/looping")
+    case .quietCanvas:
+      state.projects = [Bench.folder("looping", [(Bench.loop("One", hours: 2), nil)])]
+      state.quickChats = []
+      state.detailSelection = .project("/tmp/left/looping")
+    case .newChat: state.detailSelection = .quickChats
+    case .newLoop:
+      var form = try #require(state.projects[id: "/tmp/left/looping"])
+      form.showingNewNodeForm = true
+      state.projects[id: form.id] = form
+    case .loop:
+      var away = Bench.folder(
+        "graphcode", [(Bench.loop("SearchContents", .running, hours: 1), nil)], path: path)
+      away.host = HostStatus(
+        host: "ssh://dev@build-box", state: .away(since: Bench.now, reason: "cannot be reached"),
+        projects: [.init(path: path, asOf: Bench.now)])
+      state.projects.append(away)
+      let node = try #require(away.graph.nodes.first)
+      state.openLoop = LoopWorkspaceFeature.State(
+        node: node, layout: .defaultLayout(forNode: node.id), projectPath: path,
+        projectName: "graphcode")
+    case .chatLoop:
+      let node = LoopNode(
+        title: "Monetization", loopType: .goalBased, checkDescription: "", backend: .nod)
+      var loop = LoopWorkspaceFeature.State(
+        node: node, layout: .defaultLayout(forNode: node.id), projectPath: "/tmp/left/graphcode",
+        projectName: "graphcode")
+      var chat = NodChatFeature.State(
+        nodeID: node.id, stateDirectory: URL(fileURLWithPath: "/tmp/none"),
+        loopTitle: "Monetization", loopType: .goalBased, goal: "Every paid route")
+      chat.transcript = NodLog.monetization.transcript
+      loop.nodChat = chat
+      state.openLoop = loop
+    }
+    return state
   }
 }
