@@ -258,6 +258,44 @@ extension LeftSidebarWindowTests {
     return loop
   }
 
+  @Test(arguments: ["name", "plus"], [false, true])
+  func probeWhatOpensAPopover(_ which: String, _ isKeyBefore: Bool) async throws {
+    for round in 1...3 {
+      var state = Bench.state()
+      state.openLoop = openLoop(which == "plus")
+      let window = try await open(store(state), CGSize(width: 1000, height: 700))
+      let other = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+        backing: .buffered, defer: false)
+      other.isReleasedWhenClosed = false
+      other.orderBack(nil)
+      (isKeyBefore ? window : other).makeKey()
+      try await settle(window)
+      let views = (window.toolbar?.items ?? []).compactMap(\.view).map {
+        (view: $0, frame: $0.convert($0.bounds, to: nil))
+      }
+      let wanted = try #require(
+        views.first {
+          which == "name" ? $0.frame.width > 300 : (910...930).contains($0.frame.minX)
+        })
+      func popovers() -> Int {
+        NSApp.windows.filter { String(describing: type(of: $0)).contains("Popover") && $0.isVisible }
+          .count
+      }
+      let before = popovers()
+      try click(wanted.view, at: which == "name" ? 0.2 : 0.5)
+      var seen: [Int] = []
+      for _ in 0..<10 {
+        try await Task.sleep(for: .milliseconds(80))
+        seen.append(popovers() - before)
+      }
+      print("PROBE4 \(which) key before \(isKeyBefore) round \(round) \(wanted.frame): \(seen)")
+      other.close()
+      window.close()
+      try await Task.sleep(for: .milliseconds(300))
+    }
+  }
+
   @Test(.needsUnlockedScreen)
   func voiceOverPressesTheIconsAndTheButton() async throws {
     var state = Bench.state()
