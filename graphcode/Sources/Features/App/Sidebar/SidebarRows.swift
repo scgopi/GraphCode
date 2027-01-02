@@ -84,19 +84,6 @@ extension View {
   }
 }
 
-private struct NeedsYouWords: View {
-  let isNarrow: Bool
-
-  var body: some View {
-    if !isNarrow {
-      Text(CodeList.needsYou)
-        .font(LeftSidebarStyle.small.weight(.semibold))
-        .foregroundStyle(NodStyle.attentionInk)
-        .fixedSize()
-    }
-  }
-}
-
 private struct FoldArrow: View {
   let isFolded: Bool
   let toggle: () -> Void
@@ -227,7 +214,6 @@ struct CodeFolderRow: View, Equatable {
           .fixedSize()
       }
       if folder.needsYou {
-        NeedsYouWords(isNarrow: look.isNarrow)
         SidebarDot(tone: .attention)
       } else if let note = folder.note(isNarrow: look.isNarrow) {
         Text(note).font(LeftSidebarStyle.small).foregroundStyle(LeftSidebarStyle.Colors.quiet)
@@ -254,7 +240,7 @@ struct CodeFolderRow: View, Equatable {
     }
     .sidebarRow(look, isHovering: isHovering)
     .sidebarDropMark(drop)
-    .help(folder.tip ?? "")
+    .help(folder.tip)
     .onHover { isHovering = $0 }
     .onTapGesture(perform: open)
     .sidebarSpoken(folder.spoken, isOpen: look.isOpen, open: open)
@@ -316,7 +302,7 @@ struct CodeLoopRow: View, Equatable {
           .help(watching)
       }
       switch loop.ending {
-      case .needsYou: NeedsYouWords(isNarrow: look.isNarrow)
+      case .needsYou: EmptyView()
       case .word(let words), .age(let words):
         if !look.isNarrow {
           Text(words).font(LeftSidebarStyle.small)
@@ -394,10 +380,7 @@ struct ChatRow: View, Equatable {
         .help(chat.isPinned ? "Unpin, rename or delete" : "Pin, rename or delete")
       }
       if chat.needsYou {
-        HStack(spacing: 7) {
-          NeedsYouWords(isNarrow: look.isNarrow)
-          SidebarDot(tone: .attention)
-        }
+        SidebarDot(tone: .attention)
       } else if chat.isWriting {
         SidebarDot(tone: .working)
       }

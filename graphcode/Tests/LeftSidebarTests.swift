@@ -102,6 +102,7 @@ struct LeftSidebarListTests {
     state.sidebar.folds.folders.insert("/tmp/left/graphcode")
     list = Bench.list(state)
     #expect(list.projects[0].needsYou)
+    #expect(list.projects[0].tip == "A loop in here needs you")
     #expect(list.projects[0].loops.isEmpty)
     #expect(list.projects[1].loopCount == 2)
     #expect(!list.projects[1].needsYou)
