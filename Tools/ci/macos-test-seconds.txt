@@ -3,8 +3,9 @@
 # `stays` keeps a suite of the app in the last process. Take it off only after reading that
 # the suite shares no settings, clipboard, fixed path or port, and needs no keyboard focus.
 # From the logs of a run: split-macos-tests.py --measure .build/test-logs/*.log
-286.6 NodWindowSizeTests stays
-140.3 NodWindowSettlesTests stays
+747.7 NodWindowSizeTests stays
+416.9 LeftSidebarWindowTests stays
+179.8 NodWindowSettlesTests stays
 131.1 HubPassageTests
 102.6 HostLinkTests
 99.1 LostSessionGuardTests
@@ -51,27 +52,27 @@
 12.8 SidePanelRenderTests stays
 12.3 HostAutoUpdateTests
 12.1 TerminalClipboardTests stays
-11.8 NodStatesRenderTests stays
 11.8 CodexReadinessGateTests
-10.7 SidebarKeyboardTests stays
+11.8 NodStatesRenderTests stays
 10.7 NodEngineOffersTests stays
+10.7 SidebarKeyboardTests stays
 9.7 GraphStoreSettleTests
 9.7 HostAttendedLoopTests stays
 9.5 TemplatePickerTests stays
 9.2 BroadcastMessageTests
 8.8 WorktreeSizesTests stays
 8.4 HostPaneTests
-8.4 SummaryBoardPTYTests
 8.4 SendAcknowledgementTests
+8.4 SummaryBoardPTYTests
 8.2 NodChatRenderTests stays
-8.1 OwnReplyTests
 8.1 NodComposerHeightTests
+8.1 OwnReplyTests
 8.0 KeptConversationOnHostTests
 8.0 NodMarkdownTests stays
 7.9 HandoverLeftoversTests
 7.9 WorktreeSweepFeatureTests stays
-7.8 UnattendedFollowUpDeliveryTests
 7.8 RemoteHostReleaseTests
+7.8 UnattendedFollowUpDeliveryTests
 7.3 NodChatTabRenderTests stays
 7.0 AppFeatureCloseTests stays
 7.0 HubNamesLinkTests
@@ -82,77 +83,77 @@
 6.4 NodChatReplayTests stays
 6.3 WaitingForSessionTests
 6.0 RespawnOnSendTests
-5.9 LeftSidebarWindowTests stays
 5.7 NodSelectionTests stays
 5.6 AppFeatureTests stays
-5.6 RelayReceiverTests
 5.6 NodMessageLookTests stays
+5.6 RelayReceiverTests
 5.3 ZmxSendOutcomeTests
-5.1 SavedMailTests
 5.1 NodControlSocketTests stays
+5.1 SavedMailTests
 5.0 SubGraphAddressingTests
 4.9 MailroomPersistenceTests
 4.9 RemoteSessionLaunchTests
-4.8 HostArrivalTests
 4.8 ChatGPTSignInTests
+4.8 HostArrivalTests
 4.7 AccountDeskTests
 4.7 HandoverDaemonTests
 4.7 HostedExportTests
 4.5 NodInstructionChoiceTests stays
 4.4 CLISessionBackendTests
-4.3 NodRenewalTests
 4.3 NodFilesRenderTests stays
-4.2 NodActivityTests stays
+4.3 NodRenewalTests
 4.2 LeftSidebarPictureTests stays
+4.2 NodActivityTests stays
+4.2 TitleRowMenuEntryTests stays
 4.1 HostRelayTests
-4.0 OutboundChannelReviewTests
 4.0 LoopLimitTests
+4.0 OutboundChannelReviewTests
 3.9 JumpPalettePictureTests stays
 3.8 HandoverCallTests
 3.8 NewChatLookTests stays
 3.8 NodPasteTests stays
 3.8 SideFilePageLookTests stays
+3.7 HostFileCacheTests
 3.7 NewChatTests stays
 3.7 OwnershipCheckTests
-3.7 HostFileCacheTests
 3.6 HostRenderTests
 3.5 CopilotUntouchedLogTests
 3.5 MermaidTableParserTests
 3.4 NodPickerPanelTests stays
-3.3 NodAlwaysTests stays
 3.3 BackendActivityTests
+3.3 NodAlwaysTests stays
 3.2 ChatGPTRefreshTests
 3.2 CrashedLoopTests
-3.1 NodDirectStartTests stays
 3.1 CopilotAutoCloseTests
-3.0 RemoteSessionResumeTests
+3.1 NodDirectStartTests stays
 3.0 NodSideChatSplitTests stays
+3.0 RemoteSessionResumeTests
 2.9 HandoverFilesTests
-2.9 SidebarSpokenTests stays
 2.9 RebootRecoveryTests
-2.8 SideBrowserTests stays
+2.9 SidebarSpokenTests stays
 2.8 NodGraphActionsTests
 2.8 NodToolServerTests stays
-2.7 MailroomCommandTests
-2.7 SummaryRailTests
-2.7 NodSmallLooksTests stays
+2.8 SideBrowserTests stays
 2.7 HandoverRelayedTests
+2.7 MailroomCommandTests
+2.7 NodSmallLooksTests stays
+2.7 SummaryRailTests
 2.6 CreatedByLoopTests
-2.5 NodTableDragTests stays
 2.5 ChatSearchTests stays
+2.5 NodTableDragTests stays
 2.4 HostSupplierTests
 2.4 PlanRelayTests
-2.3 OrchestratorClientTests stays
 2.3 DaemonBootstrapTests
 2.3 HostHandoverTests
-2.2 NodSettingsTests
+2.3 OrchestratorClientTests stays
 2.2 ConcurrentConnectionReliabilityTests
+2.2 NodSettingsTests
 2.2 SideFilePageEndTests stays
-2.1 PTYProcessSessionTests
-2.1 LinuxReadinessTests
-2.1 SummaryStoreTests
 2.1 CompositeFollowUpTests
 2.1 HandoverCallOffTests stays
+2.1 LinuxReadinessTests
+2.1 PTYProcessSessionTests
+2.1 SummaryStoreTests
 2.0 CopilotRenameTests stays
 2.0 LeftSidebarSpeedTests stays
 2.0 RelayStoreTests
