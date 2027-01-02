@@ -8,7 +8,9 @@
         Print a new macos-test-seconds.txt from the logs of a run.
 
 Suites that import the app share its `UserDefaults` between processes, so they stay
-together in the last process unless macos-test-seconds.txt names them.
+together in the last process unless macos-test-seconds.txt names them. A line there that
+ends in `stays` gives only the time: its suite stays as well. --measure writes that for
+every suite of the app that the file does not let go yet.
 """
 
 import argparse
@@ -21,6 +23,7 @@ SUITE = re.compile(
     r"^(?:@\w+(?:\(.*\))? +)*(?:(?:final|private|fileprivate) +)*"
     r"(?:struct|class|actor|enum|extension) +(\w+)"
 )
+INDENTED = re.compile(r"^ +(?=[@a-z])")
 TEST = re.compile(r"^\s+(?:@\w+ +)*@Test\b")
 PASSED = re.compile(r"Suite (\w+) passed after ([\d.]+) seconds")
 IMPORTS_APP = re.compile(r"^(?:@testable )?import graphcode$", re.MULTILINE)
@@ -36,7 +39,8 @@ def find_suites(tests):
         app = bool(IMPORTS_APP.search(source))
         suite = None
         for line in source.splitlines():
-            declared = SUITE.match(line)
+            # A whole file inside `#if` is indented, and its first type is a suite all the same.
+            declared = SUITE.match(line if suite else INDENTED.sub("", line))
             if declared:
                 suite = declared[1]
             elif suite and TEST.match(line):
@@ -47,23 +51,28 @@ def find_suites(tests):
 
 
 def read_seconds(path):
-    seconds = {}
+    """The time of each suite, and the suites that stay in the last process."""
+    seconds, stays = {}, set()
     for line in path.read_text(encoding="utf-8").splitlines():
         if line and not line.startswith("#"):
-            value, suite = line.split()
+            value, suite, *mark = line.split()
+            if mark not in ([], ["stays"]):
+                sys.exit(f"split-macos-tests: cannot read the line: {line}")
             seconds[suite] = float(value)
-    return seconds
+            if mark:
+                stays.add(suite)
+    return seconds, stays
 
 
-def split(counts, uses_app, seconds, groups):
+def split(counts, uses_app, seconds, stays, groups):
     def cost(suite):
         return seconds.get(suite, counts[suite] * SECONDS_PER_TEST)
 
-    stays = [suite for suite in counts if suite in uses_app and suite not in seconds]
+    stays = {s for s in counts if s in stays or (s in uses_app and s not in seconds)}
     loads = [0.0] * (groups - 1) + [sum(map(cost, stays))]
     members = [[] for _ in range(groups)]
     # Longest first, each to the emptiest group.
-    for suite in sorted(counts.keys() - set(stays), key=lambda suite: (-cost(suite), suite)):
+    for suite in sorted(counts.keys() - stays, key=lambda suite: (-cost(suite), suite)):
         index = loads.index(min(loads))
         loads[index] += cost(suite)
         members[index].append(suite)
@@ -85,12 +94,14 @@ def main():
     parser.add_argument("--seconds", type=Path, default=HERE / "macos-test-seconds.txt")
     parser.add_argument("--measure", type=Path, nargs="+", metavar="LOG")
     options = parser.parse_args()
+    counts, uses_app = find_suites(options.tests)
+    seconds, stays = read_seconds(options.seconds)
     if options.measure:
         for suite, value in measure(options.measure):
-            print(f"{value:.1f} {suite}")
+            held = suite in stays or (suite in uses_app and suite not in seconds)
+            print(f"{value:.1f} {suite}{' stays' if held else ''}")
         return
-    counts, uses_app = find_suites(options.tests)
-    for members in split(counts, uses_app, read_seconds(options.seconds), options.groups):
+    for members in split(counts, uses_app, seconds, stays, options.groups):
         if not members:
             sys.exit("split-macos-tests: more groups than suites to fill them")
         print(" ".join(members))
