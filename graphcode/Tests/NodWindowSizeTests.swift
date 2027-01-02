@@ -597,11 +597,12 @@ extension NodWindowSizeTests {
     if bar.minX < start { problems.append("cut on the left") }
     if last.maxX > width { problems.append("cut on the right") }
     // The bar takes what the rest leaves: one of an earlier width would fit as well. What
-    // `LoopTopBarRoom` keeps free is a little for each button, and the chip and the sidebar's
-    // buttons where there are any.
-    let kept =
-      130 + 8 * CGFloat(buttons.count) + (row.waiting > 0 ? 128 : 0) + (row.hidesSidebar ? 86 : 0)
-    if first.minX - bar.maxX > kept { problems.append("the bar leaves room unused") }
+    // `LoopTopBarRoom` keeps free is the gap macOS needs, and the sidebar's buttons where
+    // there are any.
+    let next = row.waiting > 0 ? chip : first
+    if next.minX - bar.maxX > 90 + (row.hidesSidebar ? 86 : 0) {
+      problems.append("the bar leaves room unused")
+    }
     problems += try drawn(in: window, bar: bar, chip: chip, button: first)
     return (problems, report.joined(separator: " | "))
   }
