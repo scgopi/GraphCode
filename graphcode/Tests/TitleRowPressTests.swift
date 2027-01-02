@@ -13,6 +13,9 @@ struct TitleRowPressTests {
       contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.borderless],
       backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
+    window.alphaValue = 0
+    // A window that is not on the screen gets no clicks.
+    window.orderBack(nil)
     defer { window.close() }
     let view = TitleRowPress.PressView(frame: NSRect(x: 50, y: 20, width: 40, height: 40))
     window.contentView?.addSubview(view)
