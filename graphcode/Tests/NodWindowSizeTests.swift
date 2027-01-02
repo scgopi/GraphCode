@@ -117,20 +117,23 @@ struct NodWindowSizeTests {
           columns: hidesSidebar ? .detailOnly : .all, waiting: waiting))
     let window = NodWindowSettlesTests.CountingWindow(contentViewController: controller)
     window.isReleasedWhenClosed = false
-    if isAlone {
-      window.styleMask = .borderless
-    } else {
-      window.styleMask.insert(.fullSizeContentView)
-      window.titlebarAppearsTransparent = true
-      // `.hiddenTitleBar` in the app. A title that is shown takes its room from the title row.
-      window.titleVisibility = .hidden
-    }
+    // Also with the loop alone: a window without a title bar cannot hold the loop's toolbar.
+    window.styleMask.insert(.fullSizeContentView)
+    window.titlebarAppearsTransparent = true
+    // `.hiddenTitleBar` in the app. A title that is shown takes its room from the title row.
+    window.titleVisibility = .hidden
     // The app is always dark. A Mac set to light draws a white title row, and no word shows on it.
     window.appearance = NSAppearance(named: .darkAqua)
     window.alphaValue = 0
     window.setFrame(NSRect(origin: .zero, size: size), display: false)
     window.orderBack(nil)
     let bench = Bench(window: window, view: controller.view, store: store)
+    try await bench.settle()
+    guard isAlone else { return bench }
+    // `size` is the loop's own here. How high its title row is depends on the macOS version.
+    let titleRow = window.frame.height - window.contentLayoutRect.height
+    window.setFrame(
+      NSRect(x: 0, y: 0, width: size.width, height: size.height + titleRow), display: false)
     try await bench.settle()
     return bench
   }
@@ -229,7 +232,7 @@ struct NodWindowSizeTests {
     if card == .outside || card == .missing { try await click("the notes", bench) }
     try save(bench, "card-\(card)-\(Int(size.width))")
 
-    #expect(bench.window.frame.size == size)
+    #expect(bench.window.contentLayoutRect.size == size)
     let scrolls = views(NSScrollView.self, in: bench.view)
     let box = try #require(scrolls.first { $0 is NodComposerTextView.ComposerScrollView })
     let boxFrame = box.convert(box.bounds, to: nil)
@@ -423,7 +426,7 @@ extension NodWindowSizeTests {
     bench.store.send(.side(.newChatOpened))
     try await bench.settle()
     try save(bench, "second-side-chat-\(width)")
-    #expect(bench.window.frame.size == size)
+    #expect(bench.window.contentLayoutRect.size == size)
     #expect(bench.store.layout.side.tabs.count == 2)
     let second = try #require(bench.store.layout.side.selectedTabID)
     #expect(
@@ -474,7 +477,9 @@ extension NodWindowSizeTests {
   enum Loop: CaseIterable { case nod, terminal }
 
   /// What does not fit in the title row goes into the » menu, the loop's name first of all.
+  /// Each window has five rows in three sizes, and GitHub's Mac once took 34 s for that.
   @Test(
+    .timeLimit(.minutes(3)),
     arguments: [
       (640.0, "Notes"), (766, "SearchContents"), (820, "Notes"),
       (1100, "Move every invoice from the old billing service"),
