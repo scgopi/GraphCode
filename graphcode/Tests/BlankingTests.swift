@@ -176,26 +176,42 @@ struct BlankingTests {
     #expect(Blanking.ruleCount == Blanking.patterns.count)
   }
 
-  @Test(.timeLimit(.minutes(1)))
-  func aLongTextDoesNotTakeForever() {
-    let texts = [
-      String(repeating: "a", count: 200_000), String(repeating: "aB3_", count: 50_000),
-      String(repeating: "token ", count: 30_000), String(repeating: "x:", count: 100_000),
-      String(repeating: "-----BEGIN PRIVATE KEY----- ", count: 5_000),
-      String(repeating: "password=\"", count: 20_000), String(repeating: "a.", count: 100_000),
-      String(repeating: "aB3/", count: 50_000), String(repeating: "://a:b", count: 30_000),
-      String(repeating: "recovery phrase:\n1. a\n", count: 8_000),
-      String(repeating: "mysql ", count: 30_000), String(repeating: "security ", count: 20_000),
-      String(repeating: "password: |\n  a\n", count: 10_000),
-      String(repeating: "set -x ", count: 30_000), String(repeating: "\\\"token", count: 20_000),
-      String(repeating: "<token ", count: 20_000), String(repeating: "token```a\n", count: 10_000),
-      String(repeating: "name: token ", count: 15_000), String(repeating: "docker ", count: 30_000),
-      String(repeating: " -u a", count: 40_000), String(repeating: "?key_", count: 40_000),
-    ]
-    for text in texts {
-      let start = ContinuousClock.now
+  /// Twice the text may take about twice the time, not four times. Counted in the processor time of
+  /// this thread, as a busy Mac takes longer for everything.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      ("a", 50_000),
+      ("aB3_", 12_500),
+      ("token ", 7_500),
+      ("x:", 25_000),
+      ("-----BEGIN PRIVATE KEY----- ", 1_250),
+      ("password=\"", 5_000),
+      ("a.", 25_000),
+      ("aB3/", 12_500),
+      ("://a:b", 7_500),
+      ("recovery phrase:\n1. a\n", 2_000),
+      ("mysql ", 7_500),
+      ("security ", 5_000),
+      ("password: |\n  a\n", 2_500),
+      ("set -x ", 7_500),
+      ("\\\"token", 5_000),
+      ("<token ", 5_000),
+      ("token```a\n", 2_500),
+      ("name: token ", 3_750),
+      ("docker ", 7_500),
+      (" -u a", 10_000),
+      ("?key_", 10_000),
+    ])
+  func aLongTextDoesNotTakeForever(_ part: String, _ count: Int) {
+    func seconds(_ count: Int) -> Double {
+      let text = String(repeating: part, count: count)
+      let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
       _ = Blanking.blanked(text)
-      #expect(ContinuousClock.now - start < .seconds(3), "\(text.prefix(12))")
+      return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1_000_000_000
     }
+    let once = seconds(count)
+    let twice = seconds(2 * count)
+    #expect(twice < 3 * once + 0.05, "\(once) s, then \(twice) s")
   }
 }
