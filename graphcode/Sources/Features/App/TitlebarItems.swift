@@ -81,6 +81,8 @@ struct TitleRowMiddle: ToolbarContent {
 /// into the » menu, where the sidebar could not be brought back from.
 struct SidebarTitleRow<Tabs: View>: ViewModifier {
   @Binding var columns: NavigationSplitViewVisibility
+  /// The tabs again, for the » menu.
+  var choices: [TitleRowMenuEntry.Choice] = []
   @ViewBuilder let tabs: Tabs
 
   func body(content: Content) -> some View {
@@ -102,10 +104,20 @@ struct SidebarTitleRow<Tabs: View>: ViewModifier {
   private var both: some View {
     HStack(spacing: SidebarTabsPill.gap) {
       tabs
-      SidebarToggleButton(isHidden: columns == .detailOnly) {
-        withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
-      }
+      SidebarToggleButton(isHidden: columns == .detailOnly, action: toggle)
     }
+    .background {
+      TitleRowMenuEntry(
+        title: "Sidebar",
+        choices: choices + [
+          .init(
+            title: columns == .detailOnly ? "Show the sidebar" : "Hide the sidebar", action: toggle)
+        ])
+    }
+  }
+
+  private func toggle() {
+    withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
   }
 }
 

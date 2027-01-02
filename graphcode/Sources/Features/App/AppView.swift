@@ -49,7 +49,14 @@ struct AppView: View {
   private var split: some View {
     NavigationSplitView(columnVisibility: $columns) {
       AppSidebarView(store: store)
-        .modifier(SidebarTitleRow(columns: $columns) { AppSidebarTabs(store: store) })
+        .modifier(
+          SidebarTitleRow(
+            columns: $columns,
+            choices: SidebarTab.allCases.map { tab in
+              .init(title: tab.title) { store.send(.sidebar(.tabTapped(tab))) }
+            }
+          ) { AppSidebarTabs(store: store) }
+        )
         // Last: the toolbar's modifiers would drop it.
         .navigationSplitViewColumnWidth(min: LeftSidebarStyle.least, ideal: 240, max: 320)
     } detail: {
