@@ -436,3 +436,132 @@ extension LeftSidebarWindowTests {
     return state
   }
 }
+
+// MARK: Probe: what loses the click that makes the window the key one
+
+@MainActor enum ClickLog {
+  static var start = ContinuousClock.now
+  static var lines: [String] = []
+  private static var isOn = false
+
+  static func note(_ text: String) {
+    let time = (ContinuousClock.now - start).components
+    lines.append("\(time.seconds * 1000 + time.attoseconds / 1_000_000_000_000_000)ms \(text)")
+  }
+
+  static func watch() {
+    guard !isOn else { return }
+    isOn = true
+    let name = #selector(NSWindow.makeFirstResponder(_:))
+    guard let method = class_getInstanceMethod(NSWindow.self, name) else { return }
+    typealias Call = @convention(c) (NSWindow, Selector, NSResponder?) -> Bool
+    let old = unsafeBitCast(method_getImplementation(method), to: Call.self)
+    let new: @convention(block) (NSWindow, NSResponder?) -> Bool = { window, responder in
+      let taken = old(window, name, responder)
+      MainActor.assumeIsolated {
+        note("firstResponder \(responder.map { String(describing: type(of: $0)) } ?? "nil") \(taken)")
+      }
+      return taken
+    }
+    method_setImplementation(method, imp_implementationWithBlock(new))
+    for (event, text) in [
+      (NSWindow.didBecomeKeyNotification, "key"), (NSWindow.didResignKeyNotification, "not key"),
+      
+    ] {
+      NotificationCenter.default.addObserver(forName: event, object: nil, queue: nil) { found in
+        let id = (found.object as? NSWindow)?.windowNumber ?? 0
+        MainActor.assumeIsolated { note("\(text) \(id)") }
+      }
+    }
+  }
+}
+
+extension LeftSidebarWindowTests {
+  enum FirstClickLoop: String, CaseIterable { case none, terminal, chat }
+  enum FirstClickWay: String, CaseIterable {
+    case atOnce, after20, after200, after1000, throughTheApp, noResponder, keyBefore
+  }
+
+  @Test(arguments: FirstClickLoop.allCases, FirstClickWay.allCases)
+  func whatLosesTheFirstClick(_ loop: FirstClickLoop, _ way: FirstClickWay) async throws {
+    ClickLog.watch()
+    let other = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    other.isReleasedWhenClosed = false
+    other.orderBack(nil)
+    defer { other.close() }
+    var state = Bench.state()
+    if loop != .none { state.openLoop = firstClickLoop(isChat: loop == .chat) }
+    let surfaces = state.openLoop?.layout.tabs.flatMap(\.surfaces).map(\.id) ?? []
+    for surface in surfaces where loop == .terminal {
+      _ = TerminalSurfaceStore.shared.surface(for: surface) {
+        GhosttyTerminalNSView(
+          command: ["/bin/sh", "-c", "exec cat"], workingDirectory: nil, environment: [:])
+      }
+    }
+    defer { TerminalSurfaceStore.shared.retire(surfaces) }
+    let window = try await open(state, CGSize(width: 766, height: 700))
+    defer {
+      window.close()
+      window.contentViewController = nil
+    }
+    let split = try #require(splitView(in: window.contentView))
+    let pane = try #require((split.delegate as? NSSplitViewController)?.splitViewItems.first)
+    if way != .keyBefore {
+      other.makeKey()
+      try await settle(window)
+    }
+    let item = try sidebarItem(in: window)
+    let place = CGPoint(x: item.bounds.width * Self.toggle, y: item.bounds.midY)
+    let point = item.convert(place, to: nil)
+    if way == .noResponder { window.makeFirstResponder(nil) }
+    ClickLog.lines = []
+    ClickLog.start = .now
+    ClickLog.note(
+      "active \(NSApp.isActive) key \(window.isKeyWindow) holder "
+        + "\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")")
+    if way != .keyBefore { window.makeKey() }
+    let wait = [FirstClickWay.after20: 20, .after200: 200, .after1000: 1000][way] ?? 0
+    if wait > 0 { try await Task.sleep(for: .milliseconds(wait)) }
+    func event(_ kind: NSEvent.EventType) throws -> NSEvent {
+      try #require(
+        NSEvent.mouseEvent(
+          with: kind, location: point, modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+    }
+    NSApp.postEvent(try event(.leftMouseUp), atStart: false)
+    ClickLog.note("down")
+    if way == .throughTheApp {
+      NSApp.sendEvent(try event(.leftMouseDown))
+    } else {
+      window.sendEvent(try event(.leftMouseDown))
+    }
+    ClickLog.note("down is over")
+    try await settle(window)
+    let arrived = isGone(pane)
+    let same = (try? sidebarItem(in: window)) === item
+    print(
+      "PROBE \(loop) \(way): \(arrived ? "ARRIVED" : "LOST"), same item \(same) | "
+        + ClickLog.lines.joined(separator: " | "))
+  }
+
+  private func firstClickLoop(isChat: Bool) -> LoopWorkspaceFeature.State {
+    var node = Bench.loop("SearchContents", .running, hours: 1)
+    if isChat {
+      node = LoopNode(
+        title: "Monetization", loopType: .goalBased, checkDescription: "", backend: .nod)
+    }
+    var loop = LoopWorkspaceFeature.State(
+      node: node, layout: .defaultLayout(forNode: node.id), projectPath: "/tmp/left/graphcode",
+      projectName: "graphcode")
+    guard isChat else { return loop }
+    var chat = NodChatFeature.State(
+      nodeID: node.id, stateDirectory: URL(fileURLWithPath: "/tmp/none"),
+      loopTitle: "Monetization", loopType: .goalBased, goal: "Every paid route")
+    chat.transcript = NodLog.monetization.transcript
+    loop.nodChat = chat
+    return loop
+  }
+}
