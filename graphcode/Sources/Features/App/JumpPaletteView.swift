@@ -70,10 +70,7 @@ struct JumpPaletteView: View {
   }
 
   private func list(_ rows: [JumpPalette.Row]) -> some View {
-    let firstMail = rows.firstIndex {
-      if case .loop = $0 { return false }
-      return true
-    }
+    let firstMail = rows.firstIndex(where: \.isMail)
     return ScrollViewReader { scroll in
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
@@ -102,16 +99,17 @@ struct JumpPaletteView: View {
 
   /// A sheet takes the height it is given first, so it has to be right before anything is drawn.
   private func height(_ rows: [JumpPalette.Row]) -> CGFloat {
-    var kinds = (loops: false, mail: false)
-    var height: CGFloat = 10
-    for row in rows {
-      switch row {
-      case .loop: kinds.loops = true
-      case .mail, .allMail: kinds.mail = true
-      }
-      if case .allMail = row { height += 30 } else { height += 34 }
+    let hasLoops = rows.contains { !$0.isMail }
+    let hasMail = rows.contains(where: \.isMail)
+    return rows.reduce(10) { $0 + height($1) } + (hasLoops ? 28 : 0) + (hasMail ? 28 : 0)
+  }
+
+  private func height(_ row: JumpPalette.Row) -> CGFloat {
+    switch row {
+    case .loop(let result): result.line == nil ? 34 : 50
+    case .mail: 34
+    case .allLoops, .allMail: 30
     }
-    return height + (kinds.loops ? 28 : 0) + (kinds.mail ? 28 : 0)
   }
 
   private func heading(_ title: String) -> some View {
@@ -127,38 +125,53 @@ struct JumpPaletteView: View {
   private func row(_ row: JumpPalette.Row, isChosen: Bool) -> some View {
     switch row {
     case .loop(let result):
-      line(
-        LoopTopBarContent.tone(of: result.state), result.title, place: result.projectName,
-        isChosen: isChosen)
+      loop(result, isChosen: isChosen)
+    case .allLoops(let count):
+      showAll("Show all \(count) loops", isChosen: isChosen)
     case .mail(let mail):
       self.mail(mail, isChosen: isChosen)
     case .allMail(let count):
-      Text("Show all \(count) messages")
-        .font(.system(size: 12.5))
-        .foregroundStyle(NodTokens.Sidebar.overText)
-        .padding(.leading, 37)
-        .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30, alignment: .leading)
-        .background(chosen(isChosen))
+      showAll("Show all \(count) messages", isChosen: isChosen)
     }
   }
 
-  private func line(
-    _ tone: LoopTopBarContent.Tone, _ title: String, place: String, isChosen: Bool
-  ) -> some View {
-    HStack(spacing: 10) {
-      SidebarDot(tone: tone).frame(width: 15)
-      SidebarQuery(store.jumpQuery).marked(title, isChosen: isChosen)
-        .foregroundStyle(NodStyle.body)
-      Spacer(minLength: 0)
-      Text(verbatim: place)
+  private func showAll(_ words: String, isChosen: Bool) -> some View {
+    Text(words)
+      .font(.system(size: 12.5))
+      .foregroundStyle(NodTokens.Sidebar.overText)
+      .padding(.leading, 37)
+      .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30, alignment: .leading)
+      .background(chosen(isChosen))
+  }
+
+  private func loop(_ result: JumpPalette.Result, isChosen: Bool) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 10) {
+        SidebarDot(tone: LoopTopBarContent.tone(of: result.state)).frame(width: 15)
+        SidebarQuery.marked(result.title, at: result.titleMarks, isChosen: isChosen)
+          .foregroundStyle(NodStyle.body)
+        Spacer(minLength: 0)
+        Text(verbatim: result.projectName)
+          .font(.system(size: 12))
+          .foregroundStyle(NodTokens.Sidebar.overSecondary)
+          .layoutPriority(1)
+      }
+      .font(.system(size: 13))
+      if let line = result.line {
+        HStack(spacing: 0) {
+          Text(verbatim: "\(line.place.title): ").layoutPriority(1)
+          SidebarQuery.marked(line.text, at: line.marks, isChosen: isChosen)
+            .truncationMode(.tail)
+        }
         .font(.system(size: 12))
         .foregroundStyle(NodTokens.Sidebar.overSecondary)
-        .layoutPriority(1)
+        .padding(.leading, 25)
+      }
     }
-    .font(.system(size: 13))
     .lineLimit(1)
     .padding(.horizontal, 12)
-    .frame(height: 34)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(height: height(.loop(result)))
     .background(chosen(isChosen))
   }
 
@@ -210,6 +223,8 @@ struct JumpPaletteView: View {
     switch row {
     case .loop(let result):
       "\(result.title), \(result.state.displayWord(for: result.loopType)), \(result.projectName)"
+        + (result.line.map { ". \($0.place.title): \($0.text)" } ?? "")
+    case .allLoops(let count): "Show all \(count) loops"
     case .mail(let mail):
       String(SidebarMessageWords.title(mail.message, seenFrom: nil).characters)
         + ", \(mail.when(now: now)). \(mail.message.text)"
@@ -226,6 +241,7 @@ struct JumpPaletteView: View {
     switch row {
     case .loop(let result): store.send(.jumpItemSelected(result))
     case .mail(let mail): store.send(.jumpMailSelected(mail))
+    case .allLoops: store.send(.jumpAllLoopsShown)
     case .allMail: store.send(.jumpAllMailShown)
     }
   }

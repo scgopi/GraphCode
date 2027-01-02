@@ -58,6 +58,29 @@ struct SidebarLongMailTests {
     return (SidebarBench.state(full, seen: 0), SidebarArrivals(full.mailroom), graph)
   }
 
+  /// How far the text went down between two pictures, in points. Compared line by line, as the
+  /// scroll bar and the smoothing of letters may differ although nothing moved. macOS 26 does
+  /// not tell VoiceOver's places again after a scroll, so those cannot be asked.
+  private func shift(_ old: Data, _ new: Data) throws -> CGFloat {
+    func lines(_ data: Data) throws -> [Double] {
+      let rep = try #require(NSBitmapImageRep(data: data))
+      let scale = rep.pixelsWide / Int(Self.size.width)
+      return (0..<rep.pixelsHigh).map { line in
+        stride(from: 36 * scale, to: 380 * scale, by: 2).reduce(0) {
+          $0 + Double(rep.colorAt(x: $1, y: line)?.brightnessComponent ?? 0)
+        }
+      }
+    }
+    let (old, new) = (try lines(old), try lines(new))
+    let reach = old.count / 3
+    func difference(_ by: Int) -> Double {
+      let common = max(0, -by)..<min(old.count, old.count - by)
+      return common.reduce(0) { $0 + abs(old[$1] - new[$1 + by]) } / Double(common.count)
+    }
+    let best = try #require((-reach...reach).min { difference($0) < difference($1) })
+    return CGFloat(best) * 500 / CGFloat(old.count)
+  }
+
   @Test
   func mailThatArrivesDoesNotMoveWhatIsRead() async throws {
     let (state, arrivals, graph) = bench()
@@ -67,18 +90,30 @@ struct SidebarLongMailTests {
     defer { window.close() }
     try await settle(window)
     let list = try list(window)
-    let atTheTop = try picture(window)
-    list.contentView.scroll(to: CGPoint(x: 0, y: 2000))
-    list.reflectScrolledClipView(list.contentView)
-    try await settle(window)
+    func scroll(to offset: CGFloat) async throws {
+      list.contentView.scroll(to: CGPoint(x: 0, y: offset))
+      list.reflectScrolledClipView(list.contentView)
+      try await settle(window)
+    }
+    try await scroll(to: 1950)
+    let earlier = try picture(window)
+    try await scroll(to: 2000)
     let before = try picture(window)
-    #expect(before != atTheTop)
+    #expect(abs(try shift(earlier, before) + 50) <= 1, "a list that moves is noticed")
+
     let place = list.contentView.bounds.minY
     for id in 601...605 {
       arrivals.posts += posts(graph, id...id)
       try await settle(window)
+      let now = try picture(window)
+      let moved = try shift(before, now)
+      #expect(abs(moved) <= 1, "message \(id) moved the text by \(moved) points")
+      if abs(moved) > 1 {
+        Attachment.record(before, named: "before.tiff")
+        Attachment.record(now, named: "after-\(id).tiff")
+        break
+      }
     }
-    #expect(try picture(window) == before)
     #expect(list.contentView.bounds.minY > place + 100, "the new messages are over what is read")
     #expect(window.frame.size == Self.size)
   }
