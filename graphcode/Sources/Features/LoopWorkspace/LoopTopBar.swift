@@ -70,13 +70,17 @@ struct LoopTopBarContent: Equatable {
     if let summary = node.goal?.summary, !summary.isEmpty, summary != card.liveLine {
       facts.append(Fact(name: "Goal", value: summary))
     }
-    facts.append(Fact(name: "Started", value: age + " ago"))
+    let began = node.createdAt.formatted(date: .abbreviated, time: .shortened)
+    facts.append(Fact(name: "Started", value: "\(age) ago, \(began)"))
     if let used { facts.append(Fact(name: "Used", value: used)) }
     facts.append(Fact(name: "Runs with", value: node.backend.displayName))
     facts.append(
       Fact(
         name: "Folder",
         value: isRemote ? projectName : (projectPath as NSString).abbreviatingWithTildeInPath))
+    if let branch = node.worktreeBinding?.branch {
+      facts.append(Fact(name: "Branch", value: branch))
+    }
     self.facts = facts
   }
 

@@ -51,7 +51,7 @@ struct HostBoardTests: ProjectHubTesting {
         posts.append(
           MailroomPost(
             id: posts.count + 1, at: Date(timeIntervalSince1970: 1_000), authorID: nil,
-            author: "a human", topic: nil, body: body))
+            author: "Peer", topic: nil, body: body))
       }
     }
 

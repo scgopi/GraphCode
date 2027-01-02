@@ -29,6 +29,10 @@ struct NodComposerTextView: NSViewRepresentable {
   var style = NodTokens.Typography.body
   /// The box grows with what is typed up to this height, then scrolls.
   var maximumHeight: CGFloat = 240
+  /// Return makes a new line, and only ⌘⏎ sends.
+  var returnBreaksLine = false
+  /// See `KeepsKeyboard`. Nod's own boxes ask for the keyboard through `focus` instead.
+  var keepsKeyboard = false
 
   enum Move {
     case up, down, previousQuestion, nextQuestion, latest
@@ -181,6 +185,7 @@ struct NodComposerTextView: NSViewRepresentable {
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
       switch selector {
       case #selector(NSResponder.insertNewline(_:)):
+        if parent.returnBreaksLine { return false }
         if NSApp.currentEvent?.modifierFlags.contains(.shift) == true { return false }
         if textView.string.isEmpty, parent.onCardKey(.enter) { return true }
         if NSApp.currentEvent?.modifierFlags.contains(.command) == true {
@@ -240,7 +245,8 @@ struct NodComposerTextView: NSViewRepresentable {
     }
   }
 
-  final class ComposerTextView: NSTextView {
+  final class ComposerTextView: NSTextView, KeepsKeyboard {
+    var keepsKeyboard: Bool { coordinator?.parent.keepsKeyboard == true }
     weak var coordinator: Coordinator?
     var board = NSPasteboard.general
     var placeholder = ""

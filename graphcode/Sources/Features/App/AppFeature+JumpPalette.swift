@@ -21,6 +21,7 @@ extension AppFeature {
         // you were looking for a minute ago rather than asking what you want now.
         state.jumpQuery = ""
         state.jumpSelection = 0
+        state.jumpShowsAllMail = false
         state.isJumpPresented = true
         return .none
 
@@ -33,10 +34,11 @@ extension AppFeature {
         // Back to the top: the highlight belongs on the best match for what is typed
         // *now*, and holding an index across a changed list points it at a stranger.
         state.jumpSelection = 0
+        state.jumpShowsAllMail = false
         return .none
 
       case .jumpSelectionMoved(let offset):
-        let count = state.jumpResults.count
+        let count = state.jumpRows.count
         guard count > 0 else { return .none }
         state.jumpSelection = ((state.jumpSelection + offset) % count + count) % count
         return .none
@@ -45,6 +47,26 @@ extension AppFeature {
         state.isJumpPresented = false
         return .send(
           .projects(.element(id: result.projectPath, action: .nodeTapped(result.nodeID))))
+
+      case .jumpAllMailShown:
+        // The highlight stays on its row, where the first of the other messages now is.
+        state.jumpShowsAllMail = true
+        return .none
+
+      case .jumpMailSelected(let mail):
+        state.isJumpPresented = false
+        let show = Effect<Action>.send(
+          .jumpMailShown(projectPath: mail.projectPath, id: mail.message.id))
+        guard state.openLoop?.projectPath != mail.projectPath else { return show }
+        guard let graph = state.projects[id: mail.projectPath]?.graph,
+          let host = JumpPalette.host(of: mail.message, in: graph)
+        else { return .none }
+        return .concatenate(
+          .send(.projects(.element(id: mail.projectPath, action: .nodeTapped(host.id)))), show)
+
+      case .jumpMailShown(let path, let id):
+        guard state.openLoop?.projectPath == path else { return .none }
+        return .send(.openLoop(.sidebar(.messageShown(id))))
 
       default:
         return .none
@@ -61,5 +83,14 @@ extension AppFeature.State {
       query: jumpQuery,
       graphs: projects.map { (graph: $0.graph, path: $0.id) },
       attention: Set(attentionItems.map(\.nodeID)))
+  }
+
+  var jumpRows: [JumpPalette.Row] {
+    let isMailOn = SettingsModel.shared.settings.mailroomEnabled
+    let mail =
+      isMailOn
+      ? JumpPalette.mail(
+        query: jumpQuery, graphs: projects.map { (graph: $0.graph, path: $0.id) }) : []
+    return JumpPalette.rows(loops: jumpResults, mail: mail, showsAllMail: jumpShowsAllMail)
   }
 }

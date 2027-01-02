@@ -117,6 +117,7 @@ struct AppFeature {
     var isJumpPresented = false
     var jumpQuery = ""
     var jumpSelection = 0
+    var jumpShowsAllMail = false
 
     /// Check for Updates — see `AppFeature+Updates.swift`. `availableUpdate` is the
     /// offer alert's presentation; `offeredUpdate` is the same update kept past the
@@ -222,6 +223,12 @@ struct AppFeature {
     case jumpQueryChanged(String)
     case jumpSelectionMoved(Int)
     case jumpItemSelected(JumpPalette.Result)
+    case jumpMailSelected(JumpPalette.Mail)
+    /// Once a loop of the message's project is open.
+    case jumpMailShown(projectPath: String, id: Int)
+    case jumpAllMailShown
+    /// Whether a note from the sidebar is on the board. See `SidebarApp`.
+    case sidebarNoteAnswered(projectPath: String, text: String, arrived: Bool)
     /// ⇧⌘] / ⇧⌘[ — step the open workspace to the next/previous loop in sidebar order,
     /// across every open project. See `stepOpenLoop`.
     case selectNextLoop
@@ -308,7 +315,9 @@ struct AppFeature {
   @Dependency(\.loopHistoryStore) var loopHistoryStore
   @Dependency(\.remoteHostClient) var remoteHostClient
 
-  var body: some ReducerOf<Self> { SideFilePageEnd(base: HostGuard(base: online)) }
+  var body: some ReducerOf<Self> {
+    SidebarApp(base: SideFilePageEnd(base: HostGuard(base: online)))
+  }
 
   @ReducerBuilder<State, Action>
   private var online: some ReducerOf<Self> {
@@ -524,7 +533,8 @@ struct AppFeature {
       // Every ⌘K action is handled by `jumpPaletteReducer`, in
       // `AppFeature+JumpPalette.swift` — listed here only so this switch stays exhaustive.
       case .jumpPaletteRequested, .jumpPaletteDismissed, .jumpQueryChanged,
-        .jumpSelectionMoved, .jumpItemSelected:
+        .jumpSelectionMoved, .jumpItemSelected, .jumpMailSelected, .jumpMailShown,
+        .jumpAllMailShown:
         return .none
 
       case .selectNextLoop:
@@ -634,18 +644,6 @@ struct AppFeature {
         state.selectedProjectPath = path
         return .none
 
-      // A human's note reaching the daemon. `from: nil` is the whole point: a click in
-      // the app carries no `ZMX_SESSION`, so the board attributes it to "a human" —
-      // the same attribution the CLI gives a person's shell.
-      case .openLoop(.mailroomPostSubmitted(let text, let topic)):
-        guard let projectPath = state.openLoop?.projectPath else { return .none }
-        return .run { _ in
-          try? await orchestratorClient.send(
-            .graphCommand(
-              projectPath: projectPath,
-              command: .mailroomPost(text: text, topic: topic, from: nil)))
-        }
-
       case .openLoop(.railTargetTapped(let nodeID)):
         guard let path = state.openLoop?.projectPath else { return .none }
         return .send(.projects(.element(id: path, action: .nodeTapped(nodeID))))
@@ -654,7 +652,7 @@ struct AppFeature {
         recordPendingOpen(welcomeAction, into: &state)
         return .none
 
-      case .openLoop, .projects, .worktrees, .workspaces, .transfers:
+      case .openLoop, .projects, .worktrees, .workspaces, .transfers, .sidebarNoteAnswered:
         return .none
       }
     }

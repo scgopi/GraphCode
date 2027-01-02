@@ -85,20 +85,17 @@ struct LoopWorkspaceView: View {
       node: store.node, graph: store.graph, now: now,
       width: width,
       isSummaryFolded: store.isSummaryFolded,
-      seenBeatID: store.seenBeatID,
       isBoardFolded: store.isBoardFolded,
       mailroomEnabled: mailroomEnabled,
-      isMailroomFolded: store.isMailroomFolded,
       seenMailroomPostID: store.seenMailroomPostID,
+      sidebar: store.sidebar,
+      keyboardRequest: store.chatFocusRequests,
       onSummaryFoldToggled: { store.send(.summaryFoldToggled) },
       onSummaryAnswerTapped: { store.send(.summaryAnswerTapped) },
       onBoardFoldToggled: { store.send(.boardFoldToggled) },
       onBoardExpanded: { store.send(.boardExpandToggled) },
-      onMailroomFoldToggled: { store.send(.mailroomFoldToggled) },
-      onMailroomPost: { text, topic in
-        store.send(.mailroomPostSubmitted(text: text, topic: topic))
-      },
-      onTargetTapped: { store.send(.railTargetTapped($0)) }
+      onTargetTapped: { store.send(.railTargetTapped($0)) },
+      onSidebar: { store.send(.sidebar($0)) }
     )
   }
 

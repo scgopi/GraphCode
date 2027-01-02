@@ -60,7 +60,7 @@ struct GraphcodeCommands: Commands {
     }
 
     CommandMenu("Loop") {
-      Button("Jump to Loop…") { store.send(.jumpPaletteRequested) }
+      Button("Search Everywhere…") { store.send(.jumpPaletteRequested) }
         .keyboardShortcut("k", modifiers: .command)
       Button("Review What Needs You") { store.send(.reviewAttentionTapped) }
         .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -88,6 +88,9 @@ struct GraphcodeCommands: Commands {
 
       Button(railTitle) { store.send(.openLoop(.railToggled)) }
         .keyboardShortcut("g", modifiers: .option)
+        .disabled(!hasRail)
+      Button("Search Loops and Mail") { store.send(.openLoop(.sidebar(.search(.asked)))) }
+        .keyboardShortcut("f", modifiers: [.command, .option])
         .disabled(!hasRail)
       Button("Show in Graph") { store.send(.openLoop(.showInGraphTapped)) }
         .disabled(!hasWorkspace)
