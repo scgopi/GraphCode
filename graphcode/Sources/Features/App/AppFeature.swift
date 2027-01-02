@@ -685,7 +685,7 @@ extension AppFeature {
   /// In the extension rather than the switch because the type body is at swiftlint's
   /// limit, and this case was by some distance the longest one in it.
   private func start(_ state: inout State) -> Effect<Action> {
-    state.quickChats = IdentifiedArray(uniqueElements: quickChatStore.load())
+    loadQuickChats(&state)
     // Not validated against live graphs here: no project has arrived from the daemon
     // yet, so every entry would look stale and the whole history would be thrown
     // away on every launch. `LoopHistory.back(where:)` resolves lazily instead.

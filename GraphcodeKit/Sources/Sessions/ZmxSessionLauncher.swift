@@ -1047,8 +1047,19 @@ public enum ZmxSessionLauncher {
     case .launch: break
     }
     var spawnedProcess: Process?
-    if node.backend != .nod, node.sessionPrompt == nil || node.sessionPrompt?.isEmpty == true {
-      guard let executable = node.backend.executableName else {
+    let opensBare =
+      node.backend != .nod && (node.sessionPrompt == nil || node.sessionPrompt?.isEmpty == true)
+    if opensBare {
+      let outcome = await start(
+        node, projectPath: projectPath, resumeOnly: true, isPatient: false)
+      let isAlive = await lifecycleState(node, projectPath: projectPath) == .alive
+      // Not the cleanup below: it forgets the conversation, which another try may still open.
+      if let result = resumed(outcome, isAlive: isAlive) { return result }
+    }
+    if opensBare {
+      guard let executable = node.backend.executableName,
+        let quiet = quietArguments(forNode: node, resuming: nil, projectPath: projectPath)
+      else {
         return .failure(.unavailable("backend has no executable"))
       }
       let name = SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
@@ -1066,11 +1077,16 @@ public enum ZmxSessionLauncher {
           return .failure(.failed("zmx daemon launch failed: \(error)"))
         }
       #else
+        let directory = workingDirectory(forNode: node, projectPath: projectPath)
+        switch node.backend {
+        case .claudeCode: directory.map { ClaudeCodeTrust.ensureTrusted(directory: $0) }
+        case .copilotCLI: directory.map { CopilotTrust.ensureTrusted(directory: $0) }
+        default: break
+        }
         await atomicCheckOrRun(
-          sessionName: name, agent: readinessAgent(forNode: node),
-          runArguments: ["run", name, "-d", executable],
-          zmxPath: ZmxLocator.binaryURL.path,
-          workingDirectory: workingDirectory(forNode: node, projectPath: projectPath))
+          sessionName: name, agent: readinessAgent(forNode: node), runArguments: quiet,
+          zmxPath: ZmxLocator.binaryURL.path, workingDirectory: directory,
+          stampCommand: agentLabelCommand(zmxPath: ZmxLocator.binaryURL.path, forNode: node))
       #endif
     } else {
       await start(node, projectPath: projectPath)
@@ -1132,6 +1148,15 @@ public enum ZmxSessionLauncher {
     case .unknown:
       return .failure(.failed("zmx could not confirm the session ended after terminate"))
     }
+  }
+
+  /// Nil when there is no conversation, and only then may an empty session take its place.
+  static func resumed(
+    _ outcome: StartOutcome, isAlive: Bool
+  ) -> Result<CLISessionStartOutcome, CLISessionError>? {
+    if isAlive { return .success(.started) }
+    if outcome == .nothingToResume { return nil }
+    return .failure(.failed("the conversation could not be opened now; it is kept"))
   }
 
   enum StartGate: Equatable {
@@ -1871,6 +1896,15 @@ public enum ZmxSessionLauncher {
     settings: GraphcodeSettings = GraphcodeSettingsStore.load()
   ) -> [String]? {
     guard node.backend.supportsResume else { return nil }
+    return quietArguments(
+      forNode: node, resuming: sessionID, projectPath: projectPath, settings: settings)
+  }
+
+  /// A session with nothing said in it: the conversation `sessionID`, or a new one.
+  static func quietArguments(
+    forNode node: LoopNode, resuming sessionID: String?, projectPath: String? = nil,
+    settings: GraphcodeSettings = GraphcodeSettingsStore.load()
+  ) -> [String]? {
     guard let executable = executable(forNode: node, projectPath: projectPath) else {
       return nil
     }
@@ -1891,7 +1925,7 @@ public enum ZmxSessionLauncher {
     // (by passing nil for sessionName) and uses `--resume` alone; the session's
     // name can be set afterward with `/rename` if needed.
     let sessionName: String? =
-      node.backend == .copilotCLI
+      node.backend == .copilotCLI && sessionID != nil
       ? nil : SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName
     let resumeName = SessionNaming.resumeDisplayName(
       forTitle: node.title, nodeID: node.id, backend: node.backend, projectPath: projectPath)
@@ -1904,9 +1938,9 @@ public enum ZmxSessionLauncher {
         sessionName: sessionName,
         zmxPath: reportingPath,
         sessionsDirectory: sessionsDirectory,
-        displayName: resumeName, resuming: true,
+        displayName: resumeName, resuming: sessionID != nil,
         trustedFolders: Self.trustedFolders(forNode: node, projectPath: projectPath))
-      + node.backend.resumeArguments(sessionID: sessionID)
+      + (sessionID.map(node.backend.resumeArguments) ?? [])
     return [
       "run", SurfaceRef(id: node.id, launchesClaudeCode: true).zmxSessionName, "-d",
     ]

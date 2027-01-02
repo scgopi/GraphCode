@@ -11,6 +11,9 @@ struct QuickChatCareTests {
     private(set) var started: [UUID] = []
     private(set) var ended: [UUID] = []
     private(set) var rounds = 0
+    private(set) var said: [String] = []
+
+    func note(_ prompt: String?) { prompt.map { said.append($0) } }
     private var isHeld: Bool
     private var endsAreHeld = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -83,6 +86,7 @@ struct QuickChatCareTests {
       readSessionTitle: nil, readCurrentSessionTitle: nil, readPresence: nil, sessionAlive: nil,
       sessionLiveness: nil, composeBoard: nil,
       startQuickChat: { node, _ in
+        await chats.note(node.sessionPrompt)
         await chats.start(node.id)
         return .success(.started)
       },
@@ -131,6 +135,29 @@ struct QuickChatCareTests {
       await chats.release()
       try await until { await chats.rounds == 1 }
       #expect(await chats.started == saved.map(\.id))
+      #expect(await chats.said.isEmpty, "the agent would answer what nobody asked")
+    }
+  }
+
+  /// A session is only ended as nobody's when it is certain whose the others are.
+  @Test(arguments: [
+    (#"[{"id":"%@","title":"From a newer version","backend":"someNewAgent","createdAt":1}]"#, 0),
+    (#"[{"id":"%@","title":"cut off","#, 0), ("[]", 1),
+  ])
+  func aSessionWhoseChatCannotBeReadIsNotEnded(_ file: String, _ ends: Int) async throws {
+    let owner = UUID()
+    let chats = Chats(live: [owner])
+    try await withRegistry(chats, saved: []) { registry, _, folder in
+      try file.replacingOccurrences(of: "%@", with: owner.uuidString)
+        .write(to: folder.appending(path: "quick-chats.json"), atomically: true, encoding: .utf8)
+      let client = Client()
+      await registry.addConnection(id: client.id, connection: client)
+      if ends > 0 {
+        try await until { await chats.ended == [owner] }
+      } else {
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await chats.ended.isEmpty)
+      }
     }
   }
 

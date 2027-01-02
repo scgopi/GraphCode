@@ -18,8 +18,16 @@ extension AppFeature {
         let chat = QuickChat(
           title: "Chat — \(Date().formatted(.dateTime.month(.abbreviated).day()))",
           backend: GraphcodeSettingsStore.load().defaultBackend)
+        let known = Array(state.quickChats)
+        // One that is not in the file would have its session ended as nobody's.
+        guard
+          saved(
+            &state, "The chat could not be started, because it could not be saved.",
+            {
+              try quickChatStore.create(chat, known: known)
+            })
+        else { return .none }
         state.quickChats.append(chat)
-        try? quickChatStore.save(Array(state.quickChats))
         openQuickChat(chat, &state)
         recordVisit(.quickChat(id: chat.id), &state)
         return .none
@@ -56,8 +64,14 @@ extension AppFeature {
         guard let id = state.chatPendingRename else { return .none }
         state.chatPendingRename = nil
         guard !trimmed.isEmpty, state.quickChats[id: id] != nil else { return .none }
+        guard
+          saved(
+            &state, "The new name of the chat could not be saved.",
+            {
+              _ = try quickChatStore.rename(id: id, title: trimmed)
+            })
+        else { return .none }
         state.quickChats[id: id]?.title = trimmed
-        try? quickChatStore.save(Array(state.quickChats))
         // The open workspace carries a synthetic copy of this chat, so its header would
         // otherwise keep the old name until the chat was reopened.
         if state.openLoop?.node.id == id {
@@ -78,8 +92,14 @@ extension AppFeature {
         guard let id = state.chatPendingDeletion else { return .none }
         state.chatPendingDeletion = nil
         guard state.quickChats[id: id] != nil else { return .none }
+        guard
+          saved(
+            &state, "The chat could not be deleted.",
+            {
+              _ = try quickChatStore.delete(id: id)
+            })
+        else { return .none }
         state.quickChats.remove(id: id)
-        try? quickChatStore.save(Array(state.quickChats))
         if state.openLoop?.node.id == id {
           closeOpenWorkspace(&state)
           // Back to the chats' own canvas rather than to some folder: the chat that was
@@ -93,6 +113,26 @@ extension AppFeature {
       default:
         return .none
       }
+    }
+  }
+
+  private func saved(_ state: inout State, _ problem: String, _ change: () throws -> Void) -> Bool {
+    do {
+      try change()
+      return true
+    } catch {
+      state.welcome.errorMessage = problem
+      return false
+    }
+  }
+
+  func loadQuickChats(_ state: inout State) {
+    do {
+      guard case .loaded(let chats) = try quickChatStore.loadResult() else { return }
+      state.quickChats = IdentifiedArray(chats, uniquingIDsWith: { first, _ in first })
+    } catch {
+      state.welcome.errorMessage =
+        "Your chats could not be read. Nothing was deleted: the file is kept."
     }
   }
 

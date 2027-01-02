@@ -139,7 +139,8 @@ public actor ProjectRegistry {
     LoopNode(
       id: chat.id,
       title: chat.title,
-      loopType: .turnBased,
+      // The one type that opens with nothing said, unless the person wrote it.
+      loopType: .sketch,
       backend: chat.backend,
       state: .idle,
       createdAt: chat.createdAt)
@@ -496,12 +497,12 @@ public actor ProjectRegistry {
       await start.value
       quickChatBeingStarted = nil
     }
-    guard savedQuickChats() != nil else { return }
+    guard quickChatOwners() != nil else { return }
     for orphan in await enumerateQuickChatSessions?() ?? [] {
       // Asked again for each: a chat may have been created since, and a file that cannot be
       // read says nothing about who owns a session.
-      guard let saved = savedQuickChats() else { return }
-      if saved.contains(where: { $0.id == orphan }) { continue }
+      guard let owners = quickChatOwners() else { return }
+      if owners.contains(orphan) { continue }
       _ = await terminateQuickChatSession(
         QuickChat(id: orphan, title: "orphan", backend: .claudeCode))
     }
@@ -513,6 +514,8 @@ public actor ProjectRegistry {
       await quickChatBeingStarted.start.value
     }
   }
+
+  private func quickChatOwners() -> Set<UUID>? { (try? quickChatStore.sessionOwners()) ?? nil }
 
   private func savedQuickChats() -> [QuickChat]? {
     guard case .loaded(let chats) = try? quickChatStore.loadResult() else { return nil }
