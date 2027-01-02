@@ -313,37 +313,36 @@ struct NodWindowSizeTests {
     }
   }
 
-  @Test(arguments: Beside.allCases)
-  func aLinkDoesNotMakeTheWindowGrow(_ beside: Beside) async throws {
+  /// A case for each link: the time limit is for one case, and a slow Mac needs 4 seconds for a link.
+  @Test(arguments: Beside.allCases, Target.allCases)
+  func aLinkDoesNotMakeTheWindowGrow(_ beside: Beside, _ target: Target) async throws {
     let size = CGSize(width: 1500, height: 800)
-    for target in Target.allCases {
-      let root = try folder()
-      let address = try write(target, in: root)
-      let log = Self.answer("Read [the notes](\(address)).")
-      let bench = try await open(log, in: root, beside: beside, size: size)
-      #expect(bench.window.frame.size == size, "before \(target)")
-      try await click("the notes", bench)
-      try await waitForThePanel(target, beside, bench)
-      #expect(bench.window.frame.size == size, "\(target)")
-      let shown =
-        bench.store.layout.side.isVisible ? bench.store.layout.side.selectedTab?.kind : nil
-      switch target {
-      case .outside, .missing, .picture: #expect(shown == (beside.hasPanel ? .diff : nil))
-      case .changed:
-        #expect(shown == .diff)
-        #expect(bench.store.sideDiff?.files.count == 1)
-      case .web: #expect(shown == .browser)
-      case .folder: #expect(shown == .files)
-      default:
-        #expect(shown == .files, "\(target)")
-        guard case .text? = bench.store.sideFiles?.page?.content else {
-          Issue.record("\(target) was not read")
-          break
-        }
+    let root = try folder()
+    let address = try write(target, in: root)
+    let log = Self.answer("Read [the notes](\(address)).")
+    let bench = try await open(log, in: root, beside: beside, size: size)
+    defer { bench.window.close() }
+    #expect(bench.window.frame.size == size, "before \(target)")
+    try await click("the notes", bench)
+    try await waitForThePanel(target, beside, bench)
+    #expect(bench.window.frame.size == size, "\(target)")
+    let shown =
+      bench.store.layout.side.isVisible ? bench.store.layout.side.selectedTab?.kind : nil
+    switch target {
+    case .outside, .missing, .picture: #expect(shown == (beside.hasPanel ? .diff : nil))
+    case .changed:
+      #expect(shown == .diff)
+      #expect(bench.store.sideDiff?.files.count == 1)
+    case .web: #expect(shown == .browser)
+    case .folder: #expect(shown == .files)
+    default:
+      #expect(shown == .files, "\(target)")
+      guard case .text? = bench.store.sideFiles?.page?.content else {
+        Issue.record("\(target) was not read")
+        break
       }
-      if beside == .nothing { try save(bench, "link-\(target)") }
-      bench.window.close()
     }
+    if beside == .nothing { try save(bench, "link-\(target)") }
   }
 
   @Test
