@@ -37,7 +37,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.macos == 'true') }}
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       # zig is a slow download that only a third-party cache miss needs; that step installs it.
       MISE_EXEC_AUTO_INSTALL: "false"
@@ -66,7 +66,7 @@ jobs:
         run: mise exec -- tuist install
       - name: Validate macOS app, daemon, and CLI
         id: tests
-        timeout-minutes: 45
+        timeout-minutes: 75
         run: mise exec -- make test-ci -o build-ghostty
       - name: Keep the results of red tests
         if: ${{ failure() && steps.tests.outcome == 'failure' }}

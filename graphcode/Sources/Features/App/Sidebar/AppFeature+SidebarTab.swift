@@ -3,12 +3,17 @@ import Foundation
 import GraphcodeKit
 
 enum SidebarTab: String, Codable, CaseIterable {
+  /// `code` is the tab Graphs. Its name is saved, so it stays.
   case chats, code
 
-  var title: String { self == .chats ? "Chats" : "Code" }
+  var title: String { self == .chats ? "Chats" : "Graphs" }
+  var symbol: String {
+    self == .chats
+      ? "bubble.left.and.bubble.right" : "point.3.connected.trianglepath.dotted"
+  }
 }
 
-/// What is folded in the tab Code.
+/// What is folded in the tab Graphs.
 struct SidebarFolds: Equatable {
   var folders: Set<String> = []
   var groups: Set<CodeList.Group> = []

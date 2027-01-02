@@ -6,7 +6,7 @@ import Testing
 
 @testable import graphcode
 
-/// Draws the sidebar on the left in the sizes of the design's pictures 12 to 19.
+/// Draws the sidebar on the left in the sizes of the design's pictures 12 to 23.
 @MainActor
 @Suite(.serialized)
 struct LeftSidebarPictureTests {
@@ -14,12 +14,12 @@ struct LeftSidebarPictureTests {
 
   enum Picture: String, CaseIterable {
     case chats12 = "12-chats"
-    case code13 = "13-code"
-    case noFolder15 = "15-no-folder"
-    case noChats17 = "17-no-chats"
-    case folded18 = "18-folded-away-update"
-    case narrow19 = "19-narrow-200"
-    case narrowChats = "x-narrow-chats-200"
+    case graphs13 = "13-graphs"
+    case noFolder19 = "19-no-folder"
+    case noChats21 = "21-no-chats"
+    case folded22 = "22-folded-away-update"
+    case narrow23 = "23-narrow-220"
+    case narrowChats = "x-narrow-chats-220"
     case groupsFolded = "x-groups-folded"
   }
 
@@ -36,12 +36,12 @@ struct LeftSidebarPictureTests {
       state.openLoop = LoopWorkspaceFeature.State(
         node: LoopNode(id: chat.id, title: chat.title), layout: .defaultLayout(forNode: chat.id),
         projectPath: "/tmp", projectName: "Quick Chats")
-    case .code13, .narrow19, .groupsFolded: open("SearchContents", &state)
-    case .noFolder15: state.projects = [state.projects[0]]
-    case .noChats17:
+    case .graphs13, .narrow23, .groupsFolded: open("SearchContents", &state)
+    case .noFolder19: state.projects = [state.projects[0]]
+    case .noChats21:
       state.sidebar.tab = .chats
       state.quickChats = []
-    case .folded18:
+    case .folded22:
       state.sidebar.folds.openLoops = []
       let failed = state.projects[1].graph.nodes.first { $0.title == "StatusAgnosticSend" }
       if let id = failed?.id { state.projects[1].graph.nodes[id: id]?.state = .failed }
@@ -74,7 +74,7 @@ struct LeftSidebarPictureTests {
   func draw(_ picture: Picture) async throws {
     let width: CGFloat =
       switch picture {
-      case .narrow19, .narrowChats: 200
+      case .narrow23, .narrowChats: LeftSidebarStyle.least
       default: 280
       }
     let size = CGSize(width: width, height: 900)

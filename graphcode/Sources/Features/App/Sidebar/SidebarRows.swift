@@ -12,6 +12,9 @@ enum LeftSidebarStyle {
   static let outside: CGFloat = 8
   static let inside: CGFloat = 10
   static let narrowBelow: CGFloat = 240
+  /// The window's three buttons, and the tabs with the sidebar's own button. With less, both go
+  /// into the » menu: on macOS 27 at 220, on macOS 26 at 224.
+  static let least: CGFloat = if #available(macOS 27.0, *) { 224 } else { 240 }
   static let text = Font.system(size: 13)
   static let small = Font.system(size: 12)
 }
@@ -113,47 +116,6 @@ private struct FoldArrow: View {
 
 // MARK: The top
 
-struct SidebarTabsView: View {
-  let tab: SidebarTab
-  /// Something in this tab waits for a person.
-  let waiting: Set<SidebarTab>
-  let choose: (SidebarTab) -> Void
-
-  var body: some View {
-    HStack(spacing: 0) {
-      ForEach(SidebarTab.allCases, id: \.self) { each in
-        let isOpen = each == tab
-        let asks = !isOpen && waiting.contains(each)
-        Button {
-          choose(each)
-        } label: {
-          HStack(spacing: 7) {
-            Text(each.title).font(.system(size: 13, weight: isOpen ? .semibold : .regular))
-            if asks { Circle().fill(NodStyle.attention).frame(width: 6, height: 6) }
-          }
-          .foregroundStyle(isOpen ? NodStyle.ink : NodStyle.secondary)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .background(
-            RoundedRectangle(cornerRadius: 6)
-              .fill(isOpen ? LeftSidebarStyle.Colors.tabOpen : .clear)
-          )
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .accessibilityLabel(asks ? "\(each.title), something needs you" : each.title)
-        .accessibilityAddTraits(isOpen ? .isSelected : [])
-      }
-    }
-    .padding(2)
-    .frame(height: 30)
-    .background(RoundedRectangle(cornerRadius: 8).fill(LeftSidebarStyle.Colors.tabs))
-    .padding(.horizontal, 10)
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Sidebar")
-  }
-}
-
 /// New loop, New chat and Search.
 struct SidebarCommandRow: View {
   let symbol: String
@@ -190,10 +152,11 @@ struct LoopTypeSquare: View {
 struct SidebarRowSymbol: View {
   let symbol: String
   var tint = NodStyle.secondary
+  var size: CGFloat = 13
 
   var body: some View {
     Image(systemName: symbol)
-      .font(.system(size: 13))
+      .font(.system(size: size))
       .symbolRenderingMode(.monochrome)
       .foregroundStyle(tint)
       .frame(width: 16)
@@ -254,7 +217,8 @@ struct CodeFolderRow: View, Equatable {
 
   var body: some View {
     HStack(spacing: 10) {
-      SidebarRowSymbol(symbol: folder.glyph, tint: folder.tint)
+      // The Overview's is wider than the rest at the same size.
+      SidebarRowSymbol(symbol: folder.glyph, tint: folder.tint, size: folder.isGraph ? 11 : 13)
       Text(folder.name).frame(maxWidth: .infinity, alignment: .leading)
       SidebarHandover(path: folder.path, store: store)
       if folder.waitingMessages > 0 {

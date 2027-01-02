@@ -279,13 +279,15 @@ extension LoopWorkspaceView {
   private var needsYou: some View { NeedsYouChip(count: waitingLoops, action: onReview) }
 
   private var topBar: some View {
-    LoopTopBar(
+    let width = LoopTopBarRoom.width(
+      pane: totalWidth, leading: leadingEdge, buttons: barButtons.count, waiting: waitingLoops)
+    return LoopTopBar(
       content: LoopTopBarContent(
         node: store.node, projectName: store.projectName, projectPath: store.projectPath,
         now: now, chat: store.nodRefusal == nil ? store.nodChat : nil),
-      width: LoopTopBarRoom.width(
-        pane: totalWidth, leading: leadingEdge, buttons: barButtons.count,
-        waiting: waitingLoops),
+      width: width,
+      inset: LoopTopBarRoom.inset(leading: leadingEdge, width: width),
+      overhang: LoopTopBarRoom.overhang(leading: leadingEdge),
       isOpen: opensGoal ? store.nodChat?.isGoalExpanded == true : showsDetails
     ) {
       if opensGoal { store.send(.nodChat(.goalHeaderToggled)) } else { showsDetails.toggle() }
@@ -334,7 +336,7 @@ extension LoopWorkspaceView {
         isResolved: store.node.isResolved, hasSidePanel: store.hasSidePanel,
         showsChat: store.isChatTabSelected || store.selectedChatTab != nil,
         hasLoopPanel: railHasContent),
-      pane: totalWidth)
+      pane: totalWidth, leading: leadingEdge, waiting: waitingLoops)
   }
 
   @ViewBuilder
