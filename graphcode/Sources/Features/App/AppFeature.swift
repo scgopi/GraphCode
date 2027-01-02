@@ -21,9 +21,7 @@ struct AppFeature {
   /// Which canvas the detail pane falls back to when no loop's workspace is open.
   ///
   /// Quick Chats is a case rather than a reserved path because it is not a project and
-  /// has no graph the daemon knows about — it's the app's own surface, drawn like a
-  /// folder's canvas (see `QuickChatsCanvasView`) because that's what it is to a human:
-  /// another place sessions live.
+  /// has no graph the daemon knows about.
   enum DetailSelection: Equatable {
     case project(String)
     case quickChats
@@ -34,6 +32,7 @@ struct AppFeature {
     var welcome = WelcomeFeature.State()
     var projects: IdentifiedArrayOf<ProjectFeature.State> = []
     var openLoop: LoopWorkspaceFeature.State?
+    var sidebar = AppSidebar()
 
     var detailSelection: DetailSelection?
 
@@ -211,6 +210,7 @@ struct AppFeature {
     case welcome(WelcomeFeature.Action)
     case projects(IdentifiedActionOf<ProjectFeature>)
     case openLoop(LoopWorkspaceFeature.Action)
+    case sidebar(AppSidebar.Action)
     /// Jump straight to the loop that needs a human, from the monitor's rollup.
     case attentionItemTapped(AttentionItem)
     /// ⌘⇧R and the canvas rail's Review button — open the loop that has been waiting
@@ -317,7 +317,7 @@ struct AppFeature {
   @Dependency(\.remoteHostClient) var remoteHostClient
 
   var body: some ReducerOf<Self> {
-    SidebarApp(base: SideFilePageEnd(base: HostGuard(base: online)))
+    AppSidebarReducer(base: SidebarApp(base: SideFilePageEnd(base: HostGuard(base: online))))
   }
 
   @ReducerBuilder<State, Action>
@@ -388,7 +388,8 @@ struct AppFeature {
             // working in.
             let fetch: Effect<Action> =
               fetchesBoard ? ProjectFeature.fetchBoard(path, via: orchestratorClient) : .none
-            guard state.pendingOpenPaths.remove(path) != nil || graph.isGlobal else {
+            let isFirst = graph.isGlobal && AppSidebar.Place(state) == nil
+            guard state.pendingOpenPaths.remove(path) != nil || isFirst else {
               return fetch
             }
             state.selectedProjectPath = path
@@ -653,7 +654,8 @@ struct AppFeature {
         recordPendingOpen(welcomeAction, into: &state)
         return .none
 
-      case .openLoop, .projects, .worktrees, .workspaces, .transfers, .sidebarNoteAnswered:
+      case .openLoop, .sidebar, .projects, .worktrees, .workspaces, .transfers,
+        .sidebarNoteAnswered:
         return .none
       }
     }

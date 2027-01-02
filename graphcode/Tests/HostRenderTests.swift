@@ -165,18 +165,20 @@ struct HostRenderTests {
     state.projects.append(project(host))
     state.hosts = [host, HostStatus(host: "ssh://dev@old-box", state: .connected)]
     state.handover.isAvailable = true
-    // Its rows without the `List`, which draws nothing offscreen.
-    let sidebar = AppSidebarView(
-      store: Store(initialState: state) { EmptyReducer() }, offersCodespaces: false)
+    let store = Store(initialState: state) { EmptyReducer<AppFeature.State, AppFeature.Action>() }
+    let folders = [project(nil), project(Self.status(.connected)), project(host)].flatMap {
+      CodeList(projects: [$0], attention: [], folds: SidebarFolds(), now: Date()).otherComputers
+    }
+    #expect(folders.count == 3)
     try render(
-      "sidebar-rows", CGSize(width: 260, height: 200),
-      VStack(alignment: .leading, spacing: 10) {
-        sidebar.projectHeaderRow(for: project(nil))
-        sidebar.projectHeaderRow(for: project(Self.status(.connected)))
-        sidebar.projectHeaderRow(for: project(host))
-        sidebar.withoutRowGroup
-      }
-      .padding(12))
+      "sidebar-rows", CGSize(width: 260, height: 260),
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(Array(folders.enumerated()), id: \.offset) {
+          CodeFolderRow(
+            folder: $1, look: SidebarRowLook(), store: store, deleteLoops: {}, deleteFolder: {})
+        }
+        SidebarWithoutRows(store: store)
+      })
   }
 
   @Test func theFormSaysWhyItCannotCreate() throws {

@@ -67,6 +67,17 @@ enum NodTokens {
     static let overText = Color(nodHex: 0xC0C0C0)
   }
 
+  /// The sidebar on the left of the window.
+  enum LeftSidebar {
+    static let ground = Color(nodHex: 0x1B1B1B)
+    static let tabs = Color(nodHex: 0x282828)
+    static let tabOpen = Color(nodHex: 0x424242)
+    static let open = Color(nodHex: 0x353535)
+    static let hover = Color(nodHex: 0x262626)
+    static let divider = Color(nodHex: 0x2C2C2C)
+    static let quiet = Color(nodHex: 0x8F8F8F)
+  }
+
   struct TextStyle: Equatable {
     var size: CGFloat
     var lineHeight: CGFloat

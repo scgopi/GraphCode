@@ -6,7 +6,7 @@ import Testing
 @testable import graphcode
 
 /// Quick Chats is a project-like surface without a project: the sidebar's header row
-/// opens a canvas of chat cards (`QuickChatsCanvasView`) exactly as a folder's row opens
+/// opens the chats exactly as a folder's row opens
 /// that folder's graph, and an empty one says so rather than drawing a blank pane. These
 /// cover the selection and the two card verbs — the canvas draws whatever
 /// `detailSelection` and `quickChats` say, so that's what there is to assert on.

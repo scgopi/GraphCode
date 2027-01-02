@@ -44,6 +44,10 @@ struct GraphcodeCommands: Commands {
     }
 
     CommandGroup(after: .newItem) {
+      Button(store.sidebar.tab == .chats ? "New Chat" : "New Loop…") {
+        store.send(.sidebar(.newTapped))
+      }
+      .keyboardShortcut("n", modifiers: [.command, .shift])
       Divider()
       // Beside New Window rather than in a menu of its own: a workspace is the other
       // thing "new" can mean here, and the one that opens a window you can put on a
@@ -57,6 +61,14 @@ struct GraphcodeCommands: Commands {
         store.send(.worktrees(.sweepRequested(projectPath: path)))
       }
       .disabled(focusedFolderPath == nil)
+    }
+
+    CommandGroup(before: .sidebar) {
+      Button("Chats") { store.send(.sidebar(.tabTapped(.chats))) }
+        .keyboardShortcut("1", modifiers: [.command, .control])
+      Button("Code") { store.send(.sidebar(.tabTapped(.code))) }
+        .keyboardShortcut("2", modifiers: [.command, .control])
+      Divider()
     }
 
     CommandMenu("Loop") {

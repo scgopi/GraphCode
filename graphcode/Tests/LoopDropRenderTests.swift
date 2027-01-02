@@ -33,7 +33,15 @@ import Testing
   /// A sidebar column drawn with the real row view and highlight modifier, one row per
   /// state: idle, copy, option-drag move, same-folder reparent, and refused.
   @Test func sidebarRowHighlights() throws {
-    let sidebar = AppSidebarView(store: Store(initialState: AppFeature.State()) { AppFeature() })
+    let store = Store(initialState: AppFeature.State()) { AppFeature() }
+    func loopRow(_ node: LoopNode) -> CodeList.Loop {
+      var graph = LoopGraph(project: ProjectRef(path: "/tmp/widget", name: "widget"))
+      graph.nodes.append(node)
+      return CodeList(
+        projects: [ProjectFeature.State(graph: graph)], attention: [], folds: SidebarFolds(),
+        now: Date()
+      ).projects[0].loops[0]
+    }
     func node(_ title: String, _ type: LoopType) -> LoopNode {
       LoopNode(title: title, loopType: type, goal: GoalSpec(summary: title))
     }
@@ -63,8 +71,7 @@ import Testing
           .padding(.vertical, 4)
           .padding(.top, 6)
         }
-        sidebar.nodeRow(for: row.node)
-          .padding(.vertical, 4)
+        CodeLoopRow(loop: loopRow(row.node), look: SidebarRowLook(), store: store)
           .padding(.leading, CGFloat(row.depth) * 16)
           .loopDropHighlight(row.highlight)
       }

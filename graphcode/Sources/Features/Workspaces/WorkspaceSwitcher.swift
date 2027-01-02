@@ -124,16 +124,12 @@ struct WorkspaceFooter: View {
       VStack(spacing: 0) {
         // The rule above it, full width: without one the row reads as one more project
         // at the end of the list rather than as the thing the whole list belongs to.
-        Divider().overlay(.white.opacity(0.09))
+        Rectangle().fill(NodTokens.LeftSidebar.divider).frame(height: 1)
 
         row
       }
-      // Opaque, and this is the whole bug it fixes: a `safeAreaInset` reserves space but
-      // paints nothing, so with more loops than fit, rows scrolled *under* the footer and
-      // straight through it — the workspace name and its icon sitting on top of moving
-      // text, both illegible. The bar material rather than a flat colour, so it belongs
-      // to the same glass the sidebar is made of.
-      .background(.bar)
+      // Opaque: rows scroll under the foot.
+      .background(NodTokens.LeftSidebar.ground)
     }
   }
 
@@ -142,16 +138,14 @@ struct WorkspaceFooter: View {
       Button {
         store.send(.workspaces(.switcherPresented(true)))
       } label: {
-        HStack(spacing: 7) {
-          Image(systemName: "square.stack.3d.up")
-            .font(.system(size: 12))
-            .foregroundStyle(.white.opacity(0.55))
+        HStack(spacing: 10) {
+          SidebarRowSymbol(symbol: "square.stack.3d.up")
           // A project row's size, not two steps under it. This names the window you are
           // in — on a second screen it is the only thing that does — and at `.caption`
           // it was the smallest text in the sidebar.
           Text(store.workspaces.current.name)
             .font(.system(size: 13))
-            .foregroundStyle(.white.opacity(0.8))
+            .foregroundStyle(NodStyle.body)
             .lineLimit(1)
             .truncationMode(.middle)
           Spacer(minLength: 4)
@@ -159,13 +153,13 @@ struct WorkspaceFooter: View {
           // nobody to click it.
           Image(systemName: "chevron.up.chevron.down")
             .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.4))
+            .foregroundStyle(NodStyle.secondary)
         }
+        .padding(.horizontal, 18)
+        .frame(height: 40)
         .contentShape(.rect)
       }
       .buttonStyle(.plain)
-      .padding(.horizontal, 12)
-      .padding(.vertical, 8)
       .popover(
         isPresented: Binding(
           get: { store.workspaces.isSwitcherPresented },

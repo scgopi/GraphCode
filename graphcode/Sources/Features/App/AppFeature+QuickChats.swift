@@ -2,8 +2,8 @@ import ComposableArchitecture
 import Foundation
 import GraphcodeKit
 
-/// The Quick Chats section of the root feature — the sidebar rows, the canvas
-/// (`QuickChatsCanvasView`), and the rename/delete prompts `AppView` hosts for both.
+/// The quick chats of the root feature: the rows of the tab Chats, and the rename and delete
+/// prompts that `AppView` hosts.
 ///
 /// Split out of `AppFeature` rather than nested in its switch because chats share none of
 /// that reducer's subject matter: no project, no graph, no daemon. What they *do* share is
@@ -102,8 +102,7 @@ extension AppFeature {
         state.quickChats.remove(id: id)
         if state.openLoop?.node.id == id {
           closeOpenWorkspace(&state)
-          // Back to the chats' own canvas rather than to some folder: the chat that was
-          // on screen is gone, but what you were doing was chatting.
+          // Stays with the chats: that is what the person was doing.
           state.detailSelection = .quickChats
         }
         // The chat's session is app-owned — no daemon cleans it up the way GraphStore

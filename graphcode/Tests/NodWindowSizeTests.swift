@@ -21,6 +21,7 @@ struct NodWindowSizeTests {
   private struct Root: View {
     let store: StoreOf<LoopWorkspaceFeature>
     static let sidebar: CGFloat = 248
+    var sidebar = Self.sidebar
     var host: HostStatus?
     /// Not a constant: with one, macOS 26 shows the window's title again.
     @State var columns = NavigationSplitViewVisibility.all
@@ -28,8 +29,9 @@ struct NodWindowSizeTests {
 
     var body: some View {
       NavigationSplitView(columnVisibility: $columns) {
-        List { Text("Notes") }.navigationSplitViewColumnWidth(Self.sidebar)
-          .toolbar { ToolbarItem(placement: .primaryAction) { Button("Add") {} } }
+        List { Text("Notes") }
+          .modifier(SidebarToggle(columns: $columns))
+          .navigationSplitViewColumnWidth(sidebar)
       } detail: {
         LoopWorkspaceView(store: store, host: host, waitingLoops: waiting)
       }
@@ -66,6 +68,7 @@ struct NodWindowSizeTests {
   private func open(
     _ log: NodLog, in root: URL, beside: Beside = .nothing, size: CGSize,
     isAlone: Bool = false, host: HostStatus? = nil, hidesSidebar: Bool = false, waiting: Int = 0,
+    sidebar: CGFloat = Root.sidebar,
     change: (inout LoopWorkspaceFeature.State) -> Void = { _ in }
   ) async throws -> Bench {
     let node = LoopNode(title: "Notes", loopType: .turnBased, checkDescription: "", backend: .nod)
@@ -106,7 +109,8 @@ struct NodWindowSizeTests {
         rootView: LoopWorkspaceView(store: store).environment(\.colorScheme, .dark))
       : NSHostingController(
         rootView: Root(
-          store: store, host: host, columns: hidesSidebar ? .detailOnly : .all, waiting: waiting))
+          store: store, sidebar: sidebar, host: host,
+          columns: hidesSidebar ? .detailOnly : .all, waiting: waiting))
     let window = NodWindowSettlesTests.CountingWindow(contentViewController: controller)
     window.isReleasedWhenClosed = false
     if isAlone {
@@ -479,22 +483,27 @@ extension NodWindowSizeTests {
           width: window.0, title: window.1)
       }
     }
+    // The least the sidebar can be.
+    try await checkTheBar(
+      TitleRowCase(loop: loop, hidesSidebar: false, sidebar: 200, waiting: 12),
+      width: window.0, title: window.1)
   }
 
   private struct TitleRowCase {
     var loop: Loop
     var hidesSidebar: Bool
+    var sidebar = Root.sidebar
     var waiting: Int
 
     var name: String {
-      "\(loop)-\(hidesSidebar ? "no-sidebar" : "sidebar")-\(waiting)-waiting"
+      "\(loop)-\(hidesSidebar ? "no-sidebar" : "sidebar-\(Int(sidebar))")-\(waiting)-waiting"
     }
 
     func buttons(at width: CGFloat) -> Int {
       LoopBarButton.shown(
         in: .init(
           hasSidePanel: loop == .nod, showsChat: loop == .nod, hasLoopPanel: loop == .terminal),
-        pane: width - (hidesSidebar ? 0 : Root.sidebar)
+        pane: width - (hidesSidebar ? 0 : sidebar)
       ).count
     }
   }
@@ -509,7 +518,7 @@ extension NodWindowSizeTests {
         projects: [.init(path: away, asOf: Date())]) : nil
     let bench = try await open(
       Self.answer("Done."), in: folder(), size: CGSize(width: width, height: 700), host: host,
-      hidesSidebar: row.hidesSidebar, waiting: row.waiting
+      hidesSidebar: row.hidesSidebar, waiting: row.waiting, sidebar: row.sidebar
     ) {
       $0.node.title = title
       guard row.loop == .terminal else { return }
@@ -554,7 +563,7 @@ extension NodWindowSizeTests {
     let toolbar = try #require(window.toolbar, "the window has a title row")
     let visible = Set((toolbar.visibleItems ?? []).map(\.itemIdentifier))
     let width = window.frame.width
-    let start = row.hidesSidebar ? 0 : Root.sidebar
+    let start = row.hidesSidebar ? 0 : row.sidebar
     var problems: [String] = []
     var report: [String] = []
     var bars: [CGRect] = []
@@ -562,7 +571,10 @@ extension NodWindowSizeTests {
     var buttons: [CGRect] = []
     // A space has no view, and the sidebar's own button stands before the bar.
     for item in toolbar.items {
-      guard let view = item.view else { continue }
+      guard let view = item.view else {
+        report.append(item.itemIdentifier.rawValue)
+        continue
+      }
       let isHidden = !visible.contains(item.itemIdentifier)
       if isHidden { problems.append("in the » menu") }
       let frame = view.convert(view.bounds, to: nil)
@@ -571,7 +583,7 @@ extension NodWindowSizeTests {
         bars.append(frame)
       } else if toolbar.centeredItemIdentifiers.contains(item.itemIdentifier) {
         continue
-      } else if isHidden || frame.minX >= Root.sidebar {
+      } else if isHidden || frame.minX >= row.sidebar {
         buttons.append(frame)
       }
     }
@@ -599,8 +611,12 @@ extension NodWindowSizeTests {
     // `LoopTopBarRoom` keeps free is the gap macOS needs, and the sidebar's buttons where
     // there are any.
     let next = row.waiting > 0 ? chip : first
-    var kept: CGFloat = row.hidesSidebar ? 86 : 0
-    if #available(macOS 27.0, *) { kept += 90 } else { kept += 130 + 8 * CGFloat(buttons.count) }
+    var kept: CGFloat = row.hidesSidebar ? 46 : 0
+    if #available(macOS 27.0, *) {
+      kept += 90
+    } else {
+      kept += 130 + 8 * CGFloat(buttons.count) + (row.hidesSidebar ? 86 : 0)
+    }
     if next.minX - bar.maxX > kept {
       problems.append("the bar leaves room unused")
     }

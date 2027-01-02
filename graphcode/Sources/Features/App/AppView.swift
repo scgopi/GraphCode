@@ -15,6 +15,7 @@ struct AppView: View {
   /// What the activity strip's clock reads — the window's one 30s tick, shared with the
   /// canvases' cards. See `CanvasClock`.
   @State private var now = Date()
+  @State private var columns = NavigationSplitViewVisibility.all
   /// Followed live rather than read once at launch: a strip that only appears after a
   /// relaunch reads as a setting that didn't take. `SettingsModel` is the app's in-memory
   /// view of the file and is `@Observable`, so tracking it here flips the strip on the
@@ -46,8 +47,11 @@ struct AppView: View {
   }
 
   private var split: some View {
-    NavigationSplitView {
+    NavigationSplitView(columnVisibility: $columns) {
       AppSidebarView(store: store)
+        .modifier(SidebarToggle(columns: $columns))
+        // Last: the toolbar's modifiers would drop it.
+        .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 320)
     } detail: {
       detail
         .background(Theme.windowBackground)
@@ -182,8 +186,7 @@ struct AppView: View {
       Text("Only the name changes — the loop keeps its session, its edges, and its work.")
     }
     // A chat's rename and delete are hosted here rather than by the sidebar for the
-    // reason a loop's are: either can be started from the sidebar row or from the Quick
-    // Chats canvas, and only one of those two is ever the surface on screen.
+    // reason a loop's are: the sidebar can be hidden while one is up.
     .alert(
       "Rename Chat",
       isPresented: Binding(
@@ -280,7 +283,7 @@ struct AppView: View {
         heldRequests: project?.heldRequests ?? 0, waitingLoops: store.attentionItems.count,
         onReview: { store.send(.reviewAttentionTapped) })
     } else if store.detailSelection == .quickChats {
-      QuickChatsCanvasView(store: store)
+      NoChatOpenView { store.send(.newQuickChatTapped) }
     } else if store.projects.isEmpty {
       WelcomeView(store: store.scope(state: \.welcome, action: \.welcome))
     } else if store.selectedProjectPath == LoopGraphScope.globalPath {
