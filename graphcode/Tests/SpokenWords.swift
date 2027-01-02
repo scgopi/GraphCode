@@ -45,31 +45,33 @@ extension SidebarBench {
       try #require(windows.first { value($0, kAXTitleAttribute) as? String == window.title }), 0)
   }
 
-  /// Presses what VoiceOver finds under these words, as it does for a person.
+  /// Presses the button VoiceOver finds under these words, as it does for a person.
   @MainActor
-  static func pressSpoken(_ words: String, in window: NSWindow) throws -> Bool {
+  static func pressSpoken(_ words: String, in window: NSWindow) async throws {
+    // Asks for everything once more: a press may have changed the window.
+    _ = try await spoken(window)
     func value(_ element: AXUIElement, _ name: String) -> AnyObject? {
       var value: AnyObject?
       AXUIElementCopyAttributeValue(element, name as CFString, &value)
       return value
     }
-    func find(_ element: AXUIElement, _ depth: Int) -> AXUIElement? {
-      guard depth < 60 else { return nil }
-      if value(element, kAXRoleAttribute) as? String == kAXButtonRole,
-        [kAXDescriptionAttribute, kAXTitleAttribute].contains(where: {
-          value(element, $0) as? String == words
-        })
-      {
-        return element
-      }
+    func buttons(_ element: AXUIElement, _ depth: Int) -> [(name: String, button: AXUIElement)] {
+      guard depth < 60 else { return [] }
+      let isButton = value(element, kAXRoleAttribute) as? String == kAXButtonRole
+      let name = [kAXDescriptionAttribute, kAXTitleAttribute]
+        .compactMap { value(element, $0) as? String }.first { !$0.isEmpty }
       let children = value(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
-      return children.lazy.compactMap { find($0, depth + 1) }.first
+      return (isButton ? [(name ?? "", element)] : [])
+        + children.flatMap { buttons($0, depth + 1) }
     }
     let app = AXUIElementCreateApplication(getpid())
     let windows = value(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
     let own = try #require(
       windows.first { value($0, kAXTitleAttribute) as? String == window.title })
-    guard let button = find(own, 0) else { return false }
-    return AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
+    let all = buttons(own, 0)
+    let found = try #require(
+      all.first { $0.name == words }, "no \(words) in \(all.map(\.name))")
+    let result = AXUIElementPerformAction(found.button, kAXPressAction as CFString)
+    #expect(result == .success, "\(words): \(result.rawValue)")
   }
 }

@@ -267,14 +267,13 @@ extension LeftSidebarWindowTests {
     defer { window.close() }
     let split = try #require(splitView(in: window.contentView))
     let pane = try #require((split.delegate as? NSSplitViewController)?.splitViewItems.first)
-    _ = try await SidebarBench.spoken(window)
-    #expect(try SidebarBench.pressSpoken("Chats, something needs you", in: window))
+    try await SidebarBench.pressSpoken("Chats, something needs you", in: window)
     try await settle(window)
     #expect(store.sidebar.tab == .chats)
-    #expect(try SidebarBench.pressSpoken("Graphs", in: window))
+    try await SidebarBench.pressSpoken("Graphs, something needs you", in: window)
     try await settle(window)
     #expect(store.sidebar.tab == .code)
-    #expect(try SidebarBench.pressSpoken("Hide the sidebar", in: window))
+    try await SidebarBench.pressSpoken("Hide the sidebar", in: window)
     try await settle(window)
     #expect(isGone(pane))
   }
