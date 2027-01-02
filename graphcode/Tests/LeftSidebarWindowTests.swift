@@ -258,6 +258,27 @@ extension LeftSidebarWindowTests {
     return loop
   }
 
+  @Test(.needsUnlockedScreen)
+  func voiceOverPressesTheIconsAndTheButton() async throws {
+    var state = Bench.state()
+    state.sidebar.tab = .code
+    let store = store(state)
+    let window = try await open(store, CGSize(width: 1000, height: 700))
+    defer { window.close() }
+    let split = try #require(splitView(in: window.contentView))
+    let pane = try #require((split.delegate as? NSSplitViewController)?.splitViewItems.first)
+    _ = try await SidebarBench.spoken(window)
+    #expect(try SidebarBench.pressSpoken("Chats, something needs you", in: window))
+    try await settle(window)
+    #expect(store.sidebar.tab == .chats)
+    #expect(try SidebarBench.pressSpoken("Graphs", in: window))
+    try await settle(window)
+    #expect(store.sidebar.tab == .code)
+    #expect(try SidebarBench.pressSpoken("Hide the sidebar", in: window))
+    try await settle(window)
+    #expect(isGone(pane))
+  }
+
   enum Press: String, CaseIterable { case chats, graphs, toggle }
 
   /// macOS 26 builds the sidebar's item anew when the window becomes the key one, in the middle of
