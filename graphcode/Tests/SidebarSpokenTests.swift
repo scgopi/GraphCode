@@ -16,6 +16,8 @@ struct SidebarSpokenTests {
     let hint: String
     let actions: [String]
     let isSelected: Bool
+    /// From the top left corner of the window.
+    let frame: CGRect
   }
 
   /// Asked for as VoiceOver does it. A program may always ask about itself.
@@ -29,7 +31,15 @@ struct SidebarSpokenTests {
       AXUIElementCopyAttributeValue(element, name as CFString, &value)
       return value
     }
+    func frame(_ element: AXUIElement) -> CGRect {
+      var rect = CGRect.zero
+      if let value = value(element, "AXFrame"), CFGetTypeID(value) == AXValueGetTypeID() {
+        AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgRect, &rect)
+      }
+      return rect
+    }
     var found: [Element] = []
+    var corner = CGPoint.zero
     func walk(_ element: AXUIElement, _ depth: Int) {
       guard depth < 60 else { return }
       var names: CFArray?
@@ -42,7 +52,8 @@ struct SidebarSpokenTests {
           hint: value(element, kAXHelpAttribute) as? String ?? "",
           actions: names as? [String] ?? [],
           isSelected: value(element, kAXSelectedAttribute) as? Bool ?? false
-            || value(element, kAXValueAttribute) as? Int == 1))
+            || value(element, kAXValueAttribute) as? Int == 1,
+          frame: frame(element).offsetBy(dx: -corner.x, dy: -corner.y)))
       for child in value(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
         walk(child, depth + 1)
       }
@@ -50,7 +61,9 @@ struct SidebarSpokenTests {
     let own = (value(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).first {
       value($0, kAXTitleAttribute) as? String == window.title
     }
-    walk(try #require(own), 0)
+    let window = try #require(own)
+    corner = frame(window).origin
+    walk(window, 0)
     return found
   }
 
@@ -125,21 +138,19 @@ struct SidebarSpokenTests {
       $0.sidebar.search.text = query
     }
     defer { window.close() }
-    try await settle(window)
+    let message = try #require(
+      try await elements(window).first { $0.label.hasSuffix("Until you decide, I build nothing.") })
     let root = try #require(window.contentView)
-    func find(_ view: NSView) -> NSView? {
-      if String(describing: type(of: view)).contains("TextInteraction") { return view }
-      return view.subviews.lazy.compactMap(find).first
-    }
-    let text = try #require(find(root))
-    let box = text.convert(text.bounds, to: root)
+    let box = CGRect(
+      x: message.frame.minX + 26, y: message.frame.minY + 29, width: message.frame.width - 35,
+      height: 90)
     func picture() throws -> Data {
       let rep = try #require(root.bitmapImageRepForCachingDisplay(in: box))
       root.cacheDisplay(in: box, to: rep)
       return try #require(rep.tiffRepresentation)
     }
     func event(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) throws -> NSEvent {
-      let point = text.convert(CGPoint(x: x, y: y), to: nil)
+      let point = root.convert(CGPoint(x: box.minX + x, y: box.minY + y), to: nil)
       return try #require(
         NSEvent.mouseEvent(
           with: type, location: point, modifierFlags: [],
@@ -160,7 +171,9 @@ struct SidebarSpokenTests {
       }
       try await Task.sleep(for: .milliseconds(20))
     }
-    #expect(try picture() != before, "the marked text has a ground of its own")
+    let after = try picture()
+    #expect(after != before, "the marked text has a ground of its own")
+    if after == before { Attachment.record(after, named: "nothing-selected.tiff") }
     #expect(store.sidebar.openMessage == 10, "a drag does not fold the message")
   }
 }
